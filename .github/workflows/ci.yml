@@ -36,10 +36,22 @@ jobs:
 
       - name: Enable pnpm
         run: |
-          if ! command -v pnpm >/dev/null 2>&1; then
-            corepack enable || npm install -g pnpm
+          PNPM_VER="$(pnpm --version 2>/dev/null || true)"
+          if [[ "${PNPM_VER}" != 10.* ]]; then
+            corepack enable && corepack prepare pnpm@10 --activate || true
+            hash -r
+            PNPM_VER="$(pnpm --version 2>/dev/null || true)"
           fi
-          pnpm --version
+          if [[ "${PNPM_VER}" != 10.* ]]; then
+            npm install -g pnpm@10 --force
+            hash -r
+            PNPM_VER="$(pnpm --version 2>/dev/null || true)"
+          fi
+          echo "Active pnpm: ${PNPM_VER} ($(command -v pnpm || true))"
+          if [[ "${PNPM_VER}" != 10.* ]]; then
+            echo "ERROR: expected pnpm 10.*, got '${PNPM_VER}'" >&2
+            exit 1
+          fi
 
       - name: Verify Desktop Shell (typecheck, build, test)
         working-directory: clients/desktop/shell
