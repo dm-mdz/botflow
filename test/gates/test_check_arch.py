@@ -1260,6 +1260,16 @@ class TestCheckArchGates(unittest.TestCase):
             env_leak.parent.mkdir(parents=True, exist_ok=True)
             env_leak.write_text("BOTFLOW_MAC_TEAM_ID=TEAMID1234\n", encoding="utf-8")
 
+            # QA P2 negative control: all-letter 10-char Team ID under strict key must be caught
+            all_letter_pbx = root / "clients/portable/plat/ios/Runner/AllLetter.xcconfig"
+            all_letter_pbx.parent.mkdir(parents=True, exist_ok=True)
+            all_letter_pbx.write_text("DEVELOPMENT_TEAM = ABCDEFGHIJ;\n", encoding="utf-8")
+
+            # Loose key with all-letter English word must NOT false-positive
+            ok_prose = root / "docs/team_prose.md"
+            ok_prose.parent.mkdir(parents=True, exist_ok=True)
+            ok_prose.write_text("team=MANAGEMENT\n", encoding="utf-8")
+
             # Test files must be excluded via rel_posix segment / suffix checks
             ok_test = root / "clients/desktop/ui/src/__tests__/guard.test.ts"
             ok_test.parent.mkdir(parents=True, exist_ok=True)
@@ -1275,6 +1285,8 @@ class TestCheckArchGates(unittest.TestCase):
             self.assertIn("clients/tablet/Release.xcconfig", files)
             self.assertIn("docs/team_leak.md", files)
             self.assertIn("packaging/mac/env_leak.sh", files)
+            self.assertIn("clients/portable/plat/ios/Runner/AllLetter.xcconfig", files)
+            self.assertNotIn("docs/team_prose.md", files)
             self.assertNotIn("clients/desktop/ui/src/__tests__/guard.test.ts", files)
 
         rc_real, payload_real, _, _ = run_check_arch("--all", root=REPO_ROOT, as_json=True)

@@ -619,7 +619,7 @@ generate_manifest_from_spec() {
   local version="$3"
 
   python3 - "${spec_file}" "${base_dir}" "${version}" "${GIT_HEAD_SHA}" <<'PY'
-import datetime, hashlib, json, sys
+import datetime, hashlib, json, os, sys
 from pathlib import Path
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -647,11 +647,16 @@ if missing:
 
 out_path = base / manifest_rel
 out_path.parent.mkdir(parents=True, exist_ok=True)
+sde = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+if sde:
+    gen_dt = datetime.datetime.fromtimestamp(int(sde), datetime.timezone.utc)
+else:
+    gen_dt = datetime.datetime.now(datetime.timezone.utc)
 payload = {
     "platform": spec.get("platform", "linux-x64"),
     "version": version,
     "git_sha": git_sha,
-    "generated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "generated_at": gen_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
     "files": files_map,
 }
 out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -730,7 +735,63 @@ assemble_headless_package() {
   fi
 
   generate_manifest_from_spec "${HEADLESS_SPEC_PATH}" "${headless_stage}" "${VERSION}"
-  tar -C "${headless_stage}" -czf "${headless_tar}" bin certs systemd release-manifest.json
+  if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+    if tar --version 2>/dev/null | grep -qi gnu; then
+      tar -C "${headless_stage}" \
+        --sort=name \
+        --mtime="@${SOURCE_DATE_EPOCH}" \
+        --owner=0 --group=0 --numeric-owner \
+        -cf - bin certs systemd release-manifest.json | gzip -n > "${headless_tar}"
+    else
+      python3 - "${headless_stage}" "${headless_tar}" "${SOURCE_DATE_EPOCH}" <<'PY'
+import gzip, os, stat, sys, tarfile
+from pathlib import Path
+
+stage = Path(sys.argv[1])
+out_tar = Path(sys.argv[2])
+mtime = int(sys.argv[3])
+roots = ["bin", "certs", "systemd", "release-manifest.json"]
+
+entries = []
+for root in sorted(roots):
+    p = stage / root
+    if not p.exists():
+        continue
+    if p.is_dir():
+        for dirpath, dirnames, filenames in os.walk(p):
+            dirnames.sort()
+            filenames.sort()
+            dp = Path(dirpath)
+            entries.append(dp)
+            for fn in filenames:
+                entries.append(dp / fn)
+    else:
+        entries.append(p)
+
+entries.sort(key=lambda x: x.relative_to(stage).as_posix())
+with out_tar.open("wb") as raw_f:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=raw_f, mtime=mtime) as gz_f:
+        with tarfile.open(fileobj=gz_f, mode="w", format=tarfile.GNU_FORMAT) as tf:
+            for item in entries:
+                rel = item.relative_to(stage).as_posix()
+                st = item.lstat()
+                ti = tf.gettarinfo(str(item), arcname=rel)
+                ti.uid = 0
+                ti.gid = 0
+                ti.uname = ""
+                ti.gname = ""
+                ti.mtime = mtime
+                ti.mode = stat.S_IMODE(st.st_mode)
+                if item.is_file():
+                    with item.open("rb") as fh:
+                        tf.addfile(ti, fh)
+                else:
+                    tf.addfile(ti)
+PY
+    fi
+  else
+    tar -C "${headless_stage}" -czf "${headless_tar}" bin certs systemd release-manifest.json
+  fi
   verify_headless_tarball "${headless_tar}"
   log "Headless server tarball ready: ${headless_tar}"
 }

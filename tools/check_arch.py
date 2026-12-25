@@ -2988,8 +2988,9 @@ HARDCODED_SECRET_PATH_RE = re.compile(
 
 
 HARDCODED_APPLE_TEAM_RE = re.compile(
-    r'\b(?:DEVELOPMENT_TEAM|APPLE_TEAM_ID|BOTFLOW_APPLE_TEAM_ID|BOTFLOW_MAC_TEAM_ID|TEAM_ID|team)\s*[:=]\s*["\']?(?=[A-Z0-9]{10}\b)(?=[A-Z0-9]*\d)[A-Z0-9]{10}["\']?(?:\s*;|\b)|'
-    r'(?:Apple\s+(?:Development|Distribution)|Developer\s+ID\s+(?:Application|Installer))[^\n"\']*\((?=[A-Z0-9]{10}\))(?=[A-Z0-9]*\d)[A-Z0-9]{10}\)',
+    r'\b(?:DEVELOPMENT_TEAM|APPLE_TEAM_ID|BOTFLOW_APPLE_TEAM_ID|BOTFLOW_MAC_TEAM_ID)\s*[:=]\s*["\']?[A-Z0-9]{10}["\']?(?:\s*;|\b)|'
+    r'\b(?:TEAM_ID|team)\s*[:=]\s*["\']?(?=[A-Z0-9]{10}\b)(?=[A-Z0-9]*\d)[A-Z0-9]{10}["\']?(?:\s*;|\b)|'
+    r'(?:Apple\s+(?:Development|Distribution)|Developer\s+ID\s+(?:Application|Installer))[^\n"\']*\([A-Z0-9]{10}\)',
     re.MULTILINE,
 )
 APPLE_TEAM_SCAN_EXTS = {

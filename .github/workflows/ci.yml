@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates-and-desktop:
+    name: Gates & Desktop (Ubuntu x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run schema, architecture, OSS export & redline gates
+        run: |
+          python3 --version
+          node --version
+          python3 tools/gen_schema.py --check
+          python3 tools/check_arch.py --all
+          python3 tools/export_oss.py --dry-run --verify
+          python3 tools/verify/gate3_artifact_redlines.py --repo . --mode precommit --scan-secrets
+
+      - name: Enable pnpm
+        run: |
+          if ! command -v pnpm >/dev/null 2>&1; then
+            corepack enable || npm install -g pnpm
+          fi
+          pnpm --version
+
+      - name: Verify Desktop Shell (typecheck, build, test)
+        working-directory: clients/desktop/shell
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          pnpm test
+
+      - name: Verify Desktop UI (typecheck, build, test)
+        working-directory: clients/desktop/ui
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          pnpm test
+
+  core-linux:
+    name: C11 Core & CLI (Linux x64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3
+
+      - name: Build C11 Core & CLI (Release)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ./build/botflow-cli --help
+
+      - name: Run headless-safe CTest suite (when test/ is present)
+        run: |
+          if [ ! -d test/unit ]; then
+            echo "test/unit directory not present in this checkout; skipping CTest."
+            exit 0
+          fi
+          env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
+            ctest --test-dir build --output-on-failure --timeout 180
+
+  core-macos:
+    name: C11 Core & CLI (macOS ARM64)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Ensure Ninja is available
+        run: |
+          if ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+          ninja --version
+
+      - name: Build C11 Core & CLI (Release)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j
+          ./build/botflow-cli --help
+
+      - name: Run CTest suite (when test/ is present)
+        run: |
+          if [ ! -d test/unit ]; then
+            echo "test/unit directory not present in this checkout; skipping CTest."
+            exit 0
+          fi
+          ctest --test-dir build --output-on-failure --timeout 180
+
+  core-windows:
+    name: C11 Core & CLI (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build C11 Core & CLI (Release)
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release --parallel
+          $cli = @(
+            'build\Release\botflow-cli.exe',
+            'build\botflow-cli.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $cli) {
+            throw "botflow-cli.exe not found after Release build"
+          }
+          & $cli --help

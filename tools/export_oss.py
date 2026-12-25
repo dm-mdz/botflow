@@ -45,6 +45,8 @@ WHITELIST_FILES: tuple[str, ...] = (
     ".gitmodules",
     ".clang-format",
     ".gitattributes",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
 )
 
 WHITELIST_DIRS: tuple[str, ...] = (
@@ -160,17 +162,42 @@ PUBLIC_CERT_MARKER = "-----BEGIN " + "CERTIFICATE-----"
 RE_PERSONAL_PATHS = re.compile(
     r"(?:/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]+/)"
 )
-RE_PRIVACY_GUARD = re.compile(
-    r"(?:"
-    + r"000081" + r"10-[0-9A-Fa-f]{16}"
-    + r"|/Users/" + r"mr" + r"z/"
-    + r"|/Volumes/" + r"External" + r"SSD/"
-    + r"|192\.168\." + r"50\."
-    + r"|mr" + r"zdeMac-Mini"
-    + r"|qm" + r"q_(?:mac|work)"
-    + r")",
+RE_APPLE_UDID = re.compile(r"\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}\b")
+ALLOWED_PLACEHOLDER_UDIDS: frozenset[str] = frozenset({
+    "00000000-0000000000000000",
+})
+RE_LOCAL_EMAIL = re.compile(
+    r"\b[A-Za-z0-9._-]+@[A-Za-z0-9.-]+\.(?:local|localhost)\b",
     re.IGNORECASE,
 )
+ALLOWED_PLACEHOLDER_LOCAL_EMAILS: frozenset[str] = frozenset({
+    "test@botflow.local",
+    "tester@botflow.local",
+    "dev@example.local",
+    "test@example.local",
+})
+RE_WORKFLOW_SECRETS = re.compile(r"\bsecrets\.")
+RE_WORKFLOW_PR_TARGET = re.compile(r"\bpull_request_target\b")
+RE_WORKFLOW_USES_LINE = re.compile(r"^\s*(?:-\s*)?uses\s*:\s*(.+?)\s*$")
+RE_WORKFLOW_ALLOWED_USES = re.compile(
+    r"^actions/(?:checkout|upload-artifact|download-artifact)@v\d+$"
+)
+RE_WORKFLOW_SIGNING_PARAMS = re.compile(
+    r"(?:--pfx\b|--thumbprint\b|--notarize\b|\bsigntool\b|\bapksigner\b|\bkeystore\b)",
+    re.IGNORECASE,
+)
+RE_WORKFLOW_SIGN_FLAG = re.compile(r"--sign\b", re.IGNORECASE)
+RE_WORKFLOW_CODESIGN = re.compile(r"\bcodesign\b", re.IGNORECASE)
+RE_WORKFLOW_CODESIGN_SAFE = re.compile(
+    r"\bcodesign\b[^\n]*(?:--verify\b|(?:--sign|-s)\s+-(?:\s|$))",
+    re.IGNORECASE,
+)
+RE_GH_RELEASE_CREATE = re.compile(r"\bgh\s+release\s+create\b")
+RE_GH_RELEASE_VIEW_DRAFT = re.compile(r"\bgh\s+release\s+view\b[^\n]*\bisDraft\b")
+RE_DRAFT_NOT_TRUE = re.compile(r"!=\s*[\"']?true[\"']?")
+RE_EXIT_NONZERO = re.compile(r"\bexit\s+[1-9]\d*\b")
+RE_GH_RELEASE_MUTATE = re.compile(r"\bgh\s+release\s+(?:upload|edit)\b")
+PRIVATE_TERMS_ENV_VAR = "BOTFLOW_OSS_PRIVATE_TERMS_FILE"
 ALLOWED_PLACEHOLDER_PATHS: frozenset[str] = frozenset({
     "/Users/example/",
     "/Users/user/",
@@ -178,6 +205,115 @@ ALLOWED_PLACEHOLDER_PATHS: frozenset[str] = frozenset({
     "/Volumes/Example/",
     "/Volumes/SSD/",
 })
+
+
+def load_private_terms_patterns() -> list[tuple[str, re.Pattern[str]]]:
+    """Load optional runtime-only local denylist patterns from env var (never committed)."""
+    raw_path = os.environ.get(PRIVATE_TERMS_ENV_VAR, "").strip()
+    if not raw_path:
+        return []
+    fpath = Path(raw_path)
+    if not fpath.is_file():
+        return []
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    try:
+        lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return []
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            pat = re.compile(line, re.IGNORECASE)
+        except re.error:
+            pat = re.compile(re.escape(line), re.IGNORECASE)
+        patterns.append((line, pat))
+    return patterns
+
+
+def scan_workflow_content(rel: str, text: str) -> list[str]:
+    """Enforce closed-whitelist security rules on .github/workflows/*.yml files."""
+    findings: list[str] = []
+    uncommented: list[tuple[int, str]] = []
+    for line_no, raw_line in enumerate(text.splitlines(), start=1):
+        code_line = raw_line.split("#", 1)[0]
+        uncommented.append((line_no, code_line))
+        if RE_WORKFLOW_SECRETS.search(code_line):
+            findings.append(
+                f"[CONTENT_WORKFLOW_SECRET] {rel}:{line_no}: workflow must not reference secrets.*"
+            )
+        if RE_WORKFLOW_PR_TARGET.search(code_line):
+            findings.append(
+                f"[CONTENT_WORKFLOW_PR_TARGET] {rel}:{line_no}: pull_request_target is forbidden"
+            )
+        m_uses = RE_WORKFLOW_USES_LINE.match(code_line)
+        if m_uses:
+            target = m_uses.group(1).strip().strip('"').strip("'")
+            if not RE_WORKFLOW_ALLOWED_USES.match(target):
+                findings.append(
+                    f"[CONTENT_WORKFLOW_USES] {rel}:{line_no}: action '{target}' not in closed 3-action allowlist"
+                )
+        if RE_WORKFLOW_SIGNING_PARAMS.search(code_line):
+            findings.append(
+                f"[CONTENT_WORKFLOW_SIGNING] {rel}:{line_no}: signing certificate/key parameter forbidden in cloud workflow"
+            )
+        elif RE_WORKFLOW_CODESIGN.search(code_line):
+            if not RE_WORKFLOW_CODESIGN_SAFE.search(code_line):
+                findings.append(
+                    f"[CONTENT_WORKFLOW_SIGNING] {rel}:{line_no}: non-adhoc codesign invocation forbidden in cloud workflow"
+                )
+        elif RE_WORKFLOW_SIGN_FLAG.search(code_line):
+            findings.append(
+                f"[CONTENT_WORKFLOW_SIGNING] {rel}:{line_no}: --sign flag forbidden in cloud workflow"
+            )
+
+    if Path(rel).name == "release.yml":
+        has_create_draft = False
+        for idx, (_ln, line) in enumerate(uncommented):
+            if RE_GH_RELEASE_CREATE.search(line):
+                cmd_parts = [line]
+                cur = idx
+                while cmd_parts[-1].rstrip().endswith("\\") and cur + 1 < len(uncommented):
+                    cur += 1
+                    cmd_parts.append(uncommented[cur][1])
+                if "--draft" in " ".join(cmd_parts):
+                    has_create_draft = True
+                    break
+        if not has_create_draft:
+            findings.append(
+                f"[CONTENT_WORKFLOW_RELEASE_DRAFT] {rel}: release.yml must run uncommented 'gh release create ... --draft'"
+            )
+
+        first_mutate: int | None = None
+        for idx, (_ln, line) in enumerate(uncommented):
+            if RE_GH_RELEASE_MUTATE.search(line):
+                first_mutate = idx
+                break
+
+        view_idx: int | None = None
+        cmp_idx: int | None = None
+        exit_idx: int | None = None
+        for idx, (_ln, line) in enumerate(uncommented):
+            if view_idx is None and RE_GH_RELEASE_VIEW_DRAFT.search(line):
+                view_idx = idx
+            if view_idx is not None and cmp_idx is None and RE_DRAFT_NOT_TRUE.search(line):
+                cmp_idx = idx
+            if cmp_idx is not None and exit_idx is None and RE_EXIT_NONZERO.search(line):
+                exit_idx = idx
+                break
+
+        guard_operative = (
+            view_idx is not None
+            and cmp_idx is not None
+            and exit_idx is not None
+            and (first_mutate is None or exit_idx < first_mutate)
+        )
+        if not guard_operative:
+            findings.append(
+                f"[CONTENT_WORKFLOW_RELEASE_DRAFT] {rel}: release.yml must enforce operative 'gh release view ... isDraft' != true -> exit 1 guard before gh release upload/edit"
+            )
+    return findings
 
 RE_C_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.DOTALL)
 RE_LINE_COMMENT = re.compile(r"//[^\n]*")
@@ -394,6 +530,7 @@ def scan_content(base_root: Path, rel_files: list[str]) -> tuple[int, list[str]]
     """Scan all text files under rel_files for sensitive/forbidden content."""
     scanned = 0
     violations: list[str] = []
+    private_patterns = load_private_terms_patterns()
 
     for rel in rel_files:
         fpath = base_root / rel
@@ -452,14 +589,38 @@ def scan_content(base_root: Path, rel_files: list[str]) -> tuple[int, list[str]]
             )
             break
 
-        # 5) Dynamic privacy guard (Apple UDID, personal paths, internal LAN/hosts/orgs)
+        # 5) Generic privacy guards (24-char Apple UDID, .local/.localhost emails, optional runtime denylist)
         if rel not in RULE_GATE_EXEMPT_FILES:
-            m_priv = RE_PRIVACY_GUARD.search(text)
-            if m_priv:
-                line_no = text.count("\n", 0, m_priv.start()) + 1
+            for m_udid in RE_APPLE_UDID.finditer(text):
+                if m_udid.group(0).lower() in ALLOWED_PLACEHOLDER_UDIDS:
+                    continue
+                line_no = text.count("\n", 0, m_udid.start()) + 1
                 violations.append(
-                    f"[CONTENT_PRIVACY_GUARD] {rel}:{line_no}: internal/private identifier detected"
+                    f"[CONTENT_PRIVACY_UDID] {rel}:{line_no}: hardware UDID detected"
                 )
+                break
+            for m_email in RE_LOCAL_EMAIL.finditer(text):
+                if m_email.group(0).lower() in ALLOWED_PLACEHOLDER_LOCAL_EMAILS:
+                    continue
+                line_no = text.count("\n", 0, m_email.start()) + 1
+                violations.append(
+                    f"[CONTENT_PRIVACY_LOCAL_EMAIL] {rel}:{line_no}: local/internal email detected"
+                )
+                break
+            for _raw_term, pat in private_patterns:
+                m_priv = pat.search(text)
+                if m_priv:
+                    line_no = text.count("\n", 0, m_priv.start()) + 1
+                    violations.append(
+                        f"[CONTENT_PRIVACY_GUARD] {rel}:{line_no}: matched local private denylist term"
+                    )
+                    break
+
+        # 6) Closed-whitelist security checks on .github/workflows/*.yml
+        if rel.startswith(".github/workflows/") and (
+            rel.endswith(".yml") or rel.endswith(".yaml")
+        ):
+            violations.extend(scan_workflow_content(rel, text))
 
     return scanned, violations
 

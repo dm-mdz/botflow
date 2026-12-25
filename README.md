@@ -48,6 +48,24 @@ python3 tools/check_arch.py --all
 ./build/botflow-core --headless --http-port 18421 --auth-token-env BOTFLOW_TOKEN
 ```
 
+## Free / Zero-Certificate Local Build, Self-Signing & Code Signing Policy
+
+Paid code-signing certificates and developer memberships are **not required** to build or run BotFlow from source at [https://github.com/dm-mdz/botflow](https://github.com/dm-mdz/botflow):
+
+| Target | Paid Certificate Required? | Zero-Cost Local Build / Self-Signing Path |
+| --- | --- | --- |
+| **CLI & Headless Core (`botflow-core`, `botflow-cli`)** | No | Build directly on macOS, Linux, or Windows via CMake + Ninja (`cmake -S . -B build -G Ninja && cmake --build build -j`). |
+| **Linux Desktop (`clients/desktop/`)** | No | Build local AppDir/AppImage or run Electron directly from source with zero signing requirements. |
+| **Windows Desktop (`clients/desktop/`)** | No (local use) | Build locally with MSVC + pnpm (`clients/desktop/shell`, `clients/desktop/ui`); official release builds target SignPath Foundation signing (below). |
+| **macOS Desktop (`clients/desktop/`)** | No (local use) | Local builds support free ad-hoc signing (`codesign --sign -`); on first launch, allow via *System Settings → Privacy & Security → Open Anyway*. |
+| **Portable Client (`clients/portable/`)** | No (local use) | Android builds use a local keystore; iOS/iPadOS builds support automatic signing in Xcode with a free Apple ID (7-day local renewal). |
+
+### Code Signing Policy (SignPath Foundation)
+
+- **Windows Release Signing**: Free code signing for official Windows release binaries is intended to be provided by [SignPath.io](https://signpath.io/), with certificates issued by the [SignPath Foundation](https://signpath.org/).
+- **Zero-Certificate CI**: Public GitHub Actions workflows (`.github/workflows/ci.yml` and `.github/workflows/release.yml`) run with zero repository secrets or private signing keys, producing core archives with deterministic packaging metadata and `SHA256SUMS.txt` integrity manifests into Draft Releases for maintainer review before publication.
+- **Privacy & Ownership**: In accordance with [PRIVACY.md](PRIVACY.md), BotFlow is local-first and does not transmit user data, credentials, or telemetry to external services unless explicitly initiated by the user or routed to user-configured endpoints. Official source and releases are maintained by **MDZ** at [https://github.com/dm-mdz/botflow](https://github.com/dm-mdz/botflow).
+
 ## Security, Privacy & License
 
 - **Privacy Policy**: See [PRIVACY.md](PRIVACY.md) for local-first storage, sensitive frame zeroization, and zero-telemetry guarantees.

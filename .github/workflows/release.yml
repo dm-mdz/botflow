@@ -1,0 +1,326 @@
+name: Release Draft
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v3.0.0; leave empty to use v<CMake PROJECT_VERSION>)'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    name: Preflight & Version Lock
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Run schema, architecture, OSS export & redline gates
+        run: |
+          python3 --version
+          python3 tools/gen_schema.py --check
+          python3 tools/check_arch.py --all
+          python3 tools/export_oss.py --dry-run --verify
+          python3 tools/verify/gate3_artifact_redlines.py --repo . --mode precommit --scan-secrets
+
+      - name: Validate tag matches CMakeLists.txt project VERSION
+        id: ver
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          CMAKE_VER="$(python3 - <<'PY'
+          import re
+          from pathlib import Path
+          text = Path("CMakeLists.txt").read_text(encoding="utf-8")
+          m = re.search(r"project\s*\(\s*BotFlow\b[\s\S]*?\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", text)
+          if not m:
+              raise SystemExit("ERROR: failed to read project(BotFlow VERSION X.Y.Z) from CMakeLists.txt")
+          print(m.group(1))
+          PY
+          )"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${CMAKE_VER}"
+          fi
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: invalid release tag '${TAG}' (expected vX.Y.Z)" >&2
+            exit 1
+          fi
+          TAG_VER="${TAG#v}"
+          if [ "${TAG_VER}" != "${CMAKE_VER}" ]; then
+            echo "ERROR: tag version '${TAG_VER}' does not match CMakeLists.txt VERSION '${CMAKE_VER}'" >&2
+            exit 1
+          fi
+          echo "Verified release tag=${TAG} version=${CMAKE_VER}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${CMAKE_VER}" >> "${GITHUB_OUTPUT}"
+
+  package-linux:
+    name: Package Linux Headless Core (x64 tar.gz)
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config python3
+
+      - name: Build C11 Core & CLI (Release)
+        run: |
+          cmake -S . -B build-linux-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DBF_BUILD_TESTS=OFF
+          cmake --build build-linux-release --target botflow-core botflow-cli -j
+          ./build-linux-release/botflow-cli --help
+
+      - name: Build headless tarball & SHA-256 checksum
+        env:
+          VER: ${{ needs.preflight.outputs.version }}
+          BOTFLOW_BASELINE_REF: HEAD
+        run: |
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}"
+          ./packaging/linux/build_linux.sh \
+            --headless-only \
+            --version "${VER}" \
+            --core-build-dir build-linux-release \
+            --out-dir dist-linux
+          TAR_NAME="botflow-core-${VER}-linux-x64.tar.gz"
+          test -f "dist-linux/${TAR_NAME}"
+          rm -rf dist-linux/headless-staging dist-linux/BotFlow.AppDir
+          (cd dist-linux && sha256sum "${TAR_NAME}" > "${TAR_NAME}.sha256")
+          cat "dist-linux/${TAR_NAME}.sha256"
+
+      - name: Upload Linux headless artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-headless
+          path: |
+            dist-linux/botflow-core-*-linux-x64.tar.gz
+            dist-linux/botflow-core-*-linux-x64.tar.gz.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows Core (x64 zip)
+    needs: preflight
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build C11 Core & CLI (Release)
+        run: |
+          python --version
+          cmake -S . -B build-win-release -DCMAKE_BUILD_TYPE=Release -DBF_BUILD_TESTS=OFF
+          cmake --build build-win-release --config Release --target botflow-core botflow-cli --parallel
+
+      - name: Assemble deterministic-metadata Windows archive & SHA-256 checksum
+        env:
+          VER: ${{ needs.preflight.outputs.version }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          $coreExe = @(
+            'build-win-release\Release\botflow-core.exe',
+            'build-win-release\botflow-core.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $cliExe = @(
+            'build-win-release\Release\botflow-cli.exe',
+            'build-win-release\botflow-cli.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $coreExe -or -not $cliExe) {
+            throw "Missing compiled Windows binaries (core=$coreExe, cli=$cliExe)"
+          }
+          & $cliExe --help
+          & $coreExe --headless --version
+
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          $packScript = @'
+          import hashlib, json, sys, zipfile
+          from pathlib import Path
+
+          core_exe = Path(sys.argv[1])
+          cli_exe = Path(sys.argv[2])
+          ver = sys.argv[3]
+          git_sha = sys.argv[4]
+
+          entries = [
+              ("bin/botflow-core.exe", core_exe),
+              ("bin/botflow-cli.exe", cli_exe),
+              ("LICENSE", Path("LICENSE")),
+              ("NOTICE", Path("NOTICE")),
+          ]
+          cacert = Path("packaging/common/cacert.pem")
+          if cacert.is_file():
+              entries.append(("certs/cacert.pem", cacert))
+
+          files_sha = {}
+          for arcname, src in entries:
+              if not src.is_file():
+                  raise SystemExit(f"Missing required Windows release input: {src}")
+              files_sha[arcname] = hashlib.sha256(src.read_bytes()).hexdigest()
+
+          manifest = {
+              "platform": "win-x64",
+              "version": ver,
+              "git_sha": git_sha,
+              "files": dict(sorted(files_sha.items())),
+          }
+          manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+          zip_name = f"botflow-core-{ver}-win-x64.zip"
+          zip_path = Path("dist-win") / zip_name
+          fixed_dt = (2026, 1, 1, 0, 0, 0)
+
+          with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for arcname, src in sorted(entries, key=lambda x: x[0]):
+                  zi = zipfile.ZipInfo(arcname, date_time=fixed_dt)
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zi.external_attr = 0o100644 << 16
+                  zf.writestr(zi, src.read_bytes())
+              zi = zipfile.ZipInfo("release-manifest.json", date_time=fixed_dt)
+              zi.compress_type = zipfile.ZIP_DEFLATED
+              zi.external_attr = 0o100644 << 16
+              zf.writestr(zi, manifest_bytes)
+
+          zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+          sha_path = Path("dist-win") / f"{zip_name}.sha256"
+          sha_path.write_text(f"{zip_sha}  {zip_name}\n", encoding="utf-8", newline="\n")
+          print(f"{zip_sha}  {zip_name}")
+          '@
+          $packScript | python - $coreExe $cliExe $env:VER $env:GIT_SHA
+
+      - name: Upload Windows core artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-core
+          path: |
+            dist-win/botflow-core-*-win-x64.zip
+            dist-win/botflow-core-*-win-x64.zip.sha256
+          retention-days: 7
+          if-no-files-found: error
+
+  draft-release:
+    name: Create or Update Draft Release
+    needs: [preflight, package-linux, package-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download built release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-all
+          merge-multiple: true
+
+      - name: Verify downloaded SHA-256 checksums & build merged SHA256SUMS.txt
+        env:
+          VER: ${{ needs.preflight.outputs.version }}
+        run: |
+          ls -la dist-all
+          (
+            cd dist-all
+            sha256sum -c "botflow-core-${VER}-linux-x64.tar.gz.sha256"
+            sha256sum -c "botflow-core-${VER}-win-x64.zip.sha256"
+            cat "botflow-core-${VER}-linux-x64.tar.gz.sha256" \
+                "botflow-core-${VER}-win-x64.zip.sha256" | sort -k2 > SHA256SUMS.txt
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat dist-all/SHA256SUMS.txt
+
+      - name: Generate Draft Release notes
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VER: ${{ needs.preflight.outputs.version }}
+        run: |
+          SUMS="$(cat dist-all/SHA256SUMS.txt)"
+          cat > release_notes.md <<EOF
+          ## BotFlow ${TAG} (Draft Release)
+
+          > This draft release was assembled automatically by zero-certificate GitHub Actions CI without any signing keys, private certificates, or custom tokens.
+
+          ### Automatically Built CI Assets
+          - **Linux Headless Core & CLI (x64, deterministic archive metadata via \`SOURCE_DATE_EPOCH\`)**: \`botflow-core-${VER}-linux-x64.tar.gz\` (and \`.sha256\`)
+          - **Windows Core & CLI (x64, deterministic archive metadata)**: \`botflow-core-${VER}-win-x64.zip\` (and \`.sha256\`)
+          - **Merged Checksums**: \`SHA256SUMS.txt\`
+
+          ### Code Signing Notice (SignPath Foundation)
+          - Windows artifacts produced by this GitHub Actions workflow are prepared for free open-source Windows Authenticode code signing through [SignPath Foundation](https://signpath.org/) (powered by [SignPath.io](https://signpath.io/)) once enrolled.
+          - All CI archives include deterministic packaging metadata and \`SHA256SUMS.txt\` integrity manifests, and can be rebuilt from source at \`https://github.com/dm-mdz/botflow\`.
+
+          ### Checksums (CI Assets)
+          \`\`\`text
+          ${SUMS}
+          \`\`\`
+
+          ### Maintainer Pre-Publish Checklist
+          - [ ] Build, sign, and notarize the macOS Desktop release (\`BotFlow-${VER}-*-mac-arm64.dmg\` / \`.zip\`) locally and attach it to this draft.
+          - [ ] Build the full Windows Desktop installer (and submit CI-built Windows artifacts to SignPath Foundation once enrolled) and attach verified assets.
+          - [ ] Build the Linux Desktop AppImage (\`BotFlow-${VER}-x86_64.AppImage\`) and Portable client artifacts (Android APK / iOS IPA) locally if included in this release.
+          - [ ] Update and upload the final merged \`SHA256SUMS.txt\` covering every published release asset.
+          - [ ] Review release notes and manually publish this draft release.
+          EOF
+
+      - name: Create or update GitHub Draft Release (refuse published releases)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.preflight.outputs.tag }}
+          VER: ${{ needs.preflight.outputs.version }}
+        run: |
+          ASSETS=(
+            "dist-all/botflow-core-${VER}-linux-x64.tar.gz"
+            "dist-all/botflow-core-${VER}-linux-x64.tar.gz.sha256"
+            "dist-all/botflow-core-${VER}-win-x64.zip"
+            "dist-all/botflow-core-${VER}-win-x64.zip.sha256"
+            "dist-all/SHA256SUMS.txt"
+          )
+          if DRAFT_FLAG="$(gh release view "${TAG}" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [ "${DRAFT_FLAG}" != "true" ]; then
+              echo "ERROR: release '${TAG}' is already published (isDraft=${DRAFT_FLAG}); refusing to modify." >&2
+              exit 1
+            fi
+            echo "Updating existing draft release ${TAG}..."
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${TAG}" --draft --notes-file release_notes.md
+          else
+            echo "Creating new draft release ${TAG}..."
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              --draft \
+              --target "${GITHUB_SHA}" \
+              --title "BotFlow ${TAG}" \
+              --notes-file release_notes.md
+          fi
