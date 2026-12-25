@@ -1,0 +1,2 @@
+bf_add_unit_test(test_biz_tool test_biz_tool.c)
+bf_add_unit_test(test_biz_tool_output_filter test_biz_tool_output_filter.c)

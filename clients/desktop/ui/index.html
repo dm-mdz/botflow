@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: file: http://127.0.0.1:*; media-src 'self' blob: file: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:* ws://127.0.0.1:*; frame-src 'self' bfplugin: http://127.0.0.1:*; object-src 'none'; base-uri 'self';"
+    />
+    <title>BotFlow</title>
+    <script src="./boot-theme.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #f6f7f9;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme='light']),
+        html:not([data-theme='light']) body {
+          background: #111318;
+        }
+      }
+      html[data-theme='dark'],
+      html[data-theme='dark'] body {
+        background: #111318;
+      }
+      html[data-theme='light'],
+      html[data-theme='light'] body {
+        background: #f6f7f9;
+      }
+      #bf-boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: #f6f7f9;
+        color: #171923;
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
+        opacity: 1;
+        transition: opacity 180ms ease;
+      }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme='light']) #bf-boot-splash {
+          background: #111318;
+          color: #eceff4;
+        }
+      }
+      html[data-theme='dark'] #bf-boot-splash {
+        background: #111318;
+        color: #eceff4;
+      }
+      #bf-boot-splash.is-hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .bf-splash-orb {
+        position: relative;
+        width: 76px;
+        height: 76px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .bf-splash-glow {
+        position: absolute;
+        inset: -10px;
+        border-radius: 999px;
+        background: radial-gradient(circle, rgba(245, 138, 66, 0.28) 0%, rgba(245, 138, 66, 0) 70%);
+        animation: bf-splash-breathe 2.2s ease-in-out infinite;
+      }
+      .bf-splash-logo {
+        position: relative;
+        width: 64px;
+        height: 64px;
+        filter: drop-shadow(0 6px 18px rgba(235, 130, 56, 0.24));
+      }
+      .bf-splash-wordmark {
+        font-size: 15px;
+        font-weight: 600;
+        letter-spacing: 0.03em;
+        opacity: 0.9;
+      }
+      @keyframes bf-splash-breathe {
+        0%,
+        100% {
+          transform: scale(0.94);
+          opacity: 0.65;
+        }
+        50% {
+          transform: scale(1.08);
+          opacity: 1;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .bf-splash-glow {
+          animation: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="bf-boot-splash" aria-hidden="true">
+      <div class="bf-splash-orb">
+        <div class="bf-splash-glow"></div>
+        <svg
+          class="bf-splash-logo"
+          viewBox="0 0 64 64"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          aria-hidden="true"
+        >
+          <path
+            d="M19 49h26c8.2 0 14-5.4 14-12.4 0-6.2-4.6-11.2-10.8-12.1C46.5 16.7 39.8 11 31.6 11c-8.8 0-16 6.7-16.8 15.2C9.2 27.4 5 32.1 5 37.8 5 44.2 10.7 49 19 49Z"
+            fill="#F18A43"
+          />
+          <ellipse cx="26" cy="23" rx="9" ry="4.5" fill="#FFBE8A" fill-opacity="0.52" />
+          <circle cx="24.5" cy="34.5" r="3" fill="#1A1D26" />
+          <circle cx="39.5" cy="34.5" r="3" fill="#1A1D26" />
+          <ellipse cx="19" cy="38.2" rx="3.4" ry="1.9" fill="#FF7B93" fill-opacity="0.48" />
+          <ellipse cx="45" cy="38.2" rx="3.4" ry="1.9" fill="#FF7B93" fill-opacity="0.48" />
+          <path
+            d="M28.2 39.5c2 2.2 5.6 2.2 7.6 0"
+            stroke="#1A1D26"
+            stroke-width="2.4"
+            stroke-linecap="round"
+          />
+        </svg>
+      </div>
+      <span class="bf-splash-wordmark">BotFlow</span>
+    </div>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

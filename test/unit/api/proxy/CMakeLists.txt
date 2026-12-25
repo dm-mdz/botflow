@@ -1,0 +1,5 @@
+bf_add_unit_test(test_api_proxy test_api_proxy.c)
+if(TARGET mbedtls)
+  target_link_libraries(test_api_proxy PRIVATE mbedtls mbedx509 mbedcrypto)
+  target_compile_definitions(test_api_proxy PRIVATE BF_HAS_MBEDTLS=1)
+endif()

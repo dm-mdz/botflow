@@ -1,0 +1,63 @@
+BotFlow
+Copyright 2026 MDZ
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Trademark and brand asset usage is governed separately by TRADEMARKS.md.
+
+===============================================================================
+Third-Party Open Source Components and Acknowledgments
+===============================================================================
+
+BotFlow incorporates or depends on the following open-source software:
+
+1. libuv (1.53.0)
+   License: MIT License
+   Source: https://github.com/libuv/libuv
+
+2. Mbed TLS (3.6.8)
+   License: Apache License 2.0 (elected from dual Apache-2.0 OR GPL-2.0-or-later)
+   Source: https://github.com/Mbed-TLS/mbedtls
+
+3. yyjson (0.13.0)
+   License: MIT License
+   Source: https://github.com/ibireme/yyjson
+
+4. llhttp (9.4.4)
+   License: MIT License
+   Source: https://github.com/nodejs/llhttp
+
+5. Monocypher (4.0.2)
+   License: BSD-2-Clause License (dual-licensed BSD-2-Clause OR CC0-1.0)
+   Source: https://github.com/LoupVaillant/Monocypher
+
+6. SQLite (3.54.1)
+   License: Public Domain (SQLite Blessing)
+   Source: https://www.sqlite.org/
+
+7. Mozilla NSS / OpenBSD CA Certificate Bundle (packaging/common/cacert.pem)
+   License: Mozilla Public License 2.0 (MPL-2.0, unmodified public CA bundle)
+   Source: https://curl.se/docs/caextract.html (derived from Mozilla NSS / OpenBSD cert.pem)
+
+8. Electron
+   License: MIT License
+   Source: https://github.com/electron/electron
+
+9. Svelte
+   License: MIT License
+   Source: https://github.com/sveltejs/svelte
+
+10. Flutter & Dart SDK
+    License: BSD-3-Clause License
+    Source: https://github.com/flutter/flutter
+
+11. Additional Desktop & Mobile Libraries
+    - DOMPurify (Apache-2.0, elected from dual MPL-2.0 OR Apache-2.0): https://github.com/cure53/DOMPurify
+    - Lucide (ISC): https://github.com/lucide-icons/lucide
+    - Marked (MIT): https://github.com/markedjs/marked
+    - Shiki (MIT): https://github.com/shikijs/shiki
+    - Zod (MIT): https://github.com/colinhacks/zod
+    - ws (MIT): https://github.com/websockets/ws
+    - xterm.js / @xterm/xterm (MIT): https://github.com/xtermjs/xterm.js
+
+Full third-party license texts for native release dependencies are also bundled
+in release packages under `resources/licenses/`.

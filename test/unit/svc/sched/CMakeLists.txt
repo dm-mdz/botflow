@@ -1,0 +1,2 @@
+bf_add_unit_test(test_svc_sched test_svc_sched.c)
+bf_add_unit_test(test_bf679_timer_convergence test_bf679_timer_convergence.c)

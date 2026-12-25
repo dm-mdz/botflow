@@ -1,0 +1,63 @@
+[Unit]
+Description=BotFlow Core Headless Server Daemon (Phase 3, role_tier=30)
+Documentation=https://github.com/botflow/botflow
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=botflow
+Group=botflow
+
+# Managed persistent data and runtime IPC socket directories (0700)
+StateDirectory=botflow
+StateDirectoryMode=0700
+RuntimeDirectory=botflow
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/botflow
+
+# Optional environment overrides (e.g. BOTFLOW_CORE_AUTH_TOKEN, BOTFLOW_DEVICE_ID)
+EnvironmentFile=-/etc/botflow/botflow-core.env
+
+ExecStart=/usr/local/lib/botflow/bin/botflow-core \
+  --headless \
+  --role-tier 30 \
+  --data-dir /var/lib/botflow \
+  --ipc /run/botflow/botflow.sock \
+  --port 41688
+
+Restart=on-failure
+RestartSec=3s
+StartLimitIntervalSec=60
+StartLimitBurst=5
+KillSignal=SIGTERM
+TimeoutStopSec=10s
+StandardOutput=journal
+StandardError=journal
+
+# Systemd sandbox hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/botflow /run/botflow
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

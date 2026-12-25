@@ -1,0 +1,3 @@
+bf_add_unit_test(test_biz_voice test_biz_voice.c)
+bf_add_unit_test(test_bf638_w1b_voice_asr_proxy test_bf638_w1b_voice_asr_proxy.c)
+bf_add_unit_test(test_bf628_voice_proxy_failover test_bf628_voice_proxy_failover.c)

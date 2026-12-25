@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "dao-botflow",
+  "name": "dao · 原则治理",
+  "description": "BotFlow 专用 dao 原则、岗位切片、跨流提案与框架锁治理看板",
+  "version": "1.0.0",
+  "icon": "dao-botflow",
+  "mode": "loopback",
+  "entry": "http://127.0.0.1:8765",
+  "healthPath": "/",
+  "portMode": "dynamic",
+  "permissions": ["context:read"],
+  "trusted": true,
+  "enabled": true,
+  "runtime": {
+    "command": "dao",
+    "args": ["--flow", "ti", "serve", "--port", "${PORT}", "--exit-on-stdin-eof"],
+    "cwd": "."
+  }
+}

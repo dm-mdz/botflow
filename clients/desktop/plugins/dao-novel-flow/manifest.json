@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "dao-novel-flow",
+  "name": "dao · 小说流",
+  "version": "1.0.0",
+  "icon": "dao-novel",
+  "mode": "loopback",
+  "entry": "http://127.0.0.1:8765",
+  "healthPath": "/",
+  "portMode": "dynamic",
+  "permissions": ["context:read"],
+  "trusted": true,
+  "enabled": true,
+  "runtime": {
+    "command": "dao",
+    "args": ["--flow", "novel-flow", "serve", "--port", "${PORT}", "--exit-on-stdin-eof"],
+    "cwd": "."
+  }
+}

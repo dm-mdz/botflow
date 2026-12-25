@@ -1,0 +1,165 @@
+.bf-vault-tab {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  height: 100%;
+  overflow-y: auto;
+}
+.bf-vt-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+  align-self: flex-start;
+}
+.bf-vt-tab {
+  padding: 4px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.bf-vt-tab.is-active {
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.bf-vc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bf-block {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.bf-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+.bf-block-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.bf-vault-tab .bf-field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+}
+.bf-select,
+.bf-select-sm,
+.bf-vc-in,
+.bf-vc-sec {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font-size: 0.78rem;
+}
+.bf-vc-sec {
+  cursor: pointer;
+  color: var(--color-text-secondary);
+}
+.bf-mask-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+.bf-check-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.bf-primary-btn {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.bf-empty {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}
+.bf-grant-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.bf-grant-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-subtle);
+}
+.bf-grant-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.bf-grant-target {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bf-grant-sub {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+}
+.bf-vc-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bf-revoke-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--color-danger);
+  border-radius: var(--radius-sm);
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+.bf-feedback {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--color-accent);
+}
+.bf-vc-err {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--color-danger);
+}

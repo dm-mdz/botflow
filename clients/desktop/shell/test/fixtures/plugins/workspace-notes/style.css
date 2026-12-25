@@ -1,0 +1,156 @@
+:root {
+  --bg: #111318;
+  --card: #181c24;
+  --border: #2a3140;
+  --text: #e6ebf5;
+  --muted: #93a0b8;
+  --accent: #4c8dff;
+}
+
+body[data-theme='light'] {
+  --bg: #f6f8fb;
+  --card: #ffffff;
+  --border: #d8e0ec;
+  --text: #182030;
+  --muted: #5d6b82;
+  --accent: #2563eb;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-size: 13px;
+}
+
+.wn-app {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  padding: 16px;
+}
+
+.wn-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.wn-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.wn-sub {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wn-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.wn-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.wn-grow {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.wn-kv {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wn-k {
+  color: var(--muted);
+  min-width: 40px;
+}
+
+.wn-kv code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wn-lbl {
+  font-weight: 500;
+}
+
+.wn-acts {
+  display: flex;
+  gap: 6px;
+}
+
+.wn-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wn-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wn-editor {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 160px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: none;
+}
+
+.wn-foot {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}

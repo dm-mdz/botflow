@@ -1,0 +1,3 @@
+bf_add_unit_test(test_svc_catalog test_svc_catalog.c)
+bf_add_unit_test(test_bf640_multihost_quota_proxy test_bf640_multihost_quota_proxy.c)
+bf_add_unit_test(test_bf656_isolation_persist test_bf656_isolation_persist.c)

@@ -1,0 +1,24 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "BotFlow 便携控制端（手机与鸿蒙平板通用，纯远程控制端 role_tier=1）"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "BotFlow 主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "BotFlow"
+    },
+    {
+      "name": "camera_perm_reason",
+      "value": "用于扫描电脑端二维码快速配对"
+    },
+    {
+      "name": "bg_running_perm_reason",
+      "value": "仅用于退后台瞬间小于 200ms 内完成远控急停报文发送"
+    }
+  ]
+}

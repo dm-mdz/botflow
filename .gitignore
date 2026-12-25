@@ -1,0 +1,56 @@
+# 构建产物
+/build/
+build*/
+
+# 编译产物与可执行文件
+*.exe
+*.dll
+*.o
+*.obj
+*.a
+*.a.stamp
+*.lib
+*.so
+*.dylib
+*.pdb
+*.idb
+*.d
+*.log
+
+# Python 字节码缓存
+__pycache__/
+*.pyc
+
+# 前端与移动端依赖与构建产物
+node_modules/
+dist/
+.svelte-kit/
+/staging/
+packaging/win/staging/
+/release/
+.dart_tool/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+
+# 编辑器 / 系统杂项
+.vscode/*.local.json
+.idea/
+*.user
+Thumbs.db
+.DS_Store
+.cache/
+
+# 密钥、证书与本地环境配置
+*.pem
+!packaging/common/cacert.pem
+*.key
+*.p12
+*.p8
+*.keystore
+*.jks
+*.mobileprovision
+.env
+.env.*
+roster.json
+local.properties

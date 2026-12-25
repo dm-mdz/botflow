@@ -1,0 +1,139 @@
+.bf-budget-env,
+.bf-budget-env .bf-card,
+.bf-budget-env .bf-form,
+.bf-budget-env .bf-lbl,
+.bf-budget-env .bf-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.bf-budget-env {
+  gap: var(--space-3);
+}
+.bf-budget-env .bf-card {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+}
+.bf-budget-env .bf-head,
+.bf-budget-env .bf-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  font-size: 0.82rem;
+}
+.bf-budget-env .bf-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: var(--space-2);
+}
+.bf-budget-env .bf-lbl {
+  gap: 4px;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+.bf-budget-env .bf-in,
+.bf-budget-env .bf-sec {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+}
+.bf-budget-env .bf-sec {
+  cursor: pointer;
+}
+.bf-budget-env .bf-pri {
+  align-self: flex-start;
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.bf-budget-env .bf-check {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.bf-budget-env .bf-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.bf-budget-env .bf-row {
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-subtle);
+}
+.bf-budget-env .bf-mono {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--color-text-secondary);
+}
+.bf-budget-env .bf-sub,
+.bf-budget-env .bf-fb {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--color-text-muted);
+}
+.bf-budget-env .bf-fb {
+  color: var(--color-accent);
+}
+.bf-budget-env .bf-fb.is-err {
+  color: var(--color-danger);
+}
+.bf-budget-env .bf-tag {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  font-size: 0.7rem;
+}
+.bf-budget-env .bf-tag.is-block {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+}
+.bf-budget-env .bf-tag.is-disabled {
+  background: var(--color-surface-elevated);
+  color: var(--color-text-muted);
+}
+.bf-budget-env .bf-head-acts,
+.bf-budget-env .bf-acl-acts,
+.bf-budget-env .bf-acl-add-form,
+.bf-budget-env .bf-acl-edit-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.bf-budget-env .bf-acl-add-form .bf-in,
+.bf-budget-env .bf-acl-edit-row .bf-in {
+  flex: 1;
+  min-width: 140px;
+}
+.bf-budget-env .bf-acl-pat {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-budget-env .bf-sec.is-sm,
+.bf-budget-env .bf-pri.is-sm {
+  padding: 3px 8px;
+  font-size: 0.72rem;
+}
+.bf-budget-env .bf-sec.is-danger {
+  color: var(--color-danger);
+  border-color: var(--color-danger-subtle);
+}

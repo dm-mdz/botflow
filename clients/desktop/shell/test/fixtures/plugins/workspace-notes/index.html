@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>工作区速记</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body data-theme="dark">
+    <main class="wn-app">
+      <header class="wn-head">
+        <div>
+          <h1 class="wn-title">工作区速记</h1>
+          <p class="wn-sub" id="wn-proj-meta">正在等待宿主项目上下文…</p>
+        </div>
+        <span class="wn-badge" id="wn-status">已连接</span>
+      </header>
+
+      <section class="wn-card" aria-label="项目上下文">
+        <div class="wn-kv">
+          <span class="wn-k">项目</span>
+          <strong id="wn-proj-name">未选择</strong>
+        </div>
+        <div class="wn-kv">
+          <span class="wn-k">路径</span>
+          <code id="wn-proj-path">—</code>
+        </div>
+        <div class="wn-kv">
+          <span class="wn-k">协议</span>
+          <code>bfplugin://workspace-notes</code>
+        </div>
+      </section>
+
+      <section class="wn-card wn-grow" aria-label="速记草稿">
+        <div class="wn-bar">
+          <label for="wn-editor" class="wn-lbl">当前项目速记（仅保存在本插件沙盒）</label>
+          <div class="wn-acts">
+            <button type="button" id="wn-copy-btn" class="wn-btn">复制内容</button>
+            <button type="button" id="wn-clear-btn" class="wn-btn">清空</button>
+          </div>
+        </div>
+        <textarea
+          id="wn-editor"
+          class="wn-editor"
+          placeholder="记录当前项目的临时思路、待查命令或评审要点…"
+        ></textarea>
+        <p class="wn-foot" id="wn-foot">就绪</p>
+      </section>
+    </main>
+    <script src="./app.js" defer></script>
+  </body>
+</html>

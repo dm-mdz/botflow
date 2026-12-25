@@ -1,0 +1,3 @@
+bf_add_unit_test(test_common_util test_common_util.c)
+bf_add_unit_test(test_db_fixture test_db_fixture.c)
+bf_add_unit_test(test_bf658_dfx_logging test_bf658_dfx_logging.c)

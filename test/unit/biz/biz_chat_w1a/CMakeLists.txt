@@ -1,0 +1,2 @@
+bf_add_unit_test(test_bf638_w1a_chat_uid_mailbox test_bf638_w1a_chat_uid_mailbox.c)
+bf_add_unit_test(test_bf629_bf630_delta test_bf629_bf630_delta.c)

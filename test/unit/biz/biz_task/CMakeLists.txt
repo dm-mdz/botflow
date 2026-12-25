@@ -1,0 +1,5 @@
+bf_add_unit_test(test_biz_task test_biz_task.c)
+bf_add_unit_test(test_anom9_task_uid_fwd test_anom9_task_uid_fwd.c)
+bf_add_unit_test(test_bf638_w1b_decision_pause_uid test_bf638_w1b_decision_pause_uid.c)
+bf_add_unit_test(test_bf650_handoff_auto_resume test_bf650_handoff_auto_resume.c)
+bf_add_unit_test(test_bf695_guard test_bf695_guard.c)

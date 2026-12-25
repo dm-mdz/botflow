@@ -1,0 +1,4 @@
+{
+  "name": "libh264_ohos_napi.so",
+  "types": "./index.d.ts"
+}

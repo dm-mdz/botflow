@@ -1,0 +1,15 @@
+{
+  "name": "@botflow/e2e-desktop-playwright",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "self-test": "node lib/gui_e2e_mirrors.mjs --self-test",
+    "e2e:desktop": "node run_bf656_e2e.mjs --mode desktop",
+    "e2e:ipad": "node run_bf656_e2e.mjs --mode ipad",
+    "e2e:all": "node run_bf656_e2e.mjs --mode all"
+  },
+  "devDependencies": {
+    "playwright-core": "1.63.0"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "id": "workspace-notes",
+  "name": "工作区速记",
+  "version": "1.0.0",
+  "description": "随项目切换的轻量工作区速记与上下文诊断工具（纯静态沙盒插件）",
+  "entry": "index.html",
+  "trusted": true,
+  "enabled": true
+}

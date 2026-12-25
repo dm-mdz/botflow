@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "dao-ops-flow",
+  "name": "dao · 运营流",
+  "version": "1.0.0",
+  "icon": "dao-ops",
+  "mode": "loopback",
+  "entry": "http://127.0.0.1:8765",
+  "healthPath": "/",
+  "portMode": "dynamic",
+  "permissions": ["context:read"],
+  "trusted": true,
+  "enabled": true,
+  "runtime": {
+    "command": "dao",
+    "args": ["--flow", "ops-flow", "serve", "--port", "${PORT}", "--exit-on-stdin-eof"],
+    "cwd": "."
+  }
+}

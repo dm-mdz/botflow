@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "policy": "Ratchet baseline for BF-ARCH-18 (C function <=150 lines, control nesting <=4, clang-format ColumnLimit=100). Counts/limits may only decrease; any new violation or regression fails immediately.",
+  "limits": {
+    "max_function_lines": 150,
+    "max_control_nesting": 4,
+    "column_limit": 100
+  },
+  "long_functions": {},
+  "deep_functions": {},
+  "clang_format_warnings": {
+    "src/api/agent_acp/bf_api_acp_rpc.c": { "max_warnings": 7 },
+    "src/biz/chat/bf_biz_chat_sync_org.c": { "max_warnings": 4 },
+    "src/biz/chat/bf_biz_chat_wake_dedup.h": { "max_warnings": 1 },
+    "src/biz/workspace/bf_biz_workspace.h": { "max_warnings": 7 },
+    "src/biz/workspace/bf_biz_workspace_snapshot.c": { "max_warnings": 4 },
+    "src/biz/workspace/bf_biz_workspace_wiring.c": { "max_warnings": 7 }
+  }
+}

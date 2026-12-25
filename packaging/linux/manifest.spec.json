@@ -1,0 +1,39 @@
+{
+  "platform": "linux-x64",
+  "version": "3.0.0",
+  "release_manifest": "resources/release-manifest.json",
+  "required_entries": [
+    {
+      "path": "resources/bin/botflow-core",
+      "min_bytes": 65536,
+      "arch": "elf-x86-64"
+    },
+    {
+      "path": "resources/bin/botflow-cli",
+      "min_bytes": 32768,
+      "arch": "elf-x86-64"
+    },
+    {
+      "path": "resources/certs/cacert.pem",
+      "min_bytes": 10000
+    },
+    {
+      "path": "resources/app.asar",
+      "min_bytes": 4096
+    }
+  ],
+  "linux_policy": {
+    "artifact_name": "BotFlow-3.0.0-x86_64.AppImage",
+    "allowed_shared_libs": [
+      "linux-vdso.so",
+      "ld-linux-x86-64.so",
+      "libc.so",
+      "libm.so",
+      "libpthread.so",
+      "libdl.so",
+      "librt.so",
+      "libresolv.so",
+      "libgcc_s.so"
+    ]
+  }
+}

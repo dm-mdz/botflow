@@ -1,0 +1,30 @@
+{
+  "platform": "linux-x64-headless",
+  "version": "3.0.0",
+  "artifact_name": "botflow-core-3.0.0-linux-x64.tar.gz",
+  "release_manifest": "release-manifest.json",
+  "required_entries": [
+    {
+      "path": "bin/botflow-core",
+      "min_bytes": 65536,
+      "arch": "elf-x86-64"
+    },
+    {
+      "path": "bin/botflow-cli",
+      "min_bytes": 32768,
+      "arch": "elf-x86-64"
+    },
+    {
+      "path": "certs/cacert.pem",
+      "min_bytes": 10000
+    },
+    {
+      "path": "systemd/botflow-core.service",
+      "min_bytes": 256
+    }
+  ],
+  "headless_policy": {
+    "default_role_tier": 30,
+    "requires_display": false
+  }
+}

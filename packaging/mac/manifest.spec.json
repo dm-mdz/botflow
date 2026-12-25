@@ -1,0 +1,51 @@
+{
+  "platform": "mac-arm64",
+  "version": "3.0.0",
+  "release_manifest": "BotFlow.app/Contents/Resources/release-manifest.json",
+  "required_entries": [
+    {
+      "path": "BotFlow.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+      "min_bytes": 50000000,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/bin/botflow-core",
+      "min_bytes": 500000,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/bin/botflow-cli",
+      "min_bytes": 150000,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/bin/codex-acp",
+      "min_bytes": 32768,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/app/package.json",
+      "min_bytes": 50
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/app/shell/common/electron-entry.js",
+      "min_bytes": 100
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/app/shell/common/preload-entry.cjs",
+      "min_bytes": 100
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/app/ui/index.html",
+      "min_bytes": 100
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/certs/cacert.pem",
+      "min_bytes": 10000
+    },
+    {
+      "path": "BotFlow.app/Contents/Info.plist",
+      "min_bytes": 200
+    }
+  ]
+}

@@ -1,0 +1,2 @@
+bf_add_unit_test(test_biz_workspace test_biz_workspace.c)
+bf_add_unit_test(test_bf_hierarchy_biz test_bf_hierarchy_biz.c)

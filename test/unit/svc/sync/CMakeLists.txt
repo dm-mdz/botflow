@@ -1,0 +1,4 @@
+bf_add_unit_test(test_svc_sync test_svc_sync.c)
+bf_add_unit_test(test_bf674_bf652_cluster_sync test_bf674_bf652_cluster_sync.c)
+bf_add_unit_test(test_bf695_usage_sync_page test_bf695_usage_sync_page.c)
+bf_add_unit_test(test_bf639_db_hol_pacing test_bf639_db_hol_pacing.c)

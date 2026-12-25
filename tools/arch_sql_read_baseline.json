@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "policy": "Ratchet baseline for BF-ARCH-02 cross-layer raw SELECT/JOIN reads in src/main* and src/api/ (excluding api/proxy own 3 tables). Cleared to 0 in BF-362; any new cross-layer SELECT/JOIN fails immediately.",
+  "tracking_issue": "BF-362",
+  "cross_layer_reads": {}
+}

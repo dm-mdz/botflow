@@ -1,0 +1,70 @@
+.bf-virtual-list {
+  position: relative;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overflow-anchor: none;
+  height: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+}
+.bf-flow-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px 0 24px;
+  box-sizing: border-box;
+  overflow-x: hidden;
+}
+.bf-flow-row {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  flex-shrink: 0;
+}
+.bf-flow-row.is-settled {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 84px;
+}
+.bf-default-msg {
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+}
+.bf-default-role {
+  font-size: 0.75rem;
+  color: var(--color-text-muted);
+  text-transform: uppercase;
+}
+.bf-default-content {
+  margin: var(--space-1) 0 0;
+  color: var(--color-text-primary);
+}
+.bf-load-older-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 4px;
+}
+.bf-load-older-btn {
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-secondary);
+  font-size: 0.74rem;
+  cursor: pointer;
+}
+.bf-load-older-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  color: var(--color-text-primary);
+}
+.bf-load-older-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}

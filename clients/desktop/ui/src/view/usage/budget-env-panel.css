@@ -1,0 +1,122 @@
+.bf-us-card {
+  min-width: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bf-us-sec-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.bf-us-b-fields {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bf-us-b-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--space-3);
+  align-items: end;
+}
+.bf-us-b-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.bf-us-sec-title {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.bf-us-fld {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.76rem;
+  color: var(--color-text-secondary);
+}
+.bf-us-fld span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bf-us-in {
+  min-width: 0;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-size: 0.8rem;
+  box-sizing: border-box;
+}
+.bf-us-fld .bf-us-in {
+  width: 100%;
+}
+.bf-us-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.bf-us-save-btn {
+  padding: 6px 14px;
+  min-height: 32px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+  font-size: 0.8rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.bf-us-save-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.bf-us-fb,
+.bf-us-muted {
+  margin: 0;
+  font-size: 0.78rem;
+}
+.bf-us-fb {
+  color: var(--color-accent);
+}
+.bf-us-muted {
+  color: var(--color-text-muted);
+}
+.bf-us-tbl-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.bf-us-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+.bf-us-tbl th,
+.bf-us-tbl td {
+  text-align: left;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  white-space: nowrap;
+}

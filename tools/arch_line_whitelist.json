@@ -1,0 +1,193 @@
+{
+  "schema_version": 2,
+  "owner_audit_ref": "BF-717 / S1223-143021",
+  "policy": "Cohesion-gated whitelist aligned to qi-code-build-gates v11 canon (C11 1450L/1800L unchanged; Web/TS/Svelte 800L hard / 680L warn / 950L whitelist; Dart 1000L hard / 850L warn / 1150L whitelist; Shell 2200L/350L unchanged). Every entry requires all 5 audit fields and 0 complexity ratchets.",
+  "hard_ceiling_max": 1800,
+  "default_hard_lines": 1450,
+  "soft_warn_lines": 1250,
+  "fe_default_hard_lines": 800,
+  "fe_soft_warn_lines": 680,
+  "fe_hard_ceiling_max": 950,
+  "dart_default_hard_lines": 1000,
+  "dart_soft_warn_lines": 850,
+  "dart_hard_ceiling_max": 1150,
+  "entries": {
+    "src/api/agent_acp/bf_api_acp.c": {
+      "approved_max_lines": 1750,
+      "reason": "Single cohesive ACP slot pool lifecycle, acquire/release state machine, and public facade; artificial slicing would break locality and add cross-file extern churn.",
+      "cohesion_domain": "acp_slot_pool_facade",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/agent_acp/bf_api_acp_mux.c": {
+      "approved_max_lines": 1650,
+      "reason": "Single cohesive multiplexed child process lifecycle, stdio framing, and slot routing engine.",
+      "cohesion_domain": "acp_mux_transport",
+      "owner_audit_ref": "BF-LLD-20261218-DE-ENTROPY / R1219-082202",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/agent_acp/bf_api_acp_runner.c": {
+      "approved_max_lines": 1750,
+      "reason": "Single cohesive ACP turn runner lifecycle state machine (dispatch -> session -> prompt -> finish); allows repatriating dir_exists and resolve_fallback_cwd.",
+      "cohesion_domain": "acp_turn_runner_fsm",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/agent_acp/bf_api_acp_proto.c": {
+      "approved_max_lines": 1650,
+      "reason": "Single cohesive ACP JSON-RPC 2.0 wire codec, update decoder, and sanitized frame trace ring; allows repatriating trace_record helpers from watchdog.",
+      "cohesion_domain": "acp_wire_protocol_codec",
+      "owner_audit_ref": "BF-LLD-20261218-DE-ENTROPY / R1219-082202",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/local_rpc/bf_rpc_dispatch_biz.c": {
+      "approved_max_lines": 1700,
+      "reason": "Flat workspace and chat Local RPC JSON dispatch table with thin uniform marshalers.",
+      "cohesion_domain": "local_rpc_biz_dispatch",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/chat/bf_biz_chat_worker.c": {
+      "approved_max_lines": 1700,
+      "reason": "Single cohesive chat worker bot lifecycle, spawn/retire management, and dm_bot query helpers; enables repatriating P5a bf_biz_chat_worker_query.c in Wave 1.",
+      "cohesion_domain": "biz_chat_worker_lifecycle",
+      "owner_audit_ref": "BF-628 / R1219-082202",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/task/bf_biz_task_sync.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive M3 task sync codec module (5 uniform entity serializers/appliers/digests plus repatriated task_item keyset pagination helper).",
+      "cohesion_domain": "biz_task_m3_sync_codecs",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/chat/bf_biz_chat_bot.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive chat_bot entity lifecycle: CRUD, manager-bot invariant guard, masked provider bind (BF-268), and atomic exec_device_id/bind_epoch switch.",
+      "cohesion_domain": "biz_chat_bot_lifecycle",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/svc/sync/bf_svc_sync.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive M3 cross-device sync core engine (_Thread_local anti-echo guard, dirty queue, flush pipeline, and main/DB thread isolation).",
+      "cohesion_domain": "svc_sync_core_engine",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/chat/bf_biz_chat_session.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive chat_session_ref lifecycle: lookup, recovery summary, golden-watermark handoff persistence, and soft_reset.",
+      "cohesion_domain": "biz_chat_session_recovery",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/task/bf_biz_task_sched.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive B3 M5 scheduler engine: 5-field Cron parser/tick, task_decision timeout sweep, task_schedule CRUD, and BF-576 batch fuse.",
+      "cohesion_domain": "biz_task_cron_and_decision_sched",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/proxy/bf_api_proxy_http.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single monolithic async dm_tcp HTTP/SSE LLM proxy data-plane FSM with unified socket/stream state handling.",
+      "cohesion_domain": "api_proxy_http_sse_dataplane",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/cluster/bf_biz_cluster.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive B5 multi-device cluster core FSM: LEASE_SUSPECT, heartbeat timeout, election, and failover/handover orchestration.",
+      "cohesion_domain": "biz_cluster_core_fsm",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/proxy/bf_api_proxy.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive LLM proxy control plane sharing g_stProxy: lifecycle, 256-bit bearer tokens, circuit breaker, and 6913..6918 RPCs.",
+      "cohesion_domain": "api_proxy_pool_controlplane",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/chat/bf_biz_chat_stream_msg.c": {
+      "approved_max_lines": 1600,
+      "reason": "Single cohesive streaming message lifecycle: precreate_msg, ANOM-15 recovery, commit, checkpoint, and tail-chunk absorption.",
+      "cohesion_domain": "biz_chat_streaming_msg_lifecycle",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/task/bf_biz_task.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive B3 task_item core engine: DDL, CRUD, transition FSM, and DAG cycle prevention.",
+      "cohesion_domain": "biz_task_core_dag_fsm",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/chat/bf_biz_chat_handoff.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive BF-490 dual-table watermark evaluation (G1-G5/G7) and 5930/5931 session handoff engine.",
+      "cohesion_domain": "biz_chat_handoff_engine",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/svc/sync/bf_svc_sync_reconcile.c": {
+      "approved_max_lines": 1550,
+      "reason": "Tightly coupled M3 sync Algorithm B (tombstone GC + oplog_pull) and Algorithm C (60s digest reconciliation).",
+      "cohesion_domain": "svc_sync_reconcile_algorithms",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/svc/gate/bf_svc_gate_vault.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive M4 AES-256-GCM vault, sec_vault_item metadata DB, and X25519 envelope engine sharing g_stVaultMgr.",
+      "cohesion_domain": "svc_gate_vault_crypto",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/chat/bf_biz_chat.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive B2 chat core facade sharing g_stBfChatMgr: 14-table DDL, hot cache, and shared DB-thread primitives.",
+      "cohesion_domain": "biz_chat_core_facade_and_db_helpers",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/local_rpc/bf_rpc_transport.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive L4 local RPC transport bridge: IPC/TCP + HTTP/WS dm.hello auth and M2 push fan-out.",
+      "cohesion_domain": "local_rpc_transport_bridge",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/api/mcp_server/bf_api_mcp_tools.c": {
+      "approved_max_lines": 1550,
+      "reason": "Flat MCP built-in tool dispatch table with uniform thin marshalers (sub-engines live in sibling files).",
+      "cohesion_domain": "mcp_builtin_tool_router",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/svc/usage/bf_svc_usage.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single monolithic M6 token/cost usage ledger and budget circuit-breaker engine.",
+      "cohesion_domain": "svc_usage_ledger_and_budget",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/workspace/bf_biz_workspace.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive B1 project/workspace core lifecycle: DDL, O(1) hot cache, and primary CRUD.",
+      "cohesion_domain": "biz_workspace_core_lifecycle",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    },
+    "src/biz/task/bf_biz_task_wiring.c": {
+      "approved_max_lines": 1550,
+      "reason": "Single cohesive L3 task wake wiring and mutually exclusive idle/handoff resume hooks.",
+      "cohesion_domain": "biz_task_l3_wake_wiring",
+      "owner_audit_ref": "BF-682 / R1222-021544",
+      "max_complexity_ratchets": 0
+    }
+  },
+  "fe_entries": {},
+  "dart_entries": {}
+}

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "dao-video-flow",
+  "name": "dao · 视频流",
+  "version": "1.0.0",
+  "icon": "dao-video",
+  "mode": "loopback",
+  "entry": "http://127.0.0.1:8765",
+  "healthPath": "/",
+  "portMode": "dynamic",
+  "permissions": ["context:read"],
+  "trusted": true,
+  "enabled": true,
+  "runtime": {
+    "command": "dao",
+    "args": ["--flow", "video-flow", "serve", "--port", "${PORT}", "--exit-on-stdin-eof"],
+    "cwd": "."
+  }
+}

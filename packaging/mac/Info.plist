@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh_CN</string>
+  <key>CFBundleDisplayName</key>
+  <string>BotFlow</string>
+  <key>CFBundleExecutable</key>
+  <string>BotFlow</string>
+  <key>CFBundleIconFile</key>
+  <string>BotFlow.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.botflow.desktop</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>BotFlow</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>3.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSApplicationCategoryType</key>
+  <string>public.app-category.developer-tools</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>MallocNanoZone</key>
+    <string>0</string>
+  </dict>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSMainNibFile</key>
+  <string>MainMenu</string>
+  <key>NSPrincipalClass</key>
+  <string>AtomApplication</string>
+  <key>NSQuitAlwaysKeepsWindows</key>
+  <false/>
+  <key>NSRequiresAquaSystemAppearance</key>
+  <false/>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>用于局域网自动发现并连接群组内的其他电脑与便携控制端</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>用于启用桌面远程控制与低延迟画面共享</string>
+  <key>NSCameraUsageDescription</key>
+  <string>用于使用相机扫描配对二维码快速加入 BotFlow 群组</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>用于实时语音输入并将您的语音通过本地或云端语音服务转写为文字</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_botflow._tcp</string>
+    <string>_botflow._udp</string>
+  </array>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+</dict>
+</plist>

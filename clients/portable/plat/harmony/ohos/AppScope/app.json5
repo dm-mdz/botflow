@@ -1,0 +1,9 @@
+{
+  "app": {
+    "bundleName": "com.botflow.portable",
+    "vendor": "botflow",
+    "versionCode": 30000,
+    "versionName": "3.0.0",
+    "label": "$string:app_name"
+  }
+}

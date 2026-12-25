@@ -1,0 +1,909 @@
+{
+  "schema_version": 1,
+  "version": "3.0.0",
+  "modules": [
+    { "id": 0,  "name": "dm",          "namespace": "dm",      "link_range": [1, 255],      "err_base": -100000 },
+    { "id": 16, "name": "bf_plat",     "namespace": "plat",    "link_range": [4097, 4351],  "err_base": -200000 },
+    { "id": 17, "name": "svc_proc",    "namespace": "proc",    "link_range": [4353, 4607],  "err_base": -201000 },
+    { "id": 18, "name": "svc_gate",    "namespace": "sec",     "link_range": [4609, 4863],  "err_base": -202000 },
+    { "id": 19, "name": "svc_catalog", "namespace": "acct",    "link_range": [4865, 5119],  "err_base": -203000 },
+    { "id": 20, "name": "api_mcp",     "namespace": "mcp",     "link_range": [5121, 5375],  "err_base": -204000 },
+    { "id": 21, "name": "api_agent",   "namespace": "agent",   "link_range": [5377, 5631],  "err_base": -205000 },
+    { "id": 22, "name": "biz_tool",    "namespace": "tool",    "link_range": [5633, 5887],  "err_base": -206000 },
+    { "id": 23, "name": "biz_chat",    "namespace": "chat",    "link_range": [5889, 6143],  "err_base": -207000 },
+    { "id": 24, "name": "biz_task",    "namespace": "task",    "link_range": [6145, 6399],  "err_base": -208000 },
+    { "id": 25, "name": "biz_cluster", "namespace": "dev",     "link_range": [6401, 6655],  "err_base": -209000 },
+    { "id": 27, "name": "api_proxy",   "namespace": "proxy",   "link_range": [6913, 7167],  "err_base": -211000 },
+    { "id": 28, "name": "svc_sync",    "namespace": "sync",    "link_range": [7169, 7423],  "err_base": -212000 },
+    { "id": 29, "name": "biz_media",   "namespace": "media",   "link_range": [7425, 7679],  "err_base": -213000 },
+    { "id": 30, "name": "svc_sched",   "namespace": "sched",   "link_range": [7681, 7935],  "err_base": -214000 },
+    { "id": 31, "name": "svc_cat_ext", "namespace": "catalog", "link_range": [7937, 8191],  "err_base": -215000 }
+  ],
+  "roles": {
+    "DM_ROLE_UI":     1,
+    "DM_ROLE_SHELL":  2,
+    "DM_ROLE_CLI":    4,
+    "DM_ROLE_DIAG":   8,
+    "DM_ROLE_PEER":   16,
+    "DM_ROLE_MOBILE": 32
+  },
+  "iface_flags": {
+    "DM_IFACE_MUTATE":    1,
+    "DM_IFACE_ADVANCED":  2,
+    "DM_IFACE_DIAG":      4,
+    "DM_IFACE_TEST_ONLY": 8,
+    "DM_IFACE_STATELESS": 16,
+    "DM_IFACE_SENSITIVE": 32
+  },
+  "topics": [
+    { "id": 1,  "const_name": "TOPIC_PROJ",        "name": "proj",        "stream": false },
+    { "id": 2,  "const_name": "TOPIC_BOT",         "name": "bot",         "stream": false },
+    { "id": 3,  "const_name": "TOPIC_CONV",        "name": "conv",        "stream": false },
+    { "id": 4,  "const_name": "TOPIC_MSG",         "name": "msg",         "stream": false },
+    { "id": 5,  "const_name": "TOPIC_TURN_STREAM", "name": "turn_stream", "stream": true  },
+    { "id": 6,  "const_name": "TOPIC_TURN_METRIC", "name": "turn_metric", "stream": false },
+    { "id": 7,  "const_name": "TOPIC_TASK",        "name": "task",        "stream": false },
+    { "id": 8,  "const_name": "TOPIC_TODO",        "name": "todo",        "stream": false },
+    { "id": 9,  "const_name": "TOPIC_ACCT",        "name": "acct",        "stream": false },
+    { "id": 10, "const_name": "TOPIC_TERM_STREAM", "name": "term_stream", "stream": true  },
+    { "id": 11, "const_name": "TOPIC_TOOL_STATE",  "name": "tool_state",  "stream": false },
+    { "id": 12, "const_name": "TOPIC_PROC",        "name": "proc",        "stream": false },
+    { "id": 13, "const_name": "TOPIC_DEV",         "name": "dev",         "stream": false },
+    { "id": 14, "const_name": "TOPIC_PROXY",       "name": "proxy",       "stream": false }
+  ],
+  "cli_exit_codes": [
+    { "code": 0, "const_name": "BF_CLI_EXIT_OK",           "desc": "执行成功" },
+    { "code": 1, "const_name": "BF_CLI_EXIT_INTERNAL",     "desc": "通用/内部失败或 I/O 错误" },
+    { "code": 2, "const_name": "BF_CLI_EXIT_BAD_ARG",      "desc": "命令行参数错误或业务入参校验失败" },
+    { "code": 3, "const_name": "BF_CLI_EXIT_AUTH_DENIED",  "desc": "未登录/鉴权失败/越权拒绝/敏感帧缺失" },
+    { "code": 4, "const_name": "BF_CLI_EXIT_NOT_FOUND",    "desc": "目标资源不存在" },
+    { "code": 5, "const_name": "BF_CLI_EXIT_CONFLICT",     "desc": "状态冲突/资源忙/已被领走/已被处理" },
+    { "code": 6, "const_name": "BF_CLI_EXIT_UNSATISFIED",  "desc": "能力或前置依赖条件不满足" },
+    { "code": 7, "const_name": "BF_CLI_EXIT_GUARDRAIL",    "desc": "预算熔断/安全护栏拦截/人工活跃让权/限流" },
+    { "code": 8, "const_name": "BF_CLI_EXIT_OFFLINE_TMO",  "desc": "设备离线/连接失败或操作超时" },
+    { "code": 9, "const_name": "BF_CLI_EXIT_STALE_EPOCH",  "desc": "集群任期或绑定代次过期" }
+  ],
+  "errors": [
+    { "code": -200001, "name": "BF_PLAT_E_UNSUPPORTED",           "module": "bf_plat",     "cli_exit_code": 6, "desc": "当前平台无此硬件特性" },
+
+    { "code": -201001, "name": "BF_PROC_E_GONE",                  "module": "svc_proc",    "cli_exit_code": 4, "desc": "32 位句柄代次过期或进程已退出" },
+    { "code": -201002, "name": "BF_PROC_E_STOPPING",              "module": "svc_proc",    "cli_exit_code": 5, "desc": "进程正在停机中，拒绝新 hold/write" },
+    { "code": -201003, "name": "BF_PROC_E_BIN_MISSING",           "module": "svc_proc",    "cli_exit_code": 4, "desc": "可执行程序路径不存在或无执行权限" },
+    { "code": -201004, "name": "BF_PROC_E_NOT_MINE",              "module": "svc_proc",    "cli_exit_code": 5, "desc": "系统 PID 启动时间不符（PID 已被复用），拒绝误杀" },
+    { "code": -201005, "name": "BF_PROC_E_FULL",                  "module": "svc_proc",    "cli_exit_code": 5, "desc": "托管槽位已达上限 128 个" },
+    { "code": -201006, "name": "BF_PROC_E_BAD_CWD",               "module": "svc_proc",    "cli_exit_code": 4, "desc": "指定工作目录不存在或不是目录" },
+
+    { "code": -202001, "name": "BF_SEC_E_BAD_TOKEN",              "module": "svc_gate",    "cli_exit_code": 3, "desc": "Bot 内存令牌无效、越权或已撤销" },
+    { "code": -202002, "name": "BF_SEC_E_TICKET_USED",            "module": "svc_gate",    "cli_exit_code": 3, "desc": "一次性凭据票据已消费、不存在或已过期" },
+    { "code": -202003, "name": "BF_SEC_E_TODO_GONE",              "module": "svc_gate",    "cli_exit_code": 5, "desc": "审批待办已被其他端抢先答复或已被取消（CAS 落败）" },
+    { "code": -202004, "name": "BF_SEC_E_SENSITIVE_REQUIRED",     "module": "svc_gate",    "cli_exit_code": 3, "desc": "提交凭据/密钥未携带 DM_FRAME_F_SENSITIVE(0x04) 标志" },
+    { "code": -202005, "name": "BF_SEC_E_DANGEROUS_ALWAYS",       "module": "svc_gate",    "cli_exit_code": 3, "desc": "高危黑名单命令禁止设置为总是允许" },
+    { "code": -202006, "name": "BF_SEC_E_VAULT_LOCKED",           "module": "svc_gate",    "cli_exit_code": 3, "desc": "系统钥匙串不可用或用户拒绝系统解锁" },
+    { "code": -202101, "name": "BF_PUSH_E_REPLAY_GAP",            "module": "svc_push",    "cli_exit_code": 5, "desc": "断线过久，环形重放缓冲已覆写，须拉全量快照" },
+    { "code": -202102, "name": "BF_PUSH_E_BACKPRESSURE",          "module": "svc_push",    "cli_exit_code": 5, "desc": "慢连接发送缓冲满，流式中间帧已丢弃" },
+
+    { "code": -203001, "name": "BF_ACCT_E_BUDGET_BLOCKED",        "module": "svc_catalog", "cli_exit_code": 7, "desc": "已触达预算熔断阈值（block_usd），拒绝启动新 AI 轮次" },
+    { "code": -203002, "name": "BF_ACCT_E_PROVIDER_NOT_FOUND",    "module": "svc_catalog", "cli_exit_code": 4, "desc": "指定渠道 provider_id 不存在" },
+    { "code": -203003, "name": "BF_ACCT_E_QUOTA_UNSUPPORTED",     "module": "svc_catalog", "cli_exit_code": 6, "desc": "当前厂商/渠道不支持实时额度查询" },
+    { "code": -203004, "name": "BF_ACCT_E_ASSET_NOT_FOUND",       "module": "svc_catalog", "cli_exit_code": 4, "desc": "资产（MCP/技能/提示词）不存在" },
+
+    { "code": -204001, "name": "BF_MCP_E_UNAUTH",                 "module": "api_mcp",     "cli_exit_code": 3, "desc": "MCP 调用缺少合法 Bearer 令牌或令牌已吊销" },
+    { "code": -204002, "name": "BF_MCP_E_BAD_REQ",                "module": "api_mcp",     "cli_exit_code": 2, "desc": "MCP JSON-RPC 请求格式非法或工具未注册" },
+    { "code": -204003, "name": "BF_MCP_E_FORBIDDEN",              "module": "api_mcp",     "cli_exit_code": 3, "desc": "当前 Bot 无权调用该 MCP 工具或目标越权" },
+    { "code": -204004, "name": "BF_MCP_E_RATE_LIMIT",             "module": "api_mcp",     "cli_exit_code": 7, "desc": "触发 MCP 工具调用频率限流" },
+
+    { "code": -205001, "name": "BF_AGENT_E_HARNESS_DOWN",         "module": "api_agent",   "cli_exit_code": 6, "desc": "Harness 进程未就绪或握手超时" },
+    { "code": -205002, "name": "BF_AGENT_E_HANDSHAKE",            "module": "api_agent",   "cli_exit_code": 8, "desc": "ACP 握手超时或协议握手失败" },
+
+    { "code": -206001, "name": "BF_TOOL_E_ACL_DENIED",            "module": "biz_tool",    "cli_exit_code": 7, "desc": "浏览器导航命中 URL 黑白名单拦截" },
+    { "code": -206002, "name": "BF_TOOL_E_PATH_ESCAPE",           "module": "biz_tool",    "cli_exit_code": 7, "desc": "文件读写路径试图逃逸项目绑定工作区目录" },
+    { "code": -206003, "name": "BF_TOOL_E_BROWSER_LOCKED",        "module": "biz_tool",    "cli_exit_code": 7, "desc": "目标浏览器实例正被其他任务/代填安全锁独占锁定" },
+    { "code": -206004, "name": "BF_TOOL_E_TAKEOVER_ACTIVE",       "module": "biz_tool",    "cli_exit_code": 7, "desc": "当前正处于人类接管或 2000ms 内人工键鼠活跃状态，暂停自动化操作" },
+    { "code": -206005, "name": "BF_TOOL_E_SCRIPT_TIMEOUT",        "module": "biz_tool",    "cli_exit_code": 8, "desc": "页面脚本或工具命令执行超时" },
+
+    { "code": -207001, "name": "BF_CHAT_E_MEM_TOO_LONG",          "module": "biz_chat",    "cli_exit_code": 2, "desc": "记忆正文或系统提示词超过 4000 Unicode 码点上限" },
+    { "code": -207002, "name": "BF_CHAT_E_DISSOLVED",             "module": "biz_chat",    "cli_exit_code": 5, "desc": "目标群聊已解散，禁止发送新消息" },
+    { "code": -207003, "name": "BF_CHAT_E_EXEC_OFFLINE",          "module": "biz_chat",    "cli_exit_code": 8, "desc": "Bot 绑定的唯一主运行电脑当前离线" },
+    { "code": -207004, "name": "BF_CHAT_E_PAUSED",                "module": "biz_chat",    "cli_exit_code": 5, "desc": "目标 Bot 处于暂停态，拒绝自动唤醒/直接开跑" },
+    { "code": -207006, "name": "BF_CHAT_E_MANAGER_PROTECTED",     "module": "biz_chat",    "cli_exit_code": 5, "desc": "禁止隐藏或删除当前项目唯一管理 Bot" },
+    { "code": -207007, "name": "BF_CHAT_E_IMPORT_CORRUPT",        "module": "biz_chat",    "cli_exit_code": 2, "desc": "导入备份 JSON 损坏或结构非法" },
+    { "code": -207008, "name": "BF_CHAT_E_DEFAULT_GROUP",         "module": "biz_chat",    "cli_exit_code": 5, "desc": "禁止删除默认分组" },
+    { "code": -207011, "name": "BF_CHAT_E_ALREADY_DISPATCHED",    "module": "biz_chat",    "cli_exit_code": 5, "desc": "排队消息已被 AI 领走开始处理，无法撤回" },
+    { "code": -207012, "name": "BF_CHAT_E_QUEUE_FULL",            "module": "biz_chat",    "cli_exit_code": 5, "desc": "单会话待处理排队消息达到上限" },
+    { "code": -207013, "name": "BF_CHAT_E_PINGPONG_LIMIT",        "module": "biz_chat",    "cli_exit_code": 7, "desc": "群聊多 Bot 相互 @ 触发防循环唤醒上限" },
+    { "code": -207014, "name": "BF_CHAT_E_REDLINE_CONFLICT",      "module": "biz_chat",    "cli_exit_code": 5, "desc": "会话置顶红线版本 CAS 冲突，需先读取最新 redline_rev 后重试" },
+    { "code": -207015, "name": "BF_CHAT_E_WORKER_QUOTA",          "module": "biz_chat",    "cli_exit_code": 7, "desc": "单项目活跃临时分身已达上限 5 个，请先归档收缩其他分身" },
+    { "code": -207016, "name": "BF_CHAT_E_WORKER_DEPTH",          "module": "biz_chat",    "cli_exit_code": 7, "desc": "临时分身禁止二次派生子分身或被设为项目管理 Bot（硬锁 depth=1）" },
+    { "code": -207017, "name": "BF_CHAT_E_WORKER_BUSY",           "module": "biz_chat",    "cli_exit_code": 5, "desc": "临时分身正在执行活跃轮次或存在未派发排队消息，暂不可归档收缩" },
+    { "code": -207018, "name": "BF_CHAT_E_WORKER_RETIRED",        "module": "biz_chat",    "cli_exit_code": 5, "desc": "临时分身已归档收缩，请先通过 chat.bot.worker.wake 重新唤醒" },
+    { "code": -207019, "name": "BF_CHAT_E_WORKER_NOT_EPHEMERAL",  "module": "biz_chat",    "cli_exit_code": 2, "desc": "目标 Bot 为常驻岗位而非临时分身，不支持收缩或唤醒操作" },
+    { "code": -207020, "name": "BF_CHAT_E_FOREMAN_INVALID",       "module": "biz_chat",    "cli_exit_code": 2, "desc": "非法 org_role 值或禁止将一级项目管理/临时分身设为工头" },
+    { "code": -207021, "name": "BF_CHAT_E_RULES_CONFLICT",        "module": "biz_chat",    "cli_exit_code": 5, "desc": "全局 AGENTS.md 版本 CAS 冲突，需先读取最新 rev 后重试" },
+    { "code": -207102, "name": "BF_WS_E_PATH_INVALID",            "module": "biz_chat",    "cli_exit_code": 2, "desc": "路径含 .. / %2e / 控制字符或格式非法" },
+    { "code": -207103, "name": "BF_WS_E_PATH_FORBIDDEN",          "module": "biz_chat",    "cli_exit_code": 2, "desc": "拒绝 UNC 网络路径或系统设备名路径" },
+    { "code": -207104, "name": "BF_WS_E_CROSS_OS_PATH",           "module": "biz_chat",    "cli_exit_code": 2, "desc": "向目标 OS 写入了异系统格式路径" },
+
+    { "code": -208001, "name": "BF_TASK_E_NOT_FOUND",             "module": "biz_task",    "cli_exit_code": 4, "desc": "任务、并行批次、决策卡或定时日程不存在" },
+    { "code": -208002, "name": "BF_TASK_E_BAD_STATE",             "module": "biz_task",    "cli_exit_code": 5, "desc": "任务状态流转不合法" },
+    { "code": -208003, "name": "BF_TASK_E_CYCLE",                 "module": "biz_task",    "cli_exit_code": 6, "desc": "任务前置依赖检测到环路" },
+    { "code": -208004, "name": "BF_TASK_E_UPSTREAM_OPEN",         "module": "biz_task",    "cli_exit_code": 6, "desc": "上游依赖任务尚未完成，无法提前进入执行/验收" },
+    { "code": -208005, "name": "BF_TASK_E_BATCH_CLOSED",          "module": "biz_task",    "cli_exit_code": 5, "desc": "任务批次已关闭，禁止追加或修改子任务" },
+    { "code": -208006, "name": "BF_TASK_E_DECISION_CLOSED",       "module": "biz_task",    "cli_exit_code": 5, "desc": "任务决策单已关闭，禁止重复裁决" },
+
+    { "code": -209004, "name": "BF_CLUSTER_E_STALE_EPOCH",        "module": "biz_cluster", "cli_exit_code": 9, "desc": "收到旧主 epoch 或旧 bind_epoch 请求，直接拒收" },
+    { "code": -209007, "name": "BF_CLUSTER_E_DEVICE_OFFLINE",     "module": "biz_cluster", "cli_exit_code": 8, "desc": "目标设备当前离线或不可达" },
+    { "code": -209008, "name": "BF_CLUSTER_E_CAP_UNSUPPORTED",    "module": "biz_cluster", "cli_exit_code": 6, "desc": "目标设备不支持所请求的能力或协议特性" },
+    { "code": -209009, "name": "BF_CLUSTER_E_METERED_CAP",        "module": "biz_cluster", "cli_exit_code": 7, "desc": "计费网络下超过自动同步或单文件上限" },
+    { "code": -209010, "name": "BF_CLUSTER_E_REMOTE_EXEC_DENIED", "module": "biz_cluster", "cli_exit_code": 3, "desc": "跨机执行被拒绝（验签失败、切主忙碌或远控总开关关闭）" },
+    { "code": -209013, "name": "BF_CLUSTER_E_REVOKE_PENDING",     "module": "biz_cluster", "cli_exit_code": 5, "desc": "节点吊销流程正在生效中，拒绝新业务请求" },
+    { "code": -209021, "name": "BF_CLUSTER_E_HARNESS_NOT_ENABLED","module": "biz_cluster", "cli_exit_code": 6, "desc": "目标电脑未启用该 Bot 所需 Harness，不可切为主运行设备" },
+    { "code": -209022, "name": "BF_CLUSTER_E_BOT_BUSY",           "module": "biz_cluster", "cli_exit_code": 5, "desc": "该 Bot 当前正在执行活跃轮次，禁止立即切换主运行设备" },
+    { "code": -209023, "name": "BF_CLUSTER_E_NOT_MANAGED",        "module": "biz_cluster", "cli_exit_code": 6, "desc": "目标电脑不在该 Bot 的 bot_managed_device 纳管清单内" },
+    { "code": -209024, "name": "BF_CLUSTER_E_VENDOR_COOLDOWN",    "module": "biz_cluster", "cli_exit_code": 5, "desc": "目标设备对应厂商处于可恢复冷却期，暂不派发或派生分身" },
+
+    { "code": -211001, "name": "BF_PROXY_E_UPSTREAM_DOWN",        "module": "api_proxy",   "cli_exit_code": 8, "desc": "代理上游不可达或连接超时" },
+    { "code": -211002, "name": "BF_PROXY_E_LOOP_DETECTED",        "module": "api_proxy",   "cli_exit_code": 7, "desc": "检测到代理回环转发" },
+    { "code": -211003, "name": "BF_PROXY_E_BUDGET_EXCEEDED",      "module": "api_proxy",   "cli_exit_code": 7, "desc": "代理网关触发额度/预算熔断" },
+    { "code": -211004, "name": "BF_PROXY_E_FORBIDDEN_HOST",       "module": "api_proxy",   "cli_exit_code": 7, "desc": "目标主机命中代理禁止访问黑名单（防 SSRF）" },
+    { "code": -211005, "name": "BF_PROXY_E_SENSITIVE_REQUIRED",   "module": "api_proxy",   "cli_exit_code": 3, "desc": "上游代理凭据写入缺少 0x04 敏感帧标志" },
+
+    { "code": -212001, "name": "BF_SYNC_E_ENTITY_UNREG",          "module": "svc_sync",    "cli_exit_code": 2, "desc": "收到未注册的 entity_type 同步帧" },
+    { "code": -212002, "name": "BF_SYNC_E_SNAPSHOT_REQUIRED",     "module": "svc_sync",    "cli_exit_code": 6, "desc": "对端离线超过 30 天墓碑保留期，必须执行全量快照重建" },
+
+    { "code": -213001, "name": "BF_MEDIA_E_CAPTURE_DENIED",       "module": "biz_media",   "cli_exit_code": 3, "desc": "桌面录制/辅助功能权限未授权" },
+
+    { "code": -214001, "name": "BF_SCHED_E_FULL",                 "module": "svc_sched",   "cli_exit_code": 5, "desc": "调度槽位已达上限 256 个" },
+    { "code": -214002, "name": "BF_SCHED_E_NOT_PRIMARY",          "module": "svc_sched",   "cli_exit_code": 5, "desc": "从机节点禁止调度或执行 PRIMARY_ONLY 定时任务" },
+    { "code": -214003, "name": "BF_SCHED_E_COOLDOWN",             "module": "svc_sched",   "cli_exit_code": 5, "desc": "命中任务键冷却期，跳过本次执行" },
+
+    { "code": -215001, "name": "BF_CAT_E_VENDOR_UNKNOWN",         "module": "svc_cat_ext", "cli_exit_code": 2, "desc": "未知厂商 ID" }
+  ],
+  "rpcs": [
+    { "id": 1,    "name": "dm.hello",                    "module_id": 0,  "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 16384,  "summary": "客户端/对端握手鉴权与断线重放锚定" },
+    { "id": 2,    "name": "dm.ping",                     "module_id": 0,  "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_STATELESS"], "primary_only": false, "max_req_bytes": 4096,   "summary": "心跳保活探活" },
+    { "id": 3,    "name": "dm.stat",                     "module_id": 0,  "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "核心运行期内存/连接/DB 统计" },
+    { "id": 4,    "name": "dm.iface.list",               "module_id": 0,  "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "查询已注册 RPC 接口清单" },
+    { "id": 5,    "name": "dm.log.recent",               "module_id": 0,  "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "查询近期内存环形日志" },
+    { "id": 6,    "name": "dm.log.level",                "module_id": 0,  "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "动态调整运行期日志级别" },
+    { "id": 7,    "name": "dm.shutdown",                 "module_id": 0,  "sub_op": 7,  "roles": ["DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "优雅排空并关闭核心进程" },
+
+    { "id": 4353, "name": "proc.list",                   "module_id": 17, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "列出 M1 当前托管的全部子进程与 PTY 槽位" },
+    { "id": 4354, "name": "proc.stop",                   "module_id": 17, "sub_op": 2,  "roles": ["DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "按句柄优雅停止托管子进程" },
+    { "id": 4355, "name": "proc.reap",                   "module_id": 17, "sub_op": 3,  "roles": ["DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "手动回收全部空闲常驻进程" },
+    { "id": 4356, "name": "proc.find",                   "module_id": 17, "sub_op": 4,  "roles": ["DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "跨平台探测可执行文件路径与版本" },
+
+    { "id": 4609, "name": "sec.todo.list",               "module_id": 18, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询当前待处理审批待办列表" },
+    { "id": 4610, "name": "sec.todo.answer",             "module_id": 18, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "CAS 单赢者答复审批待办" },
+    { "id": 4611, "name": "sec.vault.list",              "module_id": 18, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出保管库元数据（严禁返回密码明文）" },
+    {
+      "id": 4612,
+      "name": "sec.vault.submit",
+      "module_id": 18,
+      "sub_op": 4,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"],
+      "primary_only": false,
+      "max_req_bytes": 16384,
+      "summary": "通过一次性票据提交凭据明文（强制 0x04 敏感帧）",
+      "req_schema": {
+        "ticket_id":     { "type": "string", "required": true },
+        "username":      { "type": "string", "required": false },
+        "secret":        { "type": "string", "required": true, "sensitive": true },
+        "save_to_vault": { "type": "bool",   "required": false }
+      },
+      "resp_schema": {
+        "ok":     { "type": "bool",   "required": true },
+        "ref_id": { "type": "string", "required": true }
+      }
+    },
+    { "id": 4613, "name": "sec.vault.upsert",            "module_id": 18, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 16384, "summary": "新增或更新保管库条目（强制 0x04 敏感帧）" },
+    { "id": 4614, "name": "sec.vault.delete",            "module_id": 18, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "删除保管库条目与钥匙串记录" },
+    { "id": 4615, "name": "sec.delegate.set",            "module_id": 18, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "配置管理者 Bot 代审批规则" },
+    { "id": 4616, "name": "sec.grant.list",              "module_id": 18, "sub_op": 8,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出总是允许授权规则" },
+    { "id": 4617, "name": "sec.grant.revoke",            "module_id": 18, "sub_op": 9,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "撤销总是允许授权规则" },
+    {
+      "id": 4618,
+      "name": "sec.vault.request_ticket",
+      "module_id": 18,
+      "sub_op": 10,
+      "roles": ["DM_ROLE_CLI", "DM_ROLE_PEER"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": false,
+      "max_req_bytes": 8192,
+      "summary": "签发 5 分钟一次性凭据录入票据与临时 X25519 公钥",
+      "req_schema": {
+        "proj_id": { "type": "int64",  "required": true },
+        "bot_id":  { "type": "int64",  "required": false },
+        "scope":   { "type": "string", "required": true },
+        "title":   { "type": "string", "required": false }
+      },
+      "resp_schema": {
+        "ticket_id":           { "type": "string", "required": true },
+        "todo_id":             { "type": "string", "required": true },
+        "target_x25519_pub_hex": { "type": "string", "required": true },
+        "expires_ms":          { "type": "int64",  "required": true }
+      }
+    },
+    {
+      "id": 4619,
+      "name": "sec.interaction.request",
+      "module_id": 18,
+      "sub_op": 11,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": false,
+      "max_req_bytes": 16384,
+      "summary": "发起统一人工交互请求（takeover/secure_input/开放自定义 kind），经 sec_gate_pending 推送全端"
+    },
+
+    { "id": 4865, "name": "acct.provider.list",          "module_id": 19, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出模型渠道配置（不含明文 Key）" },
+    { "id": 4866, "name": "acct.provider.upsert",        "module_id": 19, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": true, "max_req_bytes": 16384, "summary": "新增或更新模型渠道与 API Key（强制 0x04 敏感帧）" },
+    { "id": 4867, "name": "acct.provider.delete",        "module_id": 19, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "删除模型渠道配置" },
+    { "id": 4868, "name": "acct.provider.activate",      "module_id": 19, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "切换指定厂商的激活渠道" },
+    { "id": 4869, "name": "acct.quota.get",              "module_id": 19, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "获取已缓存的厂商额度快照" },
+    { "id": 4870, "name": "acct.env.check",              "module_id": 19, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "检测本机模型渠道与环境变量状态" },
+    { "id": 4871, "name": "acct.asset.list",             "module_id": 19, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出 MCP/技能/提示词资产与项目/Bot 分配态" },
+    { "id": 4872, "name": "acct.asset.upsert",           "module_id": 19, "sub_op": 8,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 65536, "summary": "新增或更新 MCP/技能/提示词资产" },
+    { "id": 4873, "name": "acct.asset.assign",           "module_id": 19, "sub_op": 9,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "将资产分配并启用到项目或指定 Bot" },
+    { "id": 4874, "name": "acct.asset.unassign",         "module_id": 19, "sub_op": 10, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "取消项目或指定 Bot 的资产分配" },
+    { "id": 4875, "name": "acct.usage.query",            "module_id": 19, "sub_op": 11, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询归一化 Token 用量、费用、全量按日 daily_buckets 与按厂商 by_vendor 聚合（支持可选 tz_offset_min）" },
+    { "id": 4876, "name": "acct.budget.get",             "module_id": 19, "sub_op": 12, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询全局与项目预算预警/熔断配置" },
+    { "id": 4877, "name": "acct.budget.set",             "module_id": 19, "sub_op": 13, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "设置全局或项目预算预警与硬熔断阈值" },
+    { "id": 4878, "name": "acct.proxy.get",              "module_id": 19, "sub_op": 14, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "读取本机出站网络代理配置（不含密码）" },
+    { "id": 4879, "name": "acct.proxy.set",              "module_id": 19, "sub_op": 15, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 8192, "summary": "设置本机出站网络代理配置（强制 0x04 敏感帧）" },
+    { "id": 4880, "name": "acct.quota.probe",            "module_id": 19, "sub_op": 16, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "主动探测支持额度查询的厂商实时余量" },
+    { "id": 4881, "name": "acct.asset.delete",           "module_id": 19, "sub_op": 17, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "删除资产并级联清理分配关系与写同步墓碑" },
+
+    { "id": 5124, "name": "mcp.tools.list",              "module_id": 20, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出全部内置 MCP 工具与权限分级" },
+
+    { "id": 5377, "name": "agent.vendor.list",           "module_id": 21, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出受支持的 AI 厂商与默认参数（支持可选 device_id/exec_device_id 跨机代理）" },
+    { "id": 5378, "name": "agent.pool.list",             "module_id": 21, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "查看 ACP 常驻进程池槽位状态" },
+    { "id": 5379, "name": "agent.pool.config",           "module_id": 21, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "调整 ACP 进程池空闲回收等参数" },
+    { "id": 5380, "name": "agent.turn.cancel",           "module_id": 21, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "取消正在运行的 AI 生成轮次" },
+    { "id": 5381, "name": "agent.acp.trace",             "module_id": 21, "sub_op": 5,  "roles": ["DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "查询指定轮次的 ACP 协议脱敏追踪帧" },
+    { "id": 5382, "name": "agent.rules.get",             "module_id": 21, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "读取全局统一 AGENTS.md 正文、修订号与 O(1) 缓存挂载态（不含宿主绝对路径）" },
+    { "id": 5383, "name": "agent.rules.set",             "module_id": 21, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 409600, "summary": "在主设备更新全局统一 AGENTS.md（含 expected_rev CAS、敏感词拦截、跨机同步与全厂商无损挂载，严禁 MOBILE）" },
+
+    { "id": 5633, "name": "tool.term.open",              "module_id": 22, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "在项目工作区打开 PTY 交互终端" },
+    { "id": 5634, "name": "tool.term.write",             "module_id": 22, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 65536, "summary": "向 PTY 终端写入输入字节" },
+    { "id": 5635, "name": "tool.term.resize",            "module_id": 22, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "调整 PTY 终端窗口行列数" },
+    { "id": 5636, "name": "tool.term.close",             "module_id": 22, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "关闭 PTY 终端并强杀进程树" },
+    { "id": 5637, "name": "tool.term.history",           "module_id": 22, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "读取终端 256KB 原始环与 OSC 133 干净命令段" },
+    { "id": 5648, "name": "tool.browser.acl.set",        "module_id": 22, "sub_op": 16, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "配置或按 ID 修改项目隔离浏览器 URL 黑白名单" },
+    { "id": 5649, "name": "tool.browser.acl.list",       "module_id": 22, "sub_op": 17, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目隔离浏览器 URL 黑白名单" },
+    { "id": 5650, "name": "tool.browser.cdp",            "module_id": 22, "sub_op": 18, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 65536, "summary": "经白名单 CDP 中继操作隔离浏览器" },
+    { "id": 5651, "name": "tool.browser.extract",        "module_id": 22, "sub_op": 19, "roles": ["DM_ROLE_CLI"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "提取密码框强脱敏后的页面 DOM" },
+    { "id": 5652, "name": "tool.browser.autofill",       "module_id": 22, "sub_op": 20, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 8192, "summary": "严格 Origin 核验后触发保管库代填" },
+    { "id": 5653, "name": "tool.browser.lock",           "module_id": 22, "sub_op": 21, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "管理隔离浏览器双锁（autofill/takeover）" },
+    { "id": 5654, "name": "tool.takeover.request",       "module_id": 22, "sub_op": 22, "roles": ["DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "向 M4 发起浏览器/桌面人工接管请求" },
+    { "id": 5655, "name": "tool.browser.acl.delete",     "module_id": 22, "sub_op": 23, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "删除项目隔离浏览器 URL 黑白名单规则" },
+    { "id": 5664, "name": "tool.cu.action",              "module_id": 22, "sub_op": 32, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 16384, "summary": "执行受控桌面 CUA 操作（过 2s 人工礼让与 15s 租约）" },
+    { "id": 5665, "name": "tool.cu.lease.release",       "module_id": 22, "sub_op": 33, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "强制释放本机桌面 CUA 独占租约（严禁 MOBILE 角色）" },
+    { "id": 5666, "name": "tool.cu.lease.status",        "module_id": 22, "sub_op": 34, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询本机桌面 CUA 独占租约状态" },
+    { "id": 5667, "name": "tool.cu.audit.list",          "module_id": 22, "sub_op": 35, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询桌面 CUA 脱敏操作审计日志" },
+    { "id": 5680, "name": "tool.git.status",             "module_id": 22, "sub_op": 48, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "无 Shell 异步查询项目 Git 状态" },
+    { "id": 5681, "name": "tool.git.diff",               "module_id": 22, "sub_op": 49, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询项目 Git 变更块（防路径参数注入）" },
+    { "id": 5682, "name": "tool.git.log",                "module_id": 22, "sub_op": 50, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询项目近期 Git 提交历史" },
+    { "id": 5683, "name": "tool.git.stage_hunk",         "module_id": 22, "sub_op": 51, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 262144, "summary": "逐块暂存 Git 补丁" },
+    { "id": 5684, "name": "tool.git.review.add",         "module_id": 22, "sub_op": 52, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "添加 Git 逐行代码审查批注" },
+    { "id": 5685, "name": "tool.git.review.list",        "module_id": 22, "sub_op": 53, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目 Git 代码审查批注" },
+    { "id": 5686, "name": "tool.git.review.resolve",     "module_id": 22, "sub_op": 54, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "标记代码审查批注已解决" },
+    { "id": 5696, "name": "tool.file.preview_token",     "module_id": 22, "sub_op": 64, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "签发一次性工作区文件预览令牌" },
+    { "id": 5697, "name": "tool.file.attach.add",        "module_id": 22, "sub_op": 65, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "登记工作区资料与附件索引" },
+    { "id": 5698, "name": "tool.file.attach.list",       "module_id": 22, "sub_op": 66, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目/Bot 工作区资料与附件" },
+    { "id": 5700, "name": "tool.attachment.save",        "module_id": 22, "sub_op": 68, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 25165824, "summary": "保存工作区附件（快速通道，上限 16 MiB 原文件 Base64）" },
+    { "id": 5701, "name": "tool.attachment.policy_set",  "module_id": 22, "sub_op": 69, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "设置附件缓存保留天数策略（0..3650）" },
+    { "id": 5702, "name": "tool.attachment.policy_get",  "module_id": 22, "sub_op": 70, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询附件缓存保留天数策略" },
+    { "id": 5703, "name": "tool.attachment.cleanup",     "module_id": 22, "sub_op": 71, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 16384, "summary": "按策略或指定 ID 清理附件缓存（保护 5 分钟内新文件）" },
+    { "id": 5712, "name": "tool.diag.harness",           "module_id": 22, "sub_op": 80, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "异步探测四家 AI CLI 与 ACP 桥接可用性" },
+    { "id": 5713, "name": "tool.diag.snapshot",          "module_id": 22, "sub_op": 81, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "导出运行期脱敏诊断快照" },
+    {
+      "id": 5720,
+      "name": "voice.asr.config.get",
+      "module_id": 22,
+      "sub_op": 88,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 4096,
+      "summary": "获取本机远端语音转写 ASR 配置（脱敏，绝不返 API Key 明文）",
+      "req_schema": {},
+      "resp_schema": {
+        "enabled":        { "type": "bool",   "required": true },
+        "endpoint_url":   { "type": "string", "required": true },
+        "model":          { "type": "string", "required": true },
+        "language":       { "type": "string", "required": true },
+        "has_api_key":    { "type": "bool",   "required": true },
+        "timeout_ms":     { "type": "uint32", "required": true },
+        "format_bullets": { "type": "bool",   "required": true }
+      }
+    },
+    {
+      "id": 5721,
+      "name": "voice.asr.config.set",
+      "module_id": 22,
+      "sub_op": 89,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"],
+      "primary_only": false,
+      "max_req_bytes": 16384,
+      "summary": "更新本机远端语音转写 ASR 配置与可选 API Key（强制 0x04 敏感帧，Key 落 M4 Vault）",
+      "req_schema": {
+        "enabled":        { "type": "bool",   "required": false },
+        "endpoint_url":   { "type": "string", "required": false },
+        "model":          { "type": "string", "required": false },
+        "language":       { "type": "string", "required": false },
+        "api_key":        { "type": "string", "required": false, "sensitive": true },
+        "clear_api_key":  { "type": "bool",   "required": false },
+        "timeout_ms":     { "type": "uint32", "required": false },
+        "format_bullets": { "type": "bool",   "required": false }
+      },
+      "resp_schema": {
+        "enabled":        { "type": "bool",   "required": true },
+        "endpoint_url":   { "type": "string", "required": true },
+        "model":          { "type": "string", "required": true },
+        "language":       { "type": "string", "required": true },
+        "has_api_key":    { "type": "bool",   "required": true },
+        "timeout_ms":     { "type": "uint32", "required": true },
+        "format_bullets": { "type": "bool",   "required": true }
+      }
+    },
+    {
+      "id": 5722,
+      "name": "voice.asr.test",
+      "module_id": 22,
+      "sub_op": 90,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 8192,
+      "summary": "向远端 ASR 端点发送 0.5s 静音 WAV 执行真实连通性探活并返回延迟",
+      "req_schema": {
+        "endpoint_url": { "type": "string", "required": false },
+        "model":        { "type": "string", "required": false },
+        "language":     { "type": "string", "required": false },
+        "timeout_ms":   { "type": "uint32", "required": false }
+      },
+      "resp_schema": {
+        "ok":          { "type": "bool",   "required": true },
+        "http_status": { "type": "int32",  "required": true },
+        "latency_ms":  { "type": "int64",  "required": true },
+        "message":     { "type": "string", "required": true }
+      }
+    },
+    {
+      "id": 5723,
+      "name": "voice.asr.transcribe",
+      "module_id": 22,
+      "sub_op": 91,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 8388608,
+      "summary": "代理转写单段语音（<=120s，audio_b64 严守 8 MiB 请求上限，可选确定性分点换行规整）",
+      "req_schema": {
+        "audio_b64":      { "type": "string", "required": true },
+        "format":         { "type": "string", "required": true, "enum": ["pcm16le", "wav", "webm", "mp3"] },
+        "sample_rate":    { "type": "uint32", "required": false },
+        "language":       { "type": "string", "required": false },
+        "prompt":         { "type": "string", "required": false },
+        "endpoint_url":   { "type": "string", "required": false },
+        "format_bullets": { "type": "bool",   "required": false }
+      },
+      "resp_schema": {
+        "ok":         { "type": "bool",   "required": true },
+        "text":       { "type": "string", "required": true },
+        "raw_text":   { "type": "string", "required": true },
+        "latency_ms": { "type": "int64",  "required": true },
+        "model":      { "type": "string", "required": true }
+      }
+    },
+    { "id": 5730, "name": "tool.plugin.list",            "module_id": 22, "sub_op": 98,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "发现并列出本机授信插件清单与运行状态" },
+    { "id": 5731, "name": "tool.plugin.enable",          "module_id": 22, "sub_op": 99,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "启用或停用指定插件并原子持久化 plugin-config.json" },
+    { "id": 5732, "name": "tool.plugin.launch",          "module_id": 22, "sub_op": 100, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "启动或复用指定插件并签发受限代理路径" },
+    { "id": 5733, "name": "tool.host.assets.scan",       "module_id": 22, "sub_op": 101, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "只读扫描主设备本地 MCP 与 Skill 资产并强制敏感脱敏" },
+
+    { "id": 5889, "name": "chat.proj.list",              "module_id": 23, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目主表与本机目录映射" },
+    { "id": 5890, "name": "chat.proj.create",            "module_id": 23, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "新建项目并初始化唯一管理 Bot 与单聊会话" },
+    { "id": 5891, "name": "chat.proj.update",            "module_id": 23, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 32768, "summary": "更新项目元数据、阶段进度、管理 Bot 或首页布局" },
+    { "id": 5892, "name": "chat.proj.archive",           "module_id": 23, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "归档或取消归档项目" },
+    { "id": 5893, "name": "chat.proj.delete",            "module_id": 23, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "级联删除项目库记录（绝不删磁盘源码目录）" },
+    { "id": 5894, "name": "chat.proj.copy_team",         "module_id": 23, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "复制项目人员结构与分组" },
+    { "id": 5895, "name": "chat.proj.deep_copy",         "module_id": 23, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "深度分叉项目（含记忆，显式排除原生会话引用）" },
+    { "id": 5896, "name": "chat.role.list",              "module_id": 23, "sub_op": 8,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目角色定义" },
+    { "id": 5897, "name": "chat.role.upsert",            "module_id": 23, "sub_op": 9,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 32768, "summary": "新增或更新角色定义与提示词" },
+    {
+      "id": 5898,
+      "name": "chat.bot.list",
+      "module_id": 23,
+      "sub_op": 10,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 4096,
+      "summary": "列出项目 Bot 及权威在席态/绑定设备/附加目录/组织层级（org_role）",
+      "req_schema": {
+        "proj_id":        { "type": "int64", "required": true },
+        "include_hidden": { "type": "bool",  "required": false }
+      },
+      "resp_schema": {
+        "bots": {
+          "type": "array",
+          "required": true,
+          "item_fields": {
+            "org_role": { "type": "string", "required": false, "enum": ["worker", "foreman"] }
+          }
+        }
+      }
+    },
+    { "id": 5899, "name": "chat.bot.create",             "module_id": 23, "sub_op": 11, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "新建 Bot 并绑定唯一主运行电脑与默认单聊" },
+    {
+      "id": 5900,
+      "name": "chat.bot.update",
+      "module_id": 23,
+      "sub_op": 12,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 16384,
+      "summary": "掩码更新 Bot 属性、组织层级（org_role）与模型/权限配置（防 Turbo 回退）",
+      "req_schema": {
+        "id":              { "type": "int64",  "required": false },
+        "bot_id":          { "type": "int64",  "required": false },
+        "name":            { "type": "string", "required": false },
+        "role":            { "type": "string", "required": false },
+        "role_name":       { "type": "string", "required": false },
+        "group_id":        { "type": "int64",  "required": false },
+        "role_id":         { "type": "int64",  "required": false },
+        "pinned":          { "type": "bool",   "required": false },
+        "hidden":          { "type": "bool",   "required": false },
+        "avatar_json":     { "type": "string", "required": false },
+        "sort_order":      { "type": "int32",  "required": false },
+        "handoff_summary": { "type": "bool",   "required": false },
+        "org_role":        { "type": "string", "required": false, "enum": ["worker", "foreman"] },
+        "device_id":       { "type": "string", "required": false },
+        "exec_device_id":  { "type": "string", "required": false },
+        "vendor":          { "type": "string", "required": false },
+        "model":           { "type": "string", "required": false },
+        "effort":          { "type": "string", "required": false },
+        "perm_mode":       { "type": "string", "required": false },
+        "service_tier":    { "type": "string", "required": false }
+      },
+      "resp_schema": {
+        "bot": {
+          "type": "object",
+          "required": true,
+          "fields": {
+            "org_role": { "type": "string", "required": false, "enum": ["worker", "foreman"] }
+          }
+        }
+      }
+    },
+    { "id": 5901, "name": "chat.bot.delete",             "module_id": 23, "sub_op": 13, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "删除非管理 Bot 并停槽清租约" },
+    { "id": 5902, "name": "chat.bot.bind_device",        "module_id": 23, "sub_op": 14, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "掩码更新 Bot 在指定设备上的模型/推理/权限配置" },
+    { "id": 5903, "name": "chat.group.list",             "module_id": 23, "sub_op": 15, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出侧栏 Bot 分组" },
+    { "id": 5904, "name": "chat.group.upsert",           "module_id": 23, "sub_op": 16, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "新增或更新侧栏 Bot 分组" },
+    { "id": 5905, "name": "chat.group.delete",           "module_id": 23, "sub_op": 17, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "删除自定义分组并将成员归回默认组" },
+    { "id": 5906, "name": "chat.conv.list",              "module_id": 23, "sub_op": 18, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目会话与未读计数" },
+    { "id": 5907, "name": "chat.conv.create",            "module_id": 23, "sub_op": 19, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "创建 Bot 私聊或命名群聊" },
+    { "id": 5908, "name": "chat.conv.update",            "module_id": 23, "sub_op": 20, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "更新会话标题/置顶/成员或推进已读游标" },
+    { "id": 5909, "name": "chat.conv.dissolve",          "module_id": 23, "sub_op": 21, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "解散命名群聊并保留只读历史" },
+    { "id": 5910, "name": "chat.msg.send",               "module_id": 23, "sub_op": 22, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 1048576, "summary": "幂等发送消息（主库定序，delivery_mode 支持 auto/steer/queue/interrupt）" },
+    { "id": 5911, "name": "chat.msg.history",            "module_id": 23, "sub_op": 23, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "按 conv_seq 升序分页拉取历史消息" },
+    { "id": 5912, "name": "chat.msg.search",             "module_id": 23, "sub_op": 24, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "全文检索历史消息" },
+    { "id": 5913, "name": "chat.msg.continue",           "module_id": 23, "sub_op": 25, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "手动续跑 Bot 下一轮生成" },
+    { "id": 5914, "name": "chat.snapshot",               "module_id": 23, "sub_op": 26, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "拉取全量状态快照（含可选 presences 各 Bot 在席状态数组）并锚定 M2 push_seq" },
+    { "id": 5915, "name": "chat.mem.get",                "module_id": 23, "sub_op": 27, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "读取全局通用记忆或单 Bot 私有记忆" },
+    { "id": 5916, "name": "chat.mem.set",                "module_id": 23, "sub_op": 28, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 32768, "summary": "写入全局或单 Bot 记忆（硬上限 4000 Unicode 码点）" },
+    { "id": 5917, "name": "chat.session.list",           "module_id": 23, "sub_op": 29, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出 Bot 底层 ACP 原生会话引用" },
+    { "id": 5918, "name": "chat.session.rebind",         "module_id": 23, "sub_op": 30, "roles": ["DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_ADVANCED"], "primary_only": true, "max_req_bytes": 4096, "summary": "重新绑定底层 ACP 原生会话 ID" },
+    { "id": 5919, "name": "chat.session.new",            "module_id": 23, "sub_op": 31, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_ADVANCED"], "primary_only": true, "max_req_bytes": 4096, "summary": "强制开启新的底层 ACP 原生会话" },
+    { "id": 5920, "name": "chat.import",                 "module_id": 23, "sub_op": 32, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16777216, "summary": "自动热备后幂等导入历史备份数据" },
+    { "id": 5921, "name": "chat.msg.withdraw",           "module_id": 23, "sub_op": 33, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "原子撤回尚处于 QUEUED 状态的离线暂存消息" },
+    { "id": 5923, "name": "chat.slash.list",             "module_id": 23, "sub_op": 35, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "汇总三层斜杠命令（内置 + ACP 动态 + Skill）" },
+    { "id": 5924, "name": "chat.export",                 "module_id": 23, "sub_op": 36, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI"], "flags": [], "primary_only": false, "max_req_bytes": 8192, "summary": "全库脱敏快照导出（剥离所有密钥明文）" },
+    { "id": 5925, "name": "chat.bot.extra_dirs.set",     "module_id": 23, "sub_op": 37, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "设置单 Bot 在指定执行电脑的附加工作目录（上限 8 个，禁手机端）" },
+    { "id": 5926, "name": "chat.slash.exec",             "module_id": 23, "sub_op": 38, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "执行三层斜杠命令（/compact 支持自动平滑降级）" },
+    {
+      "id": 5929,
+      "name": "chat.stream.resume",
+      "module_id": 23,
+      "sub_op": 41,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 4096,
+      "summary": "断线重连/刷新恢复活跃流式快照（conv_id>0 返单条，0/省略返 active_streams；tool 块用 summary 与 status:running|done|error）",
+      "req_schema": {
+        "conv_id": { "type": "int64", "required": false },
+        "bot_id":  { "type": "int64", "required": false }
+      },
+      "resp_schema": {
+        "active":         { "type": "bool",   "required": false },
+        "active_stream":  { "type": "object", "required": false },
+        "active_streams": { "type": "array",  "required": false },
+        "server_now_ms":  { "type": "int64",  "required": false }
+      }
+    },
+    {
+      "id": 5930,
+      "name": "chat.handoff.status",
+      "module_id": 23,
+      "sub_op": 42,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 4096,
+      "summary": "查询 Bot 会话双表水位（上下文占比与累计压缩次数）及最近换班交接状态",
+      "req_schema": {
+        "bot_id":  { "type": "int64", "required": false },
+        "conv_id": { "type": "int64", "required": false }
+      },
+      "resp_schema": {
+        "watermark_zone":     { "type": "string", "required": true },
+        "compact_count":      { "type": "uint32", "required": true },
+        "handoff_count":      { "type": "uint32", "required": true },
+        "last_handoff_ms":    { "type": "int64",  "required": true },
+        "summary":            { "type": "string", "required": true },
+        "redline_rev":        { "type": "uint64", "required": false },
+        "redline_source":     { "type": "string", "required": false },
+        "redline_updated_ms": { "type": "int64",  "required": false },
+        "redlines":           { "type": "array",  "required": false }
+      }
+    },
+    {
+      "id": 5931,
+      "name": "chat.handoff.trigger",
+      "module_id": 23,
+      "sub_op": 43,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE", "DM_ROLE_PEER"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 4096,
+      "summary": "手动或自主触发 Bot 更换底层 Session（mode=handoff 交接更换 / mode=clean 干净创建，默认 defer_after_turn=true 等本轮空闲边界切换）",
+      "req_schema": {
+        "bot_id":           { "type": "int64",  "required": true },
+        "conv_id":          { "type": "int64",  "required": true },
+        "mode":             { "type": "string", "required": false, "enum": ["handoff", "clean"] },
+        "reason":           { "type": "string", "required": false },
+        "summary":          { "type": "string", "required": false },
+        "handoff_file":     { "type": "string", "required": false },
+        "state_file":       { "type": "string", "required": false },
+        "must_read":        { "type": "array",  "required": false },
+        "defer_after_turn": { "type": "bool",   "required": false },
+        "skip_summary":     { "type": "bool",   "required": false },
+        "clear_redlines":   { "type": "bool",   "required": false },
+        "force_cancel":     { "type": "bool",   "required": false }
+      },
+      "resp_schema": {
+        "ok":          { "type": "bool",   "required": true },
+        "mode":        { "type": "string", "required": true },
+        "old_sess":    { "type": "string", "required": true },
+        "new_sess":    { "type": "string", "required": true },
+        "deferred":    { "type": "bool",   "required": false },
+        "handoff_seq": { "type": "uint32", "required": false },
+        "msg_id":      { "type": "int64",  "required": false }
+      }
+    },
+    {
+      "id": 5932,
+      "name": "chat.redline.set",
+      "module_id": 23,
+      "sub_op": 44,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_SHELL", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 8192,
+      "summary": "整块覆写会话不可破置顶红线（Replace-Only，支持 force_replace 强覆写与 CAS 版本校验）",
+      "req_schema": {
+        "bot_id":                { "type": "int64",  "required": true },
+        "conv_id":               { "type": "int64",  "required": true },
+        "redlines":              { "type": "array",  "required": true },
+        "expected_rev":          { "type": "uint64", "required": false },
+        "force_replace":         { "type": "bool",   "required": false },
+        "supersede_old_summary": { "type": "bool",   "required": false },
+        "source":                { "type": "string", "required": false },
+        "state_file":            { "type": "string", "required": false },
+        "handoff_file":          { "type": "string", "required": false },
+        "work_dir":              { "type": "string", "required": false }
+      },
+      "resp_schema": {
+        "ok":                 { "type": "bool",   "required": true },
+        "bot_id":             { "type": "int64",  "required": true },
+        "conv_id":            { "type": "int64",  "required": true },
+        "redline_rev":        { "type": "uint64", "required": true },
+        "redline_updated_ms": { "type": "int64",  "required": true },
+        "redline_source":     { "type": "string", "required": true },
+        "redlines":           { "type": "array",  "required": true }
+      }
+    },
+    {
+      "id": 5933,
+      "name": "chat.bot.retired.list",
+      "module_id": 23,
+      "sub_op": 45,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 4096,
+      "summary": "按母岗或项目分页懒加载已归档收缩的历史临时分身列表",
+      "req_schema": {
+        "proj_id":        { "type": "int64",  "required": false },
+        "parent_bot_uid": { "type": "string", "required": false },
+        "parent_bot_id":  { "type": "int64",  "required": false },
+        "limit":          { "type": "uint32", "required": false },
+        "offset":         { "type": "uint32", "required": false }
+      },
+      "resp_schema": {
+        "items":    { "type": "array",  "required": true },
+        "total":    { "type": "uint32", "required": true },
+        "has_more": { "type": "bool",   "required": true }
+      }
+    },
+    {
+      "id": 5934,
+      "name": "chat.bot.worker.spawn",
+      "module_id": 23,
+      "sub_op": 46,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 16384,
+      "summary": "从常驻母岗派生临时分身（零角色克隆、深度=1、单项目活跃<=5、权限不高于母岗）",
+      "req_schema": {
+        "parent_bot_id":  { "type": "int64",  "required": false },
+        "parent_bot_uid": { "type": "string", "required": false },
+        "label":          { "type": "string", "required": false },
+        "work_dir":       { "type": "string", "required": false },
+        "exec_device_id": { "type": "string", "required": false },
+        "vendor":         { "type": "string", "required": false },
+        "model":          { "type": "string", "required": false },
+        "effort":         { "type": "string", "required": false },
+        "perm_mode":      { "type": "string", "required": false }
+      },
+      "resp_schema": {
+        "bot":                 { "type": "object", "required": true },
+        "bot_id":              { "type": "int64",  "required": true },
+        "bot_uid":             { "type": "string", "required": true },
+        "parent_bot_uid":      { "type": "string", "required": true },
+        "dm_conv_id":          { "type": "int64",  "required": true },
+        "exec_device_id":      { "type": "string", "required": true },
+        "work_dir":            { "type": "string", "required": true },
+        "active_worker_count": { "type": "uint32", "required": true },
+        "quota_max":           { "type": "uint32", "required": true }
+      }
+    },
+    {
+      "id": 5935,
+      "name": "chat.bot.worker.retire",
+      "module_id": 23,
+      "sub_op": 47,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": false,
+      "max_req_bytes": 8192,
+      "summary": "归档收缩空闲临时分身（跨机单槽停机、硬吊销 Token、清理 M4 待办、保留全部历史）",
+      "req_schema": {
+        "bot_id":                { "type": "int64",  "required": false },
+        "bot_uid":               { "type": "string", "required": false },
+        "reason":                { "type": "string", "required": false },
+        "force_offline_retire":  { "type": "bool",   "required": false },
+        "remote_host_stop_only": { "type": "bool",   "required": false }
+      },
+      "resp_schema": {
+        "ok":                  { "type": "bool",   "required": true },
+        "bot_id":              { "type": "int64",  "required": true },
+        "bot_uid":             { "type": "string", "required": true },
+        "parent_bot_uid":      { "type": "string", "required": true },
+        "retired_ms":          { "type": "int64",  "required": true },
+        "already_retired":     { "type": "bool",   "required": true },
+        "stopped_slots":       { "type": "uint32", "required": true },
+        "revoked_tokens":      { "type": "uint32", "required": true },
+        "cancelled_todos":     { "type": "uint32", "required": true },
+        "remote_host_stopped": { "type": "bool",   "required": true }
+      }
+    },
+    {
+      "id": 5936,
+      "name": "chat.bot.worker.wake",
+      "module_id": 23,
+      "sub_op": 48,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 4096,
+      "summary": "重新唤醒已归档收缩的历史临时分身（受单项目活跃<=5 配额校验）",
+      "req_schema": {
+        "bot_id":  { "type": "int64",  "required": false },
+        "bot_uid": { "type": "string", "required": false }
+      },
+      "resp_schema": {
+        "ok":                  { "type": "bool",   "required": true },
+        "bot":                 { "type": "object", "required": true },
+        "active_worker_count": { "type": "uint32", "required": true },
+        "quota_max":           { "type": "uint32", "required": true }
+      }
+    },
+    {
+      "id": 5937,
+      "name": "chat.msg.promote",
+      "module_id": 23,
+      "sub_op": 49,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 4096,
+      "summary": "原子插队单条 QUEUED 消息（空闲直跑/同窗原生 Steer/安全取消打断精准单条派发）",
+      "req_schema": {
+        "conv_id":  { "type": "int64",  "required": false },
+        "msg_id":   { "type": "int64",  "required": false },
+        "conv_uid": { "type": "string", "required": false },
+        "msg_uid":  { "type": "string", "required": false }
+      },
+      "resp_schema": {
+        "ok":          { "type": "bool",   "required": true },
+        "conv_id":     { "type": "int64",  "required": true },
+        "msg_id":      { "type": "int64",  "required": true },
+        "msg_uid":     { "type": "string", "required": true },
+        "action":      { "type": "string", "required": true, "enum": ["dispatched", "steered", "interrupted"] },
+        "turn_id":     { "type": "int64",  "required": true },
+        "turn_uid":    { "type": "string", "required": true },
+        "queue_state": { "type": "string", "required": true, "enum": ["DISPATCHED", "QUEUED"] }
+      }
+    },
+
+    { "id": 6145, "name": "task.list",                   "module_id": 24, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询项目协作任务列表与真实暂停态" },
+    { "id": 6146, "name": "task.create",                 "module_id": 24, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "创建协作任务并做 DAG 无环校验" },
+    { "id": 6147, "name": "task.submit",                 "module_id": 24, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "提交任务进入待验收（REVIEW）" },
+    { "id": 6148, "name": "task.accept",                 "module_id": 24, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "通过验收并自动解锁下游任务/推进批次栅栏" },
+    { "id": 6149, "name": "task.reject",                 "module_id": 24, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "附带自定义原因驳回任务并唤醒返工" },
+    { "id": 6150, "name": "task.pause",                  "module_id": 24, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "持久化暂停 Bot/任务/阶段并可选取消运行中轮次" },
+    { "id": 6151, "name": "task.resume",                 "module_id": 24, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "解除暂停态并触发待处理队列续跑" },
+    { "id": 6152, "name": "task.update",                 "module_id": 24, "sub_op": 8,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "编辑任务字段、上游依赖或阻塞状态" },
+    { "id": 6153, "name": "task.decision.list",          "module_id": 24, "sub_op": 9,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询待定决策卡片列表" },
+    { "id": 6154, "name": "task.decision.create",        "module_id": 24, "sub_op": 10, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "发起待定决策卡并同步挂接 M4 待办" },
+    { "id": 6155, "name": "task.decision.answer",        "module_id": 24, "sub_op": 11, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "拍板答复决策卡（含可选备注）" },
+    { "id": 6156, "name": "task.schedule.list",          "module_id": 24, "sub_op": 12, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出项目定时日程配置" },
+    { "id": 6157, "name": "task.schedule.upsert",        "module_id": 24, "sub_op": 13, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 8192, "summary": "新增或更新定时日程（挂接 M5 PRIMARY_ONLY，支持立即运行）" },
+    { "id": 6158, "name": "task.schedule.delete",        "module_id": 24, "sub_op": 14, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "删除定时日程并取消 M5 定时器" },
+    { "id": 6159, "name": "task.batch.create",           "module_id": 24, "sub_op": 15, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 65536, "summary": "创建多 Bot 并行任务批次与汇聚栅栏" },
+
+    { "id": 6401, "name": "dev.node.list",               "module_id": 25, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出集群设备节点、能力标记与 Bot 绑定/纳管状态" },
+    { "id": 6403, "name": "dev.node.update",             "module_id": 25, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "更新节点名称、role_tier 或计费网标记（禁升权手机/平板）" },
+    { "id": 6404, "name": "dev.cluster.status",          "module_id": 25, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询集群角色、epoch、主设备与切主状态" },
+    { "id": 6405, "name": "dev.cluster.policy_set",      "module_id": 25, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "配置选主策略、首选主设备与故障接管超时" },
+    { "id": 6406, "name": "dev.primary.promote",         "module_id": 25, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "紧急提拔指定桌面设备为集群核心主设备" },
+    { "id": 6407, "name": "dev.primary.handover",        "module_id": 25, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE", "DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "手动平滑切主（冻结新写 + 冲刷脏队列 + 10s 回滚保护）" },
+    { "id": 6408, "name": "dev.probe.vendor",            "module_id": 25, "sub_op": 8,  "roles": ["DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "探测集群内各节点指定厂商可达性" },
+    { "id": 6409, "name": "dev.turn.dispatch",           "module_id": 25, "sub_op": 9,  "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 262144, "summary": "主设备向 Bot 绑定运行电脑派发生成轮次（带 bind_epoch 围栏）" },
+    { "id": 6410, "name": "dev.turn.reconcile",          "module_id": 25, "sub_op": 10, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 262144, "summary": "运行电脑向主设备幂等回报轮次终态与用量" },
+    {
+      "id": 6411,
+      "name": "dev.sync.oplog_pull",
+      "module_id": 25,
+      "sub_op": 11,
+      "roles": ["DM_ROLE_PEER"],
+      "flags": [],
+      "primary_only": true,
+      "max_req_bytes": 4096,
+      "summary": "M3 从机按游标拉取同步增量（超 30 天墓碑窗返 -212002）",
+      "req_schema": {
+        "since_seq": { "type": "uint64", "required": true },
+        "since_ms":  { "type": "int64",  "required": false },
+        "limit":     { "type": "uint32", "required": false }
+      },
+      "resp_schema": {
+        "epoch":    { "type": "uint64", "required": true },
+        "items":    { "type": "array",  "required": true },
+        "has_more": { "type": "bool",   "required": true }
+      }
+    },
+    { "id": 6412, "name": "dev.remote_control.policy",   "module_id": 25, "sub_op": 12, "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "查询/设置本机远控总开关或紧急断开（MOBILE 禁 set）" },
+    { "id": 6416, "name": "dev.diag.topology",           "module_id": 25, "sub_op": 16, "roles": ["DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_PEER"], "flags": ["DM_IFACE_DIAG"], "primary_only": false, "max_req_bytes": 4096, "summary": "导出 4 通道集群拓扑与流量统计" },
+    { "id": 6417, "name": "dev.tool.exec",               "module_id": 25, "sub_op": 17, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 262144, "summary": "跨电脑受控工具执行（强过 4 道安全关）" },
+    { "id": 6418, "name": "dev.sec.todo_proxy_open",     "module_id": 25, "sub_op": 18, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 16384, "summary": "远端执行电脑向核心主设备代理注册审批待办" },
+    { "id": 6419, "name": "dev.sec.todo_proxy_answer",   "module_id": 25, "sub_op": 19, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 16384, "summary": "核心主设备将 CAS 审批结果回传至原发起电脑" },
+    { "id": 6420, "name": "dev.sec.ticket_forward",      "module_id": 25, "sub_op": 20, "roles": ["DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 16384, "summary": "中转 X25519 端到端加密凭据信封（强制 0x04 敏感帧）" },
+    { "id": 6421, "name": "dev.cluster.enroll",          "module_id": 25, "sub_op": 21, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 16384, "summary": "集群账号登录、配对二维码签发、加组与撤销（强制 0x04 敏感帧）" },
+    { "id": 6422, "name": "dev.cluster.consensus",       "module_id": 25, "sub_op": 22, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 16384, "summary": "集群预投票与正式拉票共识帧" },
+    { "id": 6423, "name": "dev.turn.cancel",             "module_id": 25, "sub_op": 23, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "向远端执行电脑下发取消活跃轮次指令" },
+    { "id": 6424, "name": "dev.account.avatar_set",      "module_id": 25, "sub_op": 24, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 163840, "summary": "更新同步账号头像（base64<=128KB，整段<=144KB）" },
+    { "id": 6425, "name": "dev.workspace.get",           "module_id": 25, "sub_op": 25, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询指定电脑上某项目的本机物理工作目录" },
+    { "id": 6426, "name": "dev.workspace.set",           "module_id": 25, "sub_op": 26, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "设置指定电脑上某项目的本机物理工作目录（跨 OS 严格隔离）" },
+    {
+      "id": 6427,
+      "name": "bot.exec_device.switch",
+      "module_id": 25,
+      "sub_op": 27,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE", "DM_ROLE_PEER"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 4096,
+      "summary": "显式切换指定 Bot 的唯一主运行电脑（递增 bind_epoch 并唤醒积压排队）",
+      "req_schema": {
+        "bot_id":              { "type": "int64",  "required": true },
+        "target_device_id":    { "type": "string", "required": true },
+        "expected_bind_epoch": { "type": "int64",  "required": false },
+        "mode":                { "type": "string", "required": false, "enum": ["reject", "wait_idle", "stop_now"] }
+      },
+      "resp_schema": {
+        "ok":                { "type": "bool",   "required": true },
+        "bot_id":            { "type": "int64",  "required": true },
+        "exec_device_id":    { "type": "string", "required": true },
+        "bind_epoch":        { "type": "int64",  "required": true },
+        "state":             { "type": "string", "required": true },
+        "dispatched_queued": { "type": "uint32", "required": true }
+      }
+    },
+    {
+      "id": 6428,
+      "name": "bot.managed_devices.list",
+      "module_id": 25,
+      "sub_op": 28,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"],
+      "flags": [],
+      "primary_only": false,
+      "max_req_bytes": 4096,
+      "summary": "列出指定 Bot 的主运行电脑与纳管电脑清单（含两类电脑能力标记）",
+      "req_schema": {
+        "bot_id": { "type": "int64", "required": true }
+      },
+      "resp_schema": {
+        "exec_device_id": { "type": "string", "required": true },
+        "devices":        { "type": "array",  "required": true }
+      }
+    },
+    {
+      "id": 6429,
+      "name": "bot.managed_devices.set",
+      "module_id": 25,
+      "sub_op": 29,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE", "DM_ROLE_PEER"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 16384,
+      "summary": "设置指定 Bot 的纳管电脑授权清单（允许无 harness 轻节点电脑，排除手机/平板）",
+      "req_schema": {
+        "bot_id": { "type": "int64", "required": true },
+        "items":  { "type": "array", "required": true }
+      },
+      "resp_schema": {
+        "ok":            { "type": "bool",   "required": true },
+        "managed_count": { "type": "uint32", "required": true }
+      }
+    },
+    { "id": 6430, "name": "dev.sync.policy_get",         "module_id": 25, "sub_op": 30, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询按项目跨设备同步开关策略" },
+    { "id": 6431, "name": "dev.sync.policy_set",         "module_id": 25, "sub_op": 31, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_MOBILE"], "flags": ["DM_IFACE_MUTATE"], "primary_only": true, "max_req_bytes": 4096, "summary": "设置按项目跨设备同步开关策略" },
+    { "id": 6432, "name": "dev.turn.steer",              "module_id": 25, "sub_op": 32, "roles": ["DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 65536, "summary": "向远端执行电脑下发轮中插队（Mid-turn Steering）指令" },
+    { "id": 6433, "name": "dev.bot_work_dir.get",        "module_id": 25, "sub_op": 33, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "按 (bot_uid, device_id) 查询 Bot 独立工作目录（支持 peer_proxy）" },
+    { "id": 6434, "name": "dev.bot_work_dir.set",        "module_id": 25, "sub_op": 34, "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_PEER"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "按 (bot_uid, device_id) 设置/清空 Bot 独立工作目录（支持 peer_proxy）" },
+
+    { "id": 6913, "name": "proxy.status",                "module_id": 27, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "查询本地聚合代理池运行状态与熔断指标" },
+    { "id": 6914, "name": "proxy.config.set",            "module_id": 27, "sub_op": 2,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 8192, "summary": "配置本地聚合代理池全局开关、端口、熔断与协议桥接" },
+    { "id": 6915, "name": "proxy.upstream.list",         "module_id": 27, "sub_op": 3,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI", "DM_ROLE_DIAG"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "列出聚合代理上游节点列表（不含明文 Key）" },
+    { "id": 6916, "name": "proxy.upstream.upsert",       "module_id": 27, "sub_op": 4,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE", "DM_IFACE_SENSITIVE"], "primary_only": false, "max_req_bytes": 16384, "summary": "新增或更新聚合代理上游节点与凭据（强制 0x04 敏感帧）" },
+    { "id": 6917, "name": "proxy.upstream.delete",       "module_id": 27, "sub_op": 5,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "删除聚合代理上游节点" },
+    { "id": 6918, "name": "proxy.health.reset",          "module_id": 27, "sub_op": 6,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": ["DM_IFACE_MUTATE"], "primary_only": false, "max_req_bytes": 4096, "summary": "重置上游节点熔断器与健康计数" },
+    { "id": 6919, "name": "proxy.upstream.test",         "module_id": 27, "sub_op": 7,  "roles": ["DM_ROLE_UI", "DM_ROLE_CLI"], "flags": [], "primary_only": false, "max_req_bytes": 8192, "summary": "真实探测聚合代理上游连通性（异步 DNS + mbedTLS + HTTP）" },
+
+    { "id": 7937, "name": "catalog.list",                "module_id": 31, "sub_op": 1,  "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_DIAG", "DM_ROLE_MOBILE"], "flags": [], "primary_only": false, "max_req_bytes": 4096, "summary": "获取全量厂商目录、模型定价、权限档与动态能力矩阵（支持可选 device_id/exec_device_id 跨机代理）" },
+    {
+      "id": 7938,
+      "name": "catalog.hidden_models.set",
+      "module_id": 31,
+      "sub_op": 2,
+      "roles": ["DM_ROLE_UI", "DM_ROLE_SHELL", "DM_ROLE_CLI", "DM_ROLE_MOBILE"],
+      "flags": ["DM_IFACE_MUTATE"],
+      "primary_only": true,
+      "max_req_bytes": 16384,
+      "summary": "设置并跨端持久化隐藏模型列表（vendor:model 键数组，落 acct_asset 并同步全端）",
+      "req_schema": {
+        "keys": { "type": "array", "required": true }
+      },
+      "resp_schema": {
+        "ok":                { "type": "bool",  "required": true },
+        "hidden_model_keys": { "type": "array", "required": true }
+      }
+    }
+  ]
+}

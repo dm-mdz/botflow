@@ -1,0 +1,12 @@
+{
+  "modelVersion": "5.0.0",
+  "name": "botflow_portable_ohos",
+  "version": "3.0.0",
+  "description": "BotFlow Phase 3 HarmonyOS NEXT portable client (phone & tablet unified)",
+  "dependencies": {
+    "@ohos/flutter_ohos": "file:./har/flutter.har"
+  },
+  "devDependencies": {
+    "@ohos/hypium": "1.0.18"
+  }
+}

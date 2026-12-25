@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "policy": "Ratchet baseline for BF-ARCH-16 (orphan public C functions in src/). Entries may only be removed as links are wired or dead code is deleted; never add new entries without user approval.",
+  "orphans": {}
+}

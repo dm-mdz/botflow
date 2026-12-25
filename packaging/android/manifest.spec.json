@@ -1,0 +1,30 @@
+{
+  "platform": "android",
+  "version": "3.0.0",
+  "release_manifest": "assets/release-manifest.json",
+  "required_entries": [
+    {
+      "path": "lib/arm64-v8a/libapp.so",
+      "min_bytes": 65536,
+      "arch": "elf-arm64"
+    },
+    {
+      "path": "AndroidManifest.xml",
+      "min_bytes": 128
+    },
+    {
+      "path": "classes.dex",
+      "min_bytes": 1024
+    }
+  ],
+  "android_policy": {
+    "min_sdk": 26,
+    "target_sdk": 34,
+    "role_tier": 1,
+    "abis": [
+      "arm64-v8a",
+      "armeabi-v7a"
+    ],
+    "qr_stack": "camerax+zxing"
+  }
+}
