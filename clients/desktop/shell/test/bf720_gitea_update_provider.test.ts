@@ -74,11 +74,9 @@ describe('BF-720 Desktop Shell Local Gitea Update Provider (TC-UPD-D01, D02, D04
     const fetchSpy = vi.fn(async () => new Response('', { status: 200 })) as unknown as typeof fetch;
 
     const badEnvs: NodeJS.ProcessEnv[] = [
-      {},
-      { BOTFLOW_UPDATE_REPO: 'acme/botflow' },
-      { BOTFLOW_GITHUB_REPO: 'acme/botflow' },
       { BOTFLOW_UPDATE_PROVIDER: 'gitlab' },
-      { BOTFLOW_UPDATE_BASE_URL: 'http://127.0.0.1:3000' },
+      { BOTFLOW_UPDATE_REPO: '../evil' },
+      { BOTFLOW_UPDATE_PROVIDER: 'github', BOTFLOW_UPDATE_REPO: '../evil' },
       { BOTFLOW_UPDATE_PROVIDER: 'gitea', BOTFLOW_UPDATE_REPO: 'acme/botflow' },
       { BOTFLOW_UPDATE_PROVIDER: 'gitea', BOTFLOW_UPDATE_BASE_URL: 'http://127.0.0.1:3000/sub', BOTFLOW_UPDATE_REPO: 'acme/botflow' },
       { BOTFLOW_UPDATE_PROVIDER: 'gitea', BOTFLOW_UPDATE_BASE_URL: 'http://u:p@127.0.0.1:3000', BOTFLOW_UPDATE_REPO: 'acme/botflow' },
@@ -88,7 +86,7 @@ describe('BF-720 Desktop Shell Local Gitea Update Provider (TC-UPD-D01, D02, D04
       { BOTFLOW_UPDATE_PROVIDER: 'gitea', BOTFLOW_UPDATE_BASE_URL: 'http://127.0.0.1:3000' },
     ];
     for (const env of badEnvs) {
-      const res = await checkConfiguredLatestRelease('botflow-ai/botflow', env, fetchSpy);
+      const res = await checkConfiguredLatestRelease('dm-mdz/botflow', env, fetchSpy);
       expect(res.ok).toBe(false);
       expect(res.errorCode).toBe('config');
       expect(res.fallbackUrl).toBeUndefined();
@@ -235,7 +233,36 @@ describe('BF-720 Desktop Shell Local Gitea Update Provider (TC-UPD-D01, D02, D04
     });
   });
 
-  it('TC-UPD-D06: explicit github profile works offline, honors BOTFLOW_GITHUB_REPO, and registerIpcHandlers default uses checkConfiguredLatestRelease', async () => {
+  it('TC-UPD-D06: unset/empty provider defaults to github + dm-mdz/botflow, explicit github honors BOTFLOW_GITHUB_REPO, and invalid provider still fails closed', async () => {
+    const defaultUrls: string[] = [];
+    const defaultFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      defaultUrls.push(String(input));
+      expect(init?.redirect).toBe('manual');
+      expect(init?.credentials).toBe('omit');
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v3.0.1',
+          html_url: 'https://github.com/dm-mdz/botflow/releases/tag/v3.0.1',
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+
+    for (const defaultEnv of [{}, { BOTFLOW_UPDATE_PROVIDER: '   ' }] as NodeJS.ProcessEnv[]) {
+      const defRes = await checkConfiguredLatestRelease(undefined, defaultEnv, defaultFetch);
+      expect(defRes).toEqual({
+        ok: true,
+        provider: 'github',
+        tagName: 'v3.0.1',
+        htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.0.1',
+        fallbackUrl: 'https://github.com/dm-mdz/botflow/releases',
+      });
+    }
+    expect(defaultUrls).toEqual([
+      'https://api.github.com/repos/dm-mdz/botflow/releases/latest',
+      'https://api.github.com/repos/dm-mdz/botflow/releases/latest',
+    ]);
+
     const seenUrls: string[] = [];
     const mockFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       seenUrls.push(String(input));
@@ -294,7 +321,7 @@ describe('BF-720 Desktop Shell Local Gitea Update Provider (TC-UPD-D01, D02, D04
         getWindowChromeStyle: () => 'mac',
       };
       registerIpcHandlers({ handle: (ch, fn) => { handlers.set(ch, fn); } }, stub);
-      const res = await handlers.get(IPC_CHANNELS.checkAppUpdate)?.({}, 'botflow-ai/botflow');
+      const res = await handlers.get(IPC_CHANNELS.checkAppUpdate)?.({}, 'dm-mdz/botflow');
       expect(res).toMatchObject({ ok: false, errorCode: 'config' });
     } finally {
       if (prevProv === undefined) delete process.env.BOTFLOW_UPDATE_PROVIDER;

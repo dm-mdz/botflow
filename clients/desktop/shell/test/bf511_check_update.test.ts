@@ -20,24 +20,24 @@ describe('BF-511: Main-process app:checkUpdate IPC (CSP-safe GitHub latest relea
       return new Response(
         JSON.stringify({
           tag_name: 'v3.4.0',
-          html_url: 'https://github.com/botflow-ai/botflow/releases/tag/v3.4.0',
+          html_url: 'https://github.com/dm-mdz/botflow/releases/tag/v3.4.0',
           body: '## Highlights\n- Faster desktop shell',
         }),
         { status: 200, headers: { 'content-type': 'application/json' } },
       );
     }) as unknown as typeof fetch;
 
-    const res = await checkGithubLatestRelease('botflow-ai/botflow', mockFetch, 8000);
+    const res = await checkGithubLatestRelease('dm-mdz/botflow', mockFetch, 8000);
     expect(res).toEqual({
       ok: true,
       provider: 'github',
       tagName: 'v3.4.0',
-      htmlUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.4.0',
-      fallbackUrl: 'https://github.com/botflow-ai/botflow/releases',
+      htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.4.0',
+      fallbackUrl: 'https://github.com/dm-mdz/botflow/releases',
       notes: '## Highlights\n- Faster desktop shell',
     });
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.url).toBe('https://api.github.com/repos/botflow-ai/botflow/releases/latest');
+    expect(calls[0]?.url).toBe('https://api.github.com/repos/dm-mdz/botflow/releases/latest');
     expect(calls[0]?.headers['User-Agent']).toBe('BotFlow');
     expect(calls[0]?.headers.Accept).toBe('application/vnd.github+json');
   });
@@ -56,12 +56,12 @@ describe('BF-511: Main-process app:checkUpdate IPC (CSP-safe GitHub latest relea
     }) as unknown as typeof fetch;
 
     const res = await checkGithubLatestRelease('https://evil.example/../../x', mockFetch);
-    expect(seenUrls).toEqual(['https://api.github.com/repos/botflow-ai/botflow/releases/latest']);
+    expect(seenUrls).toEqual(['https://api.github.com/repos/dm-mdz/botflow/releases/latest']);
     expect(res).toEqual({
       ok: true,
       provider: 'github',
       tagName: 'v3.1.0',
-      fallbackUrl: 'https://github.com/botflow-ai/botflow/releases',
+      fallbackUrl: 'https://github.com/dm-mdz/botflow/releases',
     });
     expect(res.htmlUrl).toBeUndefined();
   });
@@ -83,7 +83,7 @@ describe('BF-511: Main-process app:checkUpdate IPC (CSP-safe GitHub latest relea
     expect(await checkGithubLatestRelease(undefined, netErrFetch)).toEqual({
       ok: false,
       provider: 'github',
-      fallbackUrl: 'https://github.com/botflow-ai/botflow/releases',
+      fallbackUrl: 'https://github.com/dm-mdz/botflow/releases',
       errorCode: 'network',
       error: 'ECONNREFUSED',
     });
@@ -115,7 +115,7 @@ describe('BF-511: Main-process app:checkUpdate IPC (CSP-safe GitHub latest relea
       checkAppUpdate: vi.fn(async (repo?: string) => ({
         ok: true,
         tagName: 'v3.5.0',
-        htmlUrl: `https://github.com/${repo ?? 'botflow-ai/botflow'}/releases/tag/v3.5.0`,
+        htmlUrl: `https://github.com/${repo ?? 'dm-mdz/botflow'}/releases/tag/v3.5.0`,
       })),
     };
     registerIpcHandlers(
@@ -123,11 +123,11 @@ describe('BF-511: Main-process app:checkUpdate IPC (CSP-safe GitHub latest relea
       stubHandlers,
     );
 
-    const invoked = await handlers.get('app:checkUpdate')?.({}, 'botflow-ai/botflow');
+    const invoked = await handlers.get('app:checkUpdate')?.({}, 'dm-mdz/botflow');
     expect(invoked).toEqual({
       ok: true,
       tagName: 'v3.5.0',
-      htmlUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.5.0',
+      htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.5.0',
     });
 
     const invokeMock = vi.fn(async (ch: string, ...args: unknown[]) => handlers.get(ch)?.({}, ...args));
@@ -135,8 +135,8 @@ describe('BF-511: Main-process app:checkUpdate IPC (CSP-safe GitHub latest relea
       { invoke: invokeMock },
       { windowChromeStyle: 'mac', apiBaseUrl: 'http://127.0.0.1:41680', wsUrl: 'ws://127.0.0.1:41680/ws', authToken: 't', isMainWindow: true },
     );
-    const preloadRes = await api.checkAppUpdate('botflow-ai/botflow');
-    expect(invokeMock).toHaveBeenCalledWith('app:checkUpdate', 'botflow-ai/botflow');
+    const preloadRes = await api.checkAppUpdate('dm-mdz/botflow');
+    expect(invokeMock).toHaveBeenCalledWith('app:checkUpdate', 'dm-mdz/botflow');
     expect(preloadRes.tagName).toBe('v3.5.0');
 
     const preloadEntrySrc = fs.readFileSync(

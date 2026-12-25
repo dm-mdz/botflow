@@ -8,10 +8,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 const String botflowAppVersion = '3.0.0';
 
 /// Shared update provider selector (`--dart-define=BOTFLOW_UPDATE_PROVIDER=gitea|github`).
-/// Must be explicitly configured (`gitea` or `github`); omitted/empty fails closed.
+/// Defaults to `'github'` (targeting `dm-mdz/botflow`); explicit invalid providers fail closed.
 const String botflowUpdateProvider = String.fromEnvironment(
   'BOTFLOW_UPDATE_PROVIDER',
-  defaultValue: '',
+  defaultValue: 'github',
 );
 
 /// Shared local provider origin (`--dart-define=BOTFLOW_UPDATE_BASE_URL=http://host:port`).
@@ -27,11 +27,11 @@ const String botflowUpdateRepo = String.fromEnvironment(
   defaultValue: '',
 );
 
-/// Legacy open-source GitHub repository override (`--dart-define=BOTFLOW_GITHUB_REPO=owner/repo`).
-/// Honored ONLY when `BOTFLOW_UPDATE_PROVIDER=github` is explicitly configured.
+/// Open-source GitHub repository override (`--dart-define=BOTFLOW_GITHUB_REPO=owner/repo`).
+/// Used in `github` mode (default) when `BOTFLOW_UPDATE_REPO` is not set.
 const String botflowGithubRepo = String.fromEnvironment(
   'BOTFLOW_GITHUB_REPO',
-  defaultValue: 'botflow-ai/botflow',
+  defaultValue: 'dm-mdz/botflow',
 );
 
 enum AppUpdateStatus {
@@ -162,7 +162,7 @@ final Provider<AppUpdateChecker> appUpdateCheckerProvider =
 
 /// Pure SemVer comparison & configured release-feed (GitHub / local Gitea) checker.
 abstract final class AppUpdater {
-  static const String _fallbackRepo = 'botflow-ai/botflow';
+  static const String _fallbackRepo = 'dm-mdz/botflow';
   static final RegExp _repoPattern =
       RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$');
   static final RegExp _strictSemverTagRe = RegExp(
@@ -235,10 +235,11 @@ abstract final class AppUpdater {
     final String rawBase = baseUrl.trim();
     final String rawRepo = updateRepo.trim();
 
-    if (rawProv.isEmpty) {
-      return const ResolvedUpdateConfig.invalid(
-        provider: AppUpdateProvider.gitea,
-        errorMessage: '更新源配置无效，未指定有效的更新源类型',
+    if (rawProv.isEmpty || rawProv == 'github') {
+      return _resolveGithubConfig(
+        updateRepo: rawRepo,
+        legacyGithubRepo: legacyGithubRepo,
+        callerRepoOverride: callerRepoOverride,
       );
     }
 
@@ -262,14 +263,6 @@ abstract final class AppUpdater {
         trustedOrigin: origin,
         repo: rawRepo,
         fallbackUrl: '$origin/$rawRepo/releases',
-      );
-    }
-
-    if (rawProv == 'github') {
-      return _resolveGithubConfig(
-        updateRepo: rawRepo,
-        legacyGithubRepo: legacyGithubRepo,
-        callerRepoOverride: callerRepoOverride,
       );
     }
 

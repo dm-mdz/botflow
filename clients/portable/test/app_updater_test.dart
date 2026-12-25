@@ -50,17 +50,17 @@ void main() {
 
     test('latestReleaseApiUri & releasesPageUrl only target public GitHub', () {
       expect(
-        AppUpdater.latestReleaseApiUri(repo: 'botflow-ai/botflow').toString(),
-        equals('https://api.github.com/repos/botflow-ai/botflow/releases/latest'),
+        AppUpdater.latestReleaseApiUri().toString(),
+        equals('https://api.github.com/repos/dm-mdz/botflow/releases/latest'),
       );
       expect(
-        AppUpdater.releasesPageUrl(repo: 'botflow-ai/botflow'),
-        equals('https://github.com/botflow-ai/botflow/releases'),
+        AppUpdater.releasesPageUrl(),
+        equals('https://github.com/dm-mdz/botflow/releases'),
       );
       // Rejects invalid/private URL injection and falls back to public repo.
       expect(
         AppUpdater.latestReleaseApiUri(repo: 'http://198.51.100.2/priv').toString(),
-        equals('https://api.github.com/repos/botflow-ai/botflow/releases/latest'),
+        equals('https://api.github.com/repos/dm-mdz/botflow/releases/latest'),
       );
     });
 
@@ -358,11 +358,6 @@ void main() {
 
       final List<({String provider, String baseUrl, String repo})> invalidConfigs =
           <({String provider, String baseUrl, String repo})>[
-        (provider: '', baseUrl: '', repo: ''),
-        (provider: '', baseUrl: '', repo: testGiteaRepo),
-        (provider: '', baseUrl: '', repo: 'botflow-ai/botflow'),
-        (provider: '', baseUrl: testGiteaOrigin, repo: ''),
-        (provider: '', baseUrl: testGiteaOrigin, repo: testGiteaRepo),
         (provider: 'gitlab', baseUrl: testGiteaOrigin, repo: testGiteaRepo),
         (provider: 'gitea', baseUrl: '', repo: testGiteaRepo),
         (provider: 'gitea', baseUrl: 'ftp://198.51.100.7:3000', repo: testGiteaRepo),
@@ -374,6 +369,7 @@ void main() {
         (provider: 'gitea', baseUrl: testGiteaOrigin, repo: '../evil'),
         (provider: 'gitea', baseUrl: testGiteaOrigin, repo: 'only-one-segment'),
         (provider: 'github', baseUrl: '', repo: '../evil'),
+        (provider: '', baseUrl: '', repo: '../evil'),
       ];
 
       for (final ({String provider, String baseUrl, String repo}) cfg in invalidConfigs) {
@@ -388,16 +384,23 @@ void main() {
         expect(res.errorCode, equals(AppUpdateErrorCode.config));
         expect(res.releaseUrl, isEmpty);
       }
-      // Unconfigured compile-time defaults (with or without caller repo) must fail closed.
-      final AppUpdateCheckResult unconfiguredRes = await AppUpdater.checkLatestRelease(
-        currentVersion: '3.0.0',
-        repo: 'botflow-ai/botflow',
-        httpGet: failIfCalled,
-      );
-      expect(unconfiguredRes.status, equals(AppUpdateStatus.error));
-      expect(unconfiguredRes.errorCode, equals(AppUpdateErrorCode.config));
-      expect(unconfiguredRes.releaseUrl, isEmpty);
       expect(httpCalls, equals(0));
+
+      // Default & explicit empty provider target GitHub dm-mdz/botflow cleanly.
+      Uri? defaultUri;
+      final AppUpdateCheckResult defaultRes = await AppUpdater.checkLatestRelease(
+        currentVersion: '3.0.0',
+        httpGet: (Uri uri, {Map<String, String> headers = const <String, String>{}}) async {
+          defaultUri = uri;
+          return UpdaterHttpResponse(
+            statusCode: 200,
+            body: jsonEncode(<String, Object?>{'tag_name': 'v3.0.0'}),
+          );
+        },
+      );
+      expect(defaultRes.provider, equals(AppUpdateProvider.github));
+      expect(defaultRes.status, equals(AppUpdateStatus.upToDate));
+      expect(defaultUri.toString(), equals('https://api.github.com/repos/dm-mdz/botflow/releases/latest'));
 
       // Real loopback HttpServer: verify _defaultHttpGet sets followRedirects=false/maxRedirects=0
       // and rejects HTTP 302 BEFORE following (exact 1 hit, 0 second requests, 0 auth/cookies).
@@ -745,33 +748,22 @@ void main() {
       );
     });
 
-    test('TC-UPD-M06: unconfigured env fails closed, explicit github config succeeds, & Android/iOS security policies untouched with 0 LAN URLs', () {
-      final ResolvedUpdateConfig unconfigured = AppUpdater.resolveConfig(
-        provider: '',
-        baseUrl: '',
-        updateRepo: '',
-        legacyGithubRepo: 'botflow-ai/botflow',
-      );
-      expect(unconfigured.valid, isFalse);
-      expect(unconfigured.apiUri, isNull);
-      expect(unconfigured.fallbackUrl, isEmpty);
+    test('TC-UPD-M06: default/empty provider targets github dm-mdz/botflow, invalid provider fails closed, & OS policies untouched', () {
+      for (final ResolvedUpdateConfig cfg in <ResolvedUpdateConfig>[
+        AppUpdater.resolveConfig(),
+        AppUpdater.resolveConfig(provider: '', baseUrl: '', updateRepo: ''),
+        AppUpdater.resolveConfig(provider: 'github', baseUrl: '', updateRepo: ''),
+      ]) {
+        expect(cfg.valid, isTrue);
+        expect(cfg.provider, equals(AppUpdateProvider.github));
+        expect(cfg.apiUri.toString(), equals('https://api.github.com/repos/dm-mdz/botflow/releases/latest'));
+        expect(cfg.fallbackUrl, equals('https://github.com/dm-mdz/botflow/releases'));
+      }
 
-      final ResolvedUpdateConfig explicitGithub = AppUpdater.resolveConfig(
-        provider: 'github',
-        baseUrl: '',
-        updateRepo: '',
-        legacyGithubRepo: 'botflow-ai/botflow',
-      );
-      expect(explicitGithub.valid, isTrue);
-      expect(explicitGithub.provider, equals(AppUpdateProvider.github));
-      expect(
-        explicitGithub.apiUri.toString(),
-        equals('https://api.github.com/repos/botflow-ai/botflow/releases/latest'),
-      );
-      expect(
-        explicitGithub.fallbackUrl,
-        equals('https://github.com/botflow-ai/botflow/releases'),
-      );
+      final ResolvedUpdateConfig invalidProv = AppUpdater.resolveConfig(provider: 'gitlab');
+      expect(invalidProv.valid, isFalse);
+      expect(invalidProv.apiUri, isNull);
+      expect(invalidProv.fallbackUrl, isEmpty);
 
       final String manifest = File(
         'android/app/src/main/AndroidManifest.xml',

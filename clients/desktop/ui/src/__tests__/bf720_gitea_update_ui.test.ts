@@ -151,7 +151,7 @@ describe('BF-720 Desktop UI Local Gitea Update Adapter & Click-Only Flow (TC-UPD
         checkAppUpdate: vi.fn(async () => bad as never),
         openPathSafe,
       };
-      expect(await hostBridge.checkAppUpdate('botflow-ai/botflow')).toBeNull();
+      expect(await hostBridge.checkAppUpdate('dm-mdz/botflow')).toBeNull();
       const directRes = await checkLatestRelease('3.0.0', {
         hostCheckFn: async () => bad as never,
       });
@@ -192,7 +192,7 @@ describe('BF-720 Desktop UI Local Gitea Update Adapter & Click-Only Flow (TC-UPD
     // Offline fetchFn: name-only without tag_name -> invalid-version
     const nameOnly = await checkLatestRelease('3.0.0', {
       fetchFn: vi.fn(async () =>
-        new Response(JSON.stringify({ name: 'v3.0.1', html_url: 'https://github.com/botflow-ai/botflow/releases/tag/v3.0.1' }), { status: 200 }),
+        new Response(JSON.stringify({ name: 'v3.0.1', html_url: 'https://github.com/dm-mdz/botflow/releases/tag/v3.0.1' }), { status: 200 }),
       ) as unknown as typeof fetch,
     });
     expect(nameOnly).toMatchObject({ status: 'error', errorCode: 'invalid-version' });

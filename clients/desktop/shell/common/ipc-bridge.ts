@@ -38,12 +38,12 @@ const parseTrustedReleaseUrl = (raw: unknown, origin: string, repo: string): str
   return u && u.origin === origin && !u.username && !u.password && u.pathname.startsWith(`/${repo}/`) && !u.pathname.split('/').includes('..') ? (raw as string).trim() : undefined;
 };
 export async function checkConfiguredLatestRelease(reqRepo?: string, env: NodeJS.ProcessEnv = process.env, fetchFn?: typeof fetch, timeoutMs = 8000): Promise<AppUpdateCheckResult> {
-  const rawProv = (env.BOTFLOW_UPDATE_PROVIDER ?? '').trim().toLowerCase(), rawBase = (env.BOTFLOW_UPDATE_BASE_URL ?? '').trim(), rawEnvRepo = (env.BOTFLOW_UPDATE_REPO ?? '').trim(), rawGhRepo = (env.BOTFLOW_GITHUB_REPO ?? '').trim();
+  const rawProv = (env.BOTFLOW_UPDATE_PROVIDER ?? '').trim().toLowerCase() || 'github', rawBase = (env.BOTFLOW_UPDATE_BASE_URL ?? '').trim(), rawEnvRepo = (env.BOTFLOW_UPDATE_REPO ?? '').trim(), rawGhRepo = (env.BOTFLOW_GITHUB_REPO ?? '').trim();
   if (rawProv !== 'gitea' && rawProv !== 'github') return { ok: false, errorCode: 'config', error: '更新源配置无效' };
   const provider: AppUpdateProvider = rawProv, isGitea = provider === 'gitea';
   const origin = isGitea ? parseUpdateOrigin(rawBase) : 'https://github.com';
   if ((isGitea && (!origin || !isValidRepo(rawEnvRepo))) || (!isGitea && rawEnvRepo && !isValidRepo(rawEnvRepo))) return { ok: false, provider, errorCode: 'config', error: '更新源配置无效' };
-  const repo = isGitea ? rawEnvRepo : rawEnvRepo || (isValidRepo(rawGhRepo) ? rawGhRepo : '') || (typeof reqRepo === 'string' && isValidRepo(reqRepo.trim()) ? reqRepo.trim() : '') || 'botflow-ai/botflow';
+  const repo = isGitea ? rawEnvRepo : rawEnvRepo || (isValidRepo(rawGhRepo) ? rawGhRepo : '') || (typeof reqRepo === 'string' && isValidRepo(reqRepo.trim()) ? reqRepo.trim() : '') || 'dm-mdz/botflow';
   const apiOrigin = isGitea ? origin! : 'https://api.github.com', apiUrl = `${apiOrigin}${isGitea ? '/api/v1' : ''}/repos/${repo}/releases/latest`, fallbackUrl = `${origin}/${repo}/releases`;
   const impl = fetchFn ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch : null);
   if (!impl) return { ok: false, provider, fallbackUrl, errorCode: 'network', error: 'fetch unavailable' };
@@ -60,7 +60,7 @@ export async function checkConfiguredLatestRelease(reqRepo?: string, env: NodeJS
     return { ok: false, provider, fallbackUrl, errorCode: 'network', error: err instanceof Error ? err.message : 'network error' };
   } finally { if (timer) clearTimeout(timer); }
 }
-export const checkGithubLatestRelease = (repo = 'botflow-ai/botflow', fetchFn?: typeof fetch, timeoutMs = 8000): Promise<AppUpdateCheckResult> => checkConfiguredLatestRelease(repo, { BOTFLOW_UPDATE_PROVIDER: 'github' }, fetchFn, timeoutMs);
+export const checkGithubLatestRelease = (repo = 'dm-mdz/botflow', fetchFn?: typeof fetch, timeoutMs = 8000): Promise<AppUpdateCheckResult> => checkConfiguredLatestRelease(repo, { BOTFLOW_UPDATE_PROVIDER: 'github' }, fetchFn, timeoutMs);
 export const isSafeHttpUrl = (raw: string): boolean => parseHttpUrl(raw) !== null;
 export function normalizeBrowserUrl(raw: unknown): { ok: true; url: string } | { ok: false; code: string; error: string } {
   const trimmed = typeof raw === 'string' ? raw.trim() : '';

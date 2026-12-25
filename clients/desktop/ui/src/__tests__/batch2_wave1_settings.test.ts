@@ -82,8 +82,8 @@ describe('Batch 2 Wave 1: BF-307 Local Engines, BF-302 Collapsed Proxy, BF-305 A
   });
 
   it('BF-305: app-updater parses/compares semver and handles up-to-date, update-available, and errors', async () => {
-    expect(DEFAULT_GITHUB_REPO).toBe('botflow-ai/botflow');
-    expect(buildReleasesUrl('botflow-ai/botflow')).toBe('https://github.com/botflow-ai/botflow/releases');
+    expect(DEFAULT_GITHUB_REPO).toBe('dm-mdz/botflow');
+    expect(buildReleasesUrl('dm-mdz/botflow')).toBe('https://github.com/dm-mdz/botflow/releases');
 
     expect(parseSemver('v3.1.2-beta.1')).toEqual({
       major: 3,
@@ -104,7 +104,7 @@ describe('Batch 2 Wave 1: BF-307 Local Engines, BF-302 Collapsed Proxy, BF-305 A
         new Response(
           JSON.stringify({
             tag_name: 'v3.0.0',
-            html_url: 'https://github.com/botflow-ai/botflow/releases/tag/v3.0.0',
+            html_url: 'https://github.com/dm-mdz/botflow/releases/tag/v3.0.0',
             body: 'Stable release',
           }),
           { status: 200 },
@@ -118,7 +118,7 @@ describe('Batch 2 Wave 1: BF-307 Local Engines, BF-302 Collapsed Proxy, BF-305 A
         new Response(
           JSON.stringify({
             tag_name: 'v3.2.0',
-            html_url: 'https://github.com/botflow-ai/botflow/releases/tag/v3.2.0',
+            html_url: 'https://github.com/dm-mdz/botflow/releases/tag/v3.2.0',
             body: '## v3.2.0\n- Brand new local engine support',
           }),
           { status: 200 },
@@ -129,7 +129,7 @@ describe('Batch 2 Wave 1: BF-307 Local Engines, BF-302 Collapsed Proxy, BF-305 A
       status: 'update-available',
       currentVersion: '3.0.0',
       latestVersion: '3.2.0',
-      releaseUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.2.0',
+      releaseUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.2.0',
       notes: 'v3.2.0 Brand new local engine support',
     });
 
@@ -155,15 +155,15 @@ describe('Batch 2 Wave 1: BF-307 Local Engines, BF-302 Collapsed Proxy, BF-305 A
         ok: true,
         provider: 'github',
         tagName: 'v3.0.0',
-        htmlUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.0.0',
-        fallbackUrl: 'https://github.com/botflow-ai/botflow/releases',
+        htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.0.0',
+        fallbackUrl: 'https://github.com/dm-mdz/botflow/releases',
       })
       .mockResolvedValueOnce({
         ok: true,
         provider: 'github',
         tagName: 'v3.2.0',
-        htmlUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.2.0',
-        fallbackUrl: 'https://github.com/botflow-ai/botflow/releases',
+        htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.2.0',
+        fallbackUrl: 'https://github.com/dm-mdz/botflow/releases',
         notes: 'New desktop enhancements',
       })
       .mockResolvedValueOnce({
@@ -204,7 +204,7 @@ describe('Batch 2 Wave 1: BF-307 Local Engines, BF-302 Collapsed Proxy, BF-305 A
     });
     await fireEvent.click(screen.getByTestId('settings-update-download-btn'));
     expect(openExternal).toHaveBeenCalledWith(
-      'https://github.com/botflow-ai/botflow/releases/tag/v3.2.0',
+      'https://github.com/dm-mdz/botflow/releases/tag/v3.2.0',
     );
 
     // 3. Offline error + retry

@@ -9,7 +9,7 @@ const RAW_ENV_REPO = (
   import.meta.env as Record<string, string | undefined> | undefined
 )?.VITE_BOTFLOW_GITHUB_REPO;
 
-export const DEFAULT_GITHUB_REPO = (RAW_ENV_REPO || 'botflow-ai/botflow').trim() || 'botflow-ai/botflow';
+export const DEFAULT_GITHUB_REPO = (RAW_ENV_REPO || 'dm-mdz/botflow').trim() || 'dm-mdz/botflow';
 export type { AppUpdateErrorCode, AppUpdateProvider };
 
 export interface ParsedSemver {

@@ -30,7 +30,7 @@ describe('BF-511: GUI Audit Bugfixes (Check Update IPC, Home Stage Fallback, Thi
         ok: true,
         provider: 'github',
         tagName: 'v3.3.0',
-        htmlUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.3.0',
+        htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.3.0',
         notes: 'Desktop IPC check works',
       })
       .mockResolvedValueOnce({
@@ -59,7 +59,7 @@ describe('BF-511: GUI Audit Bugfixes (Check Update IPC, Home Stage Fallback, Thi
     expect(direct).toMatchObject({
       status: 'update-available',
       latestVersion: '3.3.0',
-      releaseUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.3.0',
+      releaseUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.3.0',
     });
 
     // Reset mock sequence for SettingsModal UI flow
@@ -69,7 +69,7 @@ describe('BF-511: GUI Audit Bugfixes (Check Update IPC, Home Stage Fallback, Thi
         ok: true,
         provider: 'github',
         tagName: 'v3.0.0',
-        htmlUrl: 'https://github.com/botflow-ai/botflow/releases/tag/v3.0.0',
+        htmlUrl: 'https://github.com/dm-mdz/botflow/releases/tag/v3.0.0',
       })
       .mockResolvedValueOnce({
         ok: false,
