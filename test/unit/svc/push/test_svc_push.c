@@ -804,8 +804,8 @@ static void test_bf617_remote_presence_and_anti_loop(void)
   stHooks.pfSend = mock_send_cb;
   stHooks.pvUser = &stSink;
 
-  bf_svc_push_set_mono_ms(300000u);
   T_CHECK(DM_OK == bf_svc_push_init(&stHooks));
+  bf_svc_push_set_mono_ms(300000u);
   T_CHECK(DM_OK == bf_svc_push_sub_add(1u, 0u));
   T_CHECK(DM_OK == bf_svc_push_sub_add_local_only(2u, 0u));
 

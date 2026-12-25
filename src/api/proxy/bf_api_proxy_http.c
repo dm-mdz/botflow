@@ -1080,7 +1080,7 @@ static void sess__on_client_alloc(dm_io dm_handle_st *pstH, dm_in size_t uSugges
   size_t uSz = (uSuggested > 16384u) ? 16384u : ((uSuggested < 4096u) ? 4096u : uSuggested);
   (void)pstH;
   pstBuf->base = (char *)dm_malloc_tag(uSz, DM_MEM_TAG_SCENARIO);
-  pstBuf->len = (NULL != pstBuf->base) ? uSz : 0u;
+  pstBuf->len = (NULL != pstBuf->base) ? (uint32)uSz : 0u;
 }
 
 static void sess__on_client_read(dm_io dm_stream_st *pstStream, dm_in ssize_t nRead,

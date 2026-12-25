@@ -497,7 +497,7 @@ static int bridge__a2g_emit_msg_blocks(dm_io bf_jbuf_st *pstOut, dm_in const dm_
   {
     char acPtr[96];
     const char *pcType = NULL;
-    bf_proxy_json_slice_st stBlkSlice;
+    bf_proxy_json_slice_st stBlkSlice = {0};
     bool_t bHasBlk = DM_FALSE;
 
     (void)snprintf(acPtr, sizeof(acPtr), "/messages/%u/content/%u/type", u32M, u32B);
@@ -556,7 +556,7 @@ static int bridge__a2g_emit_messages(dm_io bf_jbuf_st *pstOut, dm_in const dm_js
     const char *pcGemRole = "user";
     const char *pcStrContent = NULL;
     bf_proxy_json_slice_st stMsgSlice;
-    bf_proxy_json_slice_st stContentSlice;
+    bf_proxy_json_slice_st stContentSlice = {0};
     bool_t bHasContentSlice = DM_FALSE;
 
     (void)snprintf(acPtr, sizeof(acPtr), "/messages/%u/role", u32M);

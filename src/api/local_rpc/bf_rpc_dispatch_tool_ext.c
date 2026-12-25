@@ -984,7 +984,7 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
   int iRc = DM_NOT_FOUND;
 
   memset(aacRoots, 0, sizeof(aacRoots));
-  memset(apcPtrs, 0, sizeof(apcPtrs));
+  memset((void *)apcPtrs, 0, sizeof(apcPtrs));
   memset(acProjUid, 0, sizeof(acProjUid));
   if ((NULL != pcProjWorkOpt) && ('\0' != pcProjWorkOpt[0]))
     bf__prev_add_root(aacRoots, apcPtrs, &u32RootCnt, pcProjWorkOpt);

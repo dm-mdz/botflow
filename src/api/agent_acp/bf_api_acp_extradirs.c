@@ -423,7 +423,7 @@ bf_acp__collect_runner_extra_dirs(dm_in const bf_acp_turn_runner_st *pstRun,
   memset(aacExtra, 0, sizeof(char) * BF_ACP_EXTRA_DIRS_MAX * BF_WS_PATH_CAP);
   memset(apcPtrs, 0, sizeof(const char *) * BF_ACP_EXTRA_DIRS_MAX);
   memset(aacRaw, 0, sizeof(aacRaw));
-  memset(apstKept, 0, sizeof(apstKept));
+  memset((void *)apstKept, 0, sizeof(apstKept));
 
   if ('\0' != pstRun->acCwd[0])
   {

@@ -524,7 +524,7 @@ static bool_t bf_acp__updater_spawn_real(dm_in const char *pcExe, dm_in const ch
   memset(acProxyUrl, 0, sizeof(acProxyUrl));
   memset(acNoProxy, 0, sizeof(acNoProxy));
   memset(aacProxyEnv, 0, sizeof(aacProxyEnv));
-  memset(apcEnv, 0, sizeof(apcEnv));
+  memset((void *)apcEnv, 0, sizeof(apcEnv));
 
   if ((NULL != g_stAcpMgr.stHooks.pfGetOutboundProxy) &&
       (DM_TRUE == g_stAcpMgr.stHooks.pfGetOutboundProxy(acProxyUrl, sizeof(acProxyUrl), acNoProxy,
@@ -584,7 +584,7 @@ static bool_t bf_acp__updater_launch_vendor(dm_in const bf_acp_updater_spec_st *
   uint32 u32ArgCnt = 0u;
 
   memset(acExe, 0, sizeof(acExe));
-  memset(apcArgs, 0, sizeof(apcArgs));
+  memset((void *)apcArgs, 0, sizeof(apcArgs));
   if (DM_TRUE !=
       bf_acp__updater_build_cmd(pstSpec, pstProbe, acExe, sizeof(acExe), apcArgs, &u32ArgCnt))
   {

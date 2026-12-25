@@ -375,7 +375,7 @@ static int sse__a2g_handle_data(dm_io bf_proxy_bridge_sse_st *pstB, dm_in const 
   bf_proxy_json_slice_st stCandsSlice;
   bf_proxy_json_slice_st stCand0Slice;
   bf_proxy_json_slice_st stContentSlice;
-  bf_proxy_json_slice_st stPartsSlice;
+  bf_proxy_json_slice_st stPartsSlice = {0};
   bool_t bHasParts = DM_FALSE;
   const char *pcFinish = NULL;
   uint32 u32P = 0u;

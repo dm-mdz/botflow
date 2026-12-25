@@ -1246,7 +1246,7 @@ int bf_acp__proc_acquire(dm_in const bf_acp_cmd_spec_st *pstCmd,
                                                          NULL, aacAllArgs, u32ArgCnt);
     }
   }
-  memset(apcOrigArgs, 0, sizeof(apcOrigArgs));
+  memset((void *)apcOrigArgs, 0, sizeof(apcOrigArgs));
   for (u32I = 0u; u32I < u32ArgCnt; u32I++)
   {
     apcOrigArgs[u32I] = aacAllArgs[u32I];

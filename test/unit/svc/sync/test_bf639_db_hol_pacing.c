@@ -136,7 +136,8 @@ static int bf639__run_db_sync(dm_in dm_db_job_fn pfJob, dm_io void *pvArg, dm_in
   return (0 == stJ.iPending) ? stJ.iRc : DM_TIMEOUT;
 }
 
-/* ======================== TC-BF639-01: 分页截断隔离 + 行值 COVERING INDEX ======================== */
+/* ======================== TC-BF639-01: 分页截断隔离 + 行值 COVERING INDEX ========================
+ */
 
 typedef struct bf639_tc01_arg
 {
@@ -474,10 +475,10 @@ static int bf639__tc01_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 
   /* 2. Non-paged chat_conv & task_batch N=600 -> MUST NOT truncate (P0-1) */
   TC01_REQ(DM_OK == bf639__tc01_seed_nonpaged(pstDb));
-  TC01_REQ(DM_OK == bf639__tc01_check_dig(pstDb, pstConv, "bf639-c-", BF639_TC01_NONPAGED_N,
-                                          DM_FALSE));
-  TC01_REQ(DM_OK == bf639__tc01_check_dig(pstDb, pstBatch, "bf639-b-", BF639_TC01_NONPAGED_N,
-                                          DM_FALSE));
+  TC01_REQ(DM_OK ==
+           bf639__tc01_check_dig(pstDb, pstConv, "bf639-c-", BF639_TC01_NONPAGED_N, DM_FALSE));
+  TC01_REQ(DM_OK ==
+           bf639__tc01_check_dig(pstDb, pstBatch, "bf639-b-", BF639_TC01_NONPAGED_N, DM_FALSE));
 
   /* 3. task_item: exact 500 -> DM_FALSE; 501 -> DM_TRUE; 1000 -> DM_TRUE */
   TC01_REQ(DM_OK == bf639__tc01_seed_task_range(pstDb, 0, 500));
@@ -496,12 +497,12 @@ static int bf639__tc01_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   TC01_REQ(4u == pstA->u32TaskPages);
 
   /* 5. EXPLAIN QUERY PLAN hard assertions: SEARCH + USING COVERING INDEX, 0 SCAN, 0 TEMP B-TREE */
-  TC01_REQ(DM_OK == bf639__tc01_explain_cursor(
-                        pstDb,
-                        "EXPLAIN QUERY PLAN SELECT msg_uid, created_ms FROM chat_msg "
-                        "WHERE (created_ms, msg_uid) > (?1, ?2) "
-                        "ORDER BY created_ms ASC, msg_uid ASC LIMIT ?3;",
-                        pstA->acMsgPlan, sizeof(pstA->acMsgPlan)));
+  TC01_REQ(DM_OK ==
+           bf639__tc01_explain_cursor(pstDb,
+                                      "EXPLAIN QUERY PLAN SELECT msg_uid, created_ms FROM chat_msg "
+                                      "WHERE (created_ms, msg_uid) > (?1, ?2) "
+                                      "ORDER BY created_ms ASC, msg_uid ASC LIMIT ?3;",
+                                      pstA->acMsgPlan, sizeof(pstA->acMsgPlan)));
   TC01_REQ((NULL != strstr(pstA->acMsgPlan, "SEARCH")) &&
            (NULL != strstr(pstA->acMsgPlan, "USING COVERING INDEX")) &&
            (NULL != strstr(pstA->acMsgPlan, "idx_chat_msg_created_uid")) &&
@@ -735,8 +736,8 @@ static void bf639__tc03_probe_done(dm_in int iRc, dm_io void *pvUser)
 }
 
 static void bf639__submit_rx_pair(dm_in const char *pcPeer, dm_in uint32 u32Seq,
-                                  dm_in const char *pcPfx, dm_in uint32 u32Idx,
-                                  dm_in bool_t bDelta, dm_in bool_t bDigest)
+                                  dm_in const char *pcPfx, dm_in uint32 u32Idx, dm_in bool_t bDelta,
+                                  dm_in bool_t bDigest)
 {
   char acBuf[256];
   if (DM_TRUE == bDelta)
@@ -850,7 +851,10 @@ static int bf639__tc04_list_page_db(dm_in dm_db_st *pstDb, dm_in int64 i64AfterM
                                     dm_in size_t uNextUidCap, dm_out bool_t *pbHasMoreOut,
                                     dm_io void *pvCtx)
 {
-  (void)pstDb; (void)pcAfterUid; (void)u32Limit; (void)pvCtx;
+  (void)pstDb;
+  (void)pcAfterUid;
+  (void)u32Limit;
+  (void)pvCtx;
   dm_sleep(2u);
   *ppcItemsJsonOut = sync__dup_str("[\"p-1\"]");
   *pu32CountOut = 1u;
@@ -863,7 +867,9 @@ static int bf639__tc04_list_page_db(dm_in dm_db_st *pstDb, dm_in int64 i64AfterM
 static int bf639__tc04_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
                               dm_out char **ppcJsonOut, dm_io void *pvCtx)
 {
-  (void)pstDb; (void)pcUid; (void)pvCtx;
+  (void)pstDb;
+  (void)pcUid;
+  (void)pvCtx;
   *ppcJsonOut = sync__dup_str("{\"v\":1}");
   return (NULL != *ppcJsonOut) ? DM_OK : DM_ALLOC;
 }
@@ -1268,13 +1274,12 @@ static int bf639__tc06_seed_10k_db(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   memset(pcBody, 'A', 4096u);
   pcBody[4096] = '\0';
   iRc = dm_db_exec(
-      pstDb,
-      "BEGIN IMMEDIATE;"
-      "INSERT INTO chat_proj(proj_uid, name, created_ms, updated_ms)"
-      " VALUES('proj-10k', 'p', 1000, 1000);"
-      "INSERT INTO chat_conv(conv_uid, proj_id, kind, title, group_id, pinned, dissolved,"
-      " last_seq, last_read_seq, last_msg_ms, created_ms, updated_ms)"
-      " VALUES('conv-10k', 1, 'group', 'c', 0, 0, 0, 10000, 0, 1796800000000, 1000, 1000);");
+      pstDb, "BEGIN IMMEDIATE;"
+             "INSERT INTO chat_proj(proj_uid, name, created_ms, updated_ms)"
+             " VALUES('proj-10k', 'p', 1000, 1000);"
+             "INSERT INTO chat_conv(conv_uid, proj_id, kind, title, group_id, pinned, dissolved,"
+             " last_seq, last_read_seq, last_msg_ms, created_ms, updated_ms)"
+             " VALUES('conv-10k', 1, 'group', 'c', 0, 0, 0, 10000, 0, 1796800000000, 1000, 1000);");
   if (DM_OK != iRc)
   {
     dm_free_tag(pcBody);
@@ -1339,7 +1344,7 @@ static int test_tc06_10k_4kb_large_db_benchmark(dm_in const char *pcDir)
   bf_svc_sync_opt_st stOpt = {.pcLocalDeviceID = "dev-tc06-pri", .u32DebounceMs = 50u};
   bf639_tc06_tx_st stTx = {0u};
   uint8 au8Pub[DM_CRYPTO_ED25519_PUB_LEN];
-  int64 ai64Lats[30];
+  int64 ai64Lats[100];
   int64 i64MaxMs = 0;
   int64 i64P99Ms = 0;
   const char *pcReq = "{\"since_ms\":0,\"need_snapshot\":true}";
@@ -1358,7 +1363,7 @@ static int test_tc06_10k_4kb_large_db_benchmark(dm_in const char *pcDir)
   CHECK(DM_OK == sync_peer_register("dev-tc06-fol", au8Pub, DM_TRUE, bf639__tc06_tx_sink, &stTx));
   sync_peer_set_authed("dev-tc06-fol", DM_TRUE);
   sync__tr_submit_oplog_req("dev-tc06-fol", pcReq, (uint32)strlen(pcReq));
-  for (u32I = 0u; u32I < 30u; u32I++)
+  for (u32I = 0u; u32I < 100u; u32I++)
   {
     int64 i64T0 = bf_now_mono_ms();
     int iRc = bf639__run_db_sync(bf639__tc06_interactive_list_db, NULL, 5000u);
@@ -1367,8 +1372,8 @@ static int test_tc06_10k_4kb_large_db_benchmark(dm_in const char *pcDir)
     if (ai64Lats[u32I] > i64MaxMs)
       i64MaxMs = ai64Lats[u32I];
   }
-  qsort(ai64Lats, 30u, sizeof(ai64Lats[0]), bf639__cmp_i64);
-  i64P99Ms = ai64Lats[29];
+  qsort(ai64Lats, 100u, sizeof(ai64Lats[0]), bf639__cmp_i64);
+  i64P99Ms = ai64Lats[98];
   bf639__pump_ms(120u);
 
   sync__tr_catchup_reset();

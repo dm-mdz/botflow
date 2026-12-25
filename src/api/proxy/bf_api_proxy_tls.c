@@ -900,7 +900,7 @@ static void tls__on_tcp_alloc(dm_io dm_handle_st *pstH, dm_in size_t uSug, dm_ou
   size_t uSz = (uSug > 16384u) ? 16384u : ((uSug < 4096u) ? 4096u : uSug);
   (void)pstH;
   pstBuf->base = (char *)dm_malloc_tag(uSz, DM_MEM_TAG_SCENARIO);
-  pstBuf->len = (NULL != pstBuf->base) ? uSz : 0u;
+  pstBuf->len = (NULL != pstBuf->base) ? (uint32)uSz : 0u;
 }
 
 static void tls__on_tcp_read(dm_io dm_stream_st *pstS, dm_in ssize_t nRead,

@@ -813,7 +813,7 @@ static int bf_acp__reopen_slot_for_conv(dm_io bf_acp_slot_st *pstSlot,
   iRc = bf_acp__slot_open_session(pstSlot);
   if (DM_OK != iRc)
   {
-    bf_acp_proc_st *pstProc = bf_acp__slot_proc(pstSlot);
+    pstProc = bf_acp__slot_proc(pstSlot);
     if ((NULL != pstProc) && (pstProc->u32ActiveTurns >= pstSlot->u32ActiveTurns))
     {
       pstProc->u32ActiveTurns -= pstSlot->u32ActiveTurns;

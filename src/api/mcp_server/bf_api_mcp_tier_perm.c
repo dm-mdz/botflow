@@ -580,16 +580,24 @@ static void bf_mcp__on_sched_proj_checked(dm_in int iRc,
     }
   }
   if (NULL == pstHit)
-    return (void)bf_mcp__sched_chk_fail(pstC, 404, BF_TASK_E_NOT_FOUND,
-                                        bf_errno_name(BF_TASK_E_NOT_FOUND));
+  {
+    bf_mcp__sched_chk_fail(pstC, 404, BF_TASK_E_NOT_FOUND, bf_errno_name(BF_TASK_E_NOT_FOUND));
+    return;
+  }
   if (pstHit->i64ProjID != pstC->i64ProjID)
-    return (void)bf_mcp__sched_chk_fail(pstC, 403, BF_MCP_E_FORBIDDEN,
-                                        (DM_TRUE == pstC->bIsDelete)
-                                            ? "cannot delete schedule from another project"
-                                            : "cannot update schedule from another project");
+  {
+    bf_mcp__sched_chk_fail(pstC, 403, BF_MCP_E_FORBIDDEN,
+                           (DM_TRUE == pstC->bIsDelete)
+                               ? "cannot delete schedule from another project"
+                               : "cannot update schedule from another project");
+    return;
+  }
   pstA = bf_mcp__sched_reply_new(pstC->u64ConnID, pstC->acRpcIDRaw);
   if (NULL == pstA)
-    return (void)bf_mcp__sched_chk_free(pstC);
+  {
+    bf_mcp__sched_chk_free(pstC);
+    return;
+  }
   if (DM_TRUE == pstC->bIsDelete)
   {
     int64 i64ScopedProjID = (BF_MCP_TIER_DIRECTOR == pstC->eCallerTier) ? 0 : pstC->i64ProjID;

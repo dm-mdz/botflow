@@ -66,7 +66,7 @@ typedef struct task_submit_job
 static int task__submit_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 {
   task_submit_job_st *pstJ = (task_submit_job_st *)pvUser;
-  bf_task_item_st stCur;
+  bf_task_item_st stCur = {0};
   dm_stmt_st *pstStmt = NULL;
   int iRc = dm_db_begin(pstDb);
 
@@ -259,7 +259,7 @@ typedef struct task_reject_job
 static int task__reject_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 {
   task_reject_job_st *pstJ = (task_reject_job_st *)pvUser;
-  bf_task_item_st stCur;
+  bf_task_item_st stCur = {0};
   dm_stmt_st *pstStmt = NULL;
   int iRc = dm_db_begin(pstDb);
 
@@ -470,7 +470,7 @@ static bool_t task__accept_grow_unblocked(dm_io task_accept_job_st *pstJ)
 static int task__accept_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 {
   task_accept_job_st *pstJ = (task_accept_job_st *)pvUser;
-  bf_task_item_st stCur;
+  bf_task_item_st stCur = {0};
   dm_stmt_st *pstStmt = NULL;
   int iRc = dm_db_begin(pstDb);
 

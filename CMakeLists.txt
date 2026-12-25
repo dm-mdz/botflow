@@ -27,7 +27,7 @@ add_subdirectory(public/ext/screen)
 
 function(bf_enable_strict_warnings target)
   if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /WX)
+    target_compile_options(${target} PRIVATE /W4 /WX /experimental:c11atomics /utf-8 /wd4200 /wd4127)
     target_compile_definitions(${target} PRIVATE _CRT_SECURE_NO_WARNINGS)
   else()
     target_compile_options(${target} PRIVATE -Wall -Wextra -Werror)
