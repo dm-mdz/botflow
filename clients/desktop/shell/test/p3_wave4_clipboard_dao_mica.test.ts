@@ -157,8 +157,15 @@ describe('BF-276: Native clipboard file path parsing (macOS & Windows) + sync/as
       dialog: { showErrorBox: vi.fn(), showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
       shell: { openExternal: async () => {}, openPath: async () => '' },
       clipboard: {
-        read: (fmt) => (fmt === 'public.file-url' ? fileUrl : ''),
-        readBuffer: (fmt) => (fmt === 'CF_HDROP' ? buildDropFilesUtf16([filePath]) : Buffer.alloc(0)),
+        read: (fmt) => (fmt === 'public.file-url' || fmt === 'text/uri-list' ? fileUrl : ''),
+        readBuffer: (fmt) =>
+          fmt === 'CF_HDROP'
+            ? buildDropFilesUtf16([filePath])
+            : fmt === 'text/uri-list'
+              ? Buffer.from(`${fileUrl}\n`, 'utf8')
+              : fmt === 'x-special/gnome-copied-files'
+                ? Buffer.from(`copy\n${fileUrl}\n`, 'utf8')
+                : Buffer.alloc(0),
       },
       nativeTheme: { themeSource: 'dark' },
     };
@@ -182,6 +189,23 @@ describe('BF-276: Native clipboard file path parsing (macOS & Windows) + sync/as
     );
     expect(api.readClipboardFilePathsSync()).toEqual([filePath]);
     expect(await api.readClipboardFilePaths()).toEqual([filePath]);
+
+    // Explicitly verify Linux runtime path (text/uri-list & x-special/gnome-copied-files) on any host OS
+    expect(readClipboardFilePaths(fakeEl.clipboard, { platform: 'linux' })).toEqual([filePath]);
+    expect(
+      readClipboardFilePaths(
+        { readBuffer: (fmt) => (fmt === 'x-special/gnome-copied-files' ? Buffer.from(`copy\n${fileUrl}\n`, 'utf8') : Buffer.alloc(0)) },
+        { platform: 'linux' },
+      ),
+    ).toEqual([filePath]);
+    const origPlatformDesc = Object.getOwnPropertyDescriptor(process, 'platform');
+    try {
+      Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+      expect(api.readClipboardFilePathsSync()).toEqual([filePath]);
+      expect(await api.readClipboardFilePaths()).toEqual([filePath]);
+    } finally {
+      if (origPlatformDesc) Object.defineProperty(process, 'platform', origPlatformDesc);
+    }
 
     // Unauthorized sender gets empty array on sync IPC
     const alienEv: { sender?: unknown; returnValue?: unknown } = { sender: {} };
