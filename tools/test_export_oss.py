@@ -266,6 +266,41 @@ class ExportOssWorkflowAndPrivacyTests(unittest.TestCase):
                     self.assertIn("[PRIVATE_TERMS_CONFIG]", violations[0])
                     self.assertNotIn(secret_sentinel, violations[0])
 
+    def test_whitelist_includes_bilingual_readme_and_binary_png_assets(self) -> None:
+        self.assertIn("README.zh-CN.md", EXPORT_OSS.WHITELIST_FILES)
+        self.assertIn("oss/assets/hero.png", EXPORT_OSS.WHITELIST_FILES)
+        self.assertIn("oss/assets/showcase.png", EXPORT_OSS.WHITELIST_FILES)
+
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
+            b"\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / "repo"
+            out_dir = Path(td) / "out"
+            assets = root / "oss/assets"
+            assets.mkdir(parents=True, exist_ok=True)
+            (root / "README.zh-CN.md").write_text("# BotFlow\n", encoding="utf-8")
+            (assets / "hero.png").write_bytes(png_bytes)
+            (assets / "showcase.png").write_bytes(png_bytes)
+
+            self.assertFalse(EXPORT_OSS.is_text_candidate(assets / "hero.png"))
+            self.assertFalse(EXPORT_OSS.is_text_candidate(assets / "showcase.png"))
+            self.assertTrue(EXPORT_OSS.is_text_candidate(root / "README.zh-CN.md"))
+
+            rel_files = ["README.zh-CN.md", "oss/assets/hero.png", "oss/assets/showcase.png"]
+            scanned, violations = EXPORT_OSS.scan_content(root, rel_files)
+            self.assertEqual(scanned, 1)
+            self.assertEqual(violations, [])
+
+            EXPORT_OSS.copy_export(root, out_dir, rel_files, [])
+            exported_count, verified_scanned, out_violations = EXPORT_OSS.verify_export_tree(out_dir)
+            self.assertEqual(exported_count, 3)
+            self.assertEqual(verified_scanned, 1)
+            self.assertEqual(out_violations, [])
+            self.assertEqual((out_dir / "oss/assets/hero.png").read_bytes(), png_bytes)
+            self.assertEqual((out_dir / "oss/assets/showcase.png").read_bytes(), png_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

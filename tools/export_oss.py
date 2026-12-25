@@ -35,6 +35,7 @@ from typing import Any
 WHITELIST_FILES: tuple[str, ...] = (
     "CMakeLists.txt",
     "README.md",
+    "README.zh-CN.md",
     "LICENSE",
     "NOTICE",
     "TRADEMARKS.md",
@@ -47,6 +48,8 @@ WHITELIST_FILES: tuple[str, ...] = (
     ".gitattributes",
     ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
+    "oss/assets/hero.png",
+    "oss/assets/showcase.png",
 )
 
 WHITELIST_DIRS: tuple[str, ...] = (
@@ -347,8 +350,16 @@ TEXT_FILENAMES: frozenset[str] = frozenset({
 })
 
 
+BINARY_EXTENSIONS: frozenset[str] = frozenset({
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".ico", ".icns",
+    ".pdf", ".zip", ".gz", ".tar", ".dmg", ".apk", ".ipa",
+})
+
+
 def is_text_candidate(path: Path) -> bool:
     """Return True if path should be scanned as UTF-8/ASCII text."""
+    if path.suffix.lower() in BINARY_EXTENSIONS:
+        return False
     if path.name in TEXT_FILENAMES:
         return True
     if path.suffix.lower() in TEXT_EXTENSIONS:
