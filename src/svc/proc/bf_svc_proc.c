@@ -712,6 +712,7 @@ int proc_spawn_managed(dm_in const bf_proc_spawn_opt_st *pstOpt, dm_out bf_proc_
   bool_t bLoginShell = DM_FALSE;
   uint32 u32SlotIdx = BF_PROC_MAX;
   uint32 u32Idx = 0u;
+  uint16 u16Gen = 0u;
   bf__proc_slot_st *pstS = NULL;
   int iRc = DM_OK;
 
@@ -845,12 +846,10 @@ int proc_spawn_managed(dm_in const bf_proc_spawn_opt_st *pstOpt, dm_out bf_proc_
   return DM_OK;
 
 fail:
-  {
-    uint16 u16Gen = pstS->u16Gen;
-    bf__proc_free_slot_meta(pstS);
-    memset(pstS, 0, sizeof(*pstS));
-    pstS->u16Gen = u16Gen;
-  }
+  u16Gen = pstS->u16Gen;
+  bf__proc_free_slot_meta(pstS);
+  memset(pstS, 0, sizeof(*pstS));
+  pstS->u16Gen = u16Gen;
   return iRc;
 }
 

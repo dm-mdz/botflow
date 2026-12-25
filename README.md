@@ -48,6 +48,17 @@ python3 tools/check_arch.py --all
 ./build/botflow-core --headless --http-port 18421 --auth-token-env BOTFLOW_TOKEN
 ```
 
+## Voice Input (ASR) Setup & Recommendations
+
+BotFlow supports speech-to-text voice input through any server implementing the standard OpenAI `/v1/audio/transcriptions` multipart API (local/self-hosted or cloud).
+
+- **Recommended Local / Self-Hosted Model**: **`Qwen3-ASR-1.7B`** served behind any OpenAI-compatible `/v1/audio/transcriptions` HTTP server (any other OpenAI-compatible local or cloud ASR service also works out of the box).
+- **3-Step Setup**:
+  1. Open **Settings → Voice Input (ASR)** in the Desktop or Portable client.
+  2. Configure **Endpoint URL** (for example, `http://127.0.0.1:8765/v1/audio/transcriptions`), **Model** (`Qwen3-ASR-1.7B`), and an optional **API Key** if your endpoint requires authentication.
+  3. Click **Test Connection** to verify transcription connectivity before saving.
+- **Multi-Device Proxy Architecture**: When using Portable clients connected to your Primary desktop host, the desktop host proxies recorded voice audio to your configured ASR endpoint. A single local or self-hosted ASR server can serve all connected devices without exposing the ASR service to the public internet.
+
 ## Free / Zero-Certificate Local Build, Self-Signing & Code Signing Policy
 
 Paid code-signing certificates and developer memberships are **not required** to build or run BotFlow from source at [https://github.com/dm-mdz/botflow](https://github.com/dm-mdz/botflow):

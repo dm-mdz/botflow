@@ -154,6 +154,30 @@ static int t686__peer_tx(dm_in const char *pcPeerID, dm_in uint8 u8ChanID,
   return DM_OK;
 }
 
+typedef struct t686_op_cap
+{
+  int iPending;
+  int iRc;
+} t686_op_cap_st;
+
+static void t686__on_op_done(dm_in int iRc, dm_io void *pvUser)
+{
+  t686_op_cap_st *pstC = (t686_op_cap_st *)pvUser;
+  pstC->iRc = iRc;
+  pstC->iPending = 0;
+}
+
+static int t686__wait_op(dm_io t686_op_cap_st *pstC)
+{
+  uint64 u64End = (uint64)bf_now_mono_ms() + 3000u;
+  while ((0 != pstC->iPending) && ((uint64)bf_now_mono_ms() < u64End))
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    t686_sleep_ms(2u);
+  }
+  return (0 == pstC->iPending) ? DM_OK : DM_TIMEOUT;
+}
+
 static int t686__wait_rpc(dm_io t686_rpc_cap_st *pstC)
 {
   uint64 u64End = (uint64)bf_now_mono_ms() + 3000u;
@@ -192,6 +216,11 @@ static int t686__init_env(dm_in const char *pcDb)
   stSyncOpt.pcLocalDeviceID = "dev_local";
   (void)bf_svc_sync_init(&stSyncOpt);
   bf_svc_sync_set_epoch(1u, DM_TRUE);
+  if (DM_OK != bf_svc_usage_init(NULL))
+  {
+    dm_set_init_phase(DM_FALSE);
+    return DM_FAILD;
+  }
   memset(&stRpcOpt, 0, sizeof(stRpcOpt));
   stRpcOpt.pcLocalDeviceID = "dev_local";
   stRpcOpt.pfOnModelReprobe = t686__on_reprobe;
@@ -211,6 +240,7 @@ static void t686__fini_env(void)
   catalog_runtime_models_clear();
   catalog_refresh_policy_set(0u, 0u);
   bf_api_local_rpc_fini();
+  bf_svc_usage_fini();
   bf_svc_sync_fini();
   bf_svc_push_fini();
   bf_svc_sched_fini();
@@ -374,7 +404,13 @@ static int tc_bf686_02_shared_admission_probing_vs_throttled_and_gen_fence(void)
   CHECK_EQ(u32Cnt, 1u);
 
   /* 4) custom_path edit bumps u64PathGen++ & bypasses cooldown; stale snapGen cannot clear! */
-  CHECK_EQ(catalog_cli_override_set("codex", "/tmp/custom_codex_bin", NULL, NULL), DM_OK);
+  {
+    t686_op_cap_st stOp = {1, DM_FAILD};
+    CHECK_EQ(catalog_cli_override_set("codex", "/tmp/custom_codex_bin", t686__on_op_done, &stOp),
+             DM_OK);
+    CHECK_EQ(t686__wait_op(&stOp), DM_OK);
+    CHECK_EQ(stOp.iRc, DM_OK);
+  }
   u64GenAfter = catalog_refresh_current_gen("codex");
   CHECK(u64GenAfter > u64GenBefore);
   CHECK_EQ(catalog_refresh_try_admit("codex", DM_TRUE, DM_TRUE, &stAdmit), DM_OK);

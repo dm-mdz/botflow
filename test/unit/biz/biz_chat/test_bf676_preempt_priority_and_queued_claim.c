@@ -740,6 +740,96 @@ static int test_bf690_tc05_cancel_settled_no_zombie_async_busy(dm_io dfx_cap_st 
   return 0;
 }
 
+static int install_mock_codex_cli(dm_in const char *pcDir, dm_out char *pcOrigPath,
+                                  dm_in size_t uOrigCap)
+{
+  static const char *const s_apcBins[] = {"codex", "agy", "claude"};
+  char acBinDir[320];
+  char acScript[384];
+  char acNewPath[2048];
+  const char *pcOld = getenv("PATH");
+  uint32 u32I = 0u;
+
+  bf_str_copy(pcOrigPath, uOrigCap, (NULL != pcOld) ? pcOld : "");
+  (void)snprintf(acBinDir, sizeof(acBinDir), "%s/bin", pcDir);
+  if (DM_OK != dm_fs_mkdir_p(acBinDir, 0755u))
+  {
+    return DM_IO;
+  }
+  for (u32I = 0u; u32I < (uint32)(sizeof(s_apcBins) / sizeof(s_apcBins[0])); u32I++)
+  {
+    FILE *pf = NULL;
+#ifdef _WIN32
+    (void)snprintf(acScript, sizeof(acScript), "%s\\%s.cmd", acBinDir, s_apcBins[u32I]);
+    pf = fopen(acScript, "wb");
+    if (NULL == pf)
+    {
+      return DM_IO;
+    }
+    (void)fprintf(pf, "@echo off\r\nfindstr \"^$\" >nul\r\n");
+    (void)fclose(pf);
+#else
+    dm_fs_st stFs;
+    (void)snprintf(acScript, sizeof(acScript), "%s/%s", acBinDir, s_apcBins[u32I]);
+    pf = fopen(acScript, "wb");
+    if (NULL == pf)
+    {
+      return DM_IO;
+    }
+    (void)fprintf(pf, "#!/bin/sh\nwhile IFS= read -r _l; do :; done\n");
+    (void)fclose(pf);
+    memset(&stFs, 0, sizeof(stFs));
+    (void)dm_fs_chmod(NULL, &stFs, acScript, 0755, NULL);
+    dm_fs_req_cleanup(&stFs);
+#endif
+  }
+#ifdef _WIN32
+  (void)snprintf(acNewPath, sizeof(acNewPath), "%s;%s", acBinDir, pcOrigPath);
+  if (0 != _putenv_s("PATH", acNewPath))
+  {
+    return DM_IO;
+  }
+#else
+  (void)snprintf(acNewPath, sizeof(acNewPath), "%s:%s", acBinDir, pcOrigPath);
+  if (0 != setenv("PATH", acNewPath, 1))
+  {
+    return DM_IO;
+  }
+#endif
+  return DM_OK;
+}
+
+static void restore_path_env(dm_in const char *pcOrigPath)
+{
+#ifdef _WIN32
+  (void)_putenv_s("PATH", (NULL != pcOrigPath) ? pcOrigPath : "");
+#else
+  (void)setenv("PATH", (NULL != pcOrigPath) ? pcOrigPath : "", 1);
+#endif
+}
+
+static void wait_bot10_orphan_turn_aborted(dm_in uint32 u32MaxMs)
+{
+  uint64 u64End = (uint64)bf_now_mono_ms() + (uint64)u32MaxMs;
+  while ((uint64)bf_now_mono_ms() < u64End)
+  {
+    int64 i64Active = 0;
+    int64 i64Aborted = 0;
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    i64Active = query_i64_sync("SELECT COUNT(1) FROM chat_turn WHERE bot_id=10 "
+                               "AND status IN ('starting','streaming','running');",
+                               NULL, 0u);
+    i64Aborted = query_i64_sync(
+        "SELECT COUNT(1) FROM chat_turn WHERE bot_id=10 AND status='aborted';", NULL, 0u);
+    if ((0 == i64Active) && (i64Aborted >= 1))
+    {
+      break;
+    }
+    bf676_sleep_ms(5u);
+  }
+  (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+}
+
 static int test_bf690_tc06_dispatch_evicts_speculative_async_turn0(dm_io dfx_cap_st *pstDfx)
 {
   bf_acp_update_ev_st stEv;
@@ -783,7 +873,7 @@ static int test_bf690_tc06_dispatch_evicts_speculative_async_turn0(dm_io dfx_cap
 
   /* 3. Pump DB so stale bf_acp__async_on_turn_opened(DM_OK) fires -> aborts orphan DB turn safely
    */
-  pump_ms(80u);
+  wait_bot10_orphan_turn_aborted(2000u);
   ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_turn WHERE bot_id=10 "
                            "AND status IN ('starting','streaming','running');",
                            NULL, 0u),
@@ -829,6 +919,7 @@ int main(void)
 {
   char acDir[256];
   char acDb[320];
+  char acOrigPath[1536];
   char acSeed[2048];
   bf_biz_workspace_hooks_st stWs;
   bf_biz_chat_hooks_st stHooks;
@@ -844,6 +935,7 @@ int main(void)
   (void)snprintf(acDir, sizeof(acDir), "/tmp/bf676_test_%d", (int)getpid());
   (void)dm_fs_rm_rf(acDir);
   ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(install_mock_codex_cli(acDir, acOrigPath, sizeof(acOrigPath)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/chat.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);
@@ -918,6 +1010,7 @@ int main(void)
   {
   }
   (void)dm_loop_close(dm_default_loop());
+  restore_path_env(acOrigPath);
   (void)dm_fs_rm_rf(acDir);
 
   uLeaked = dm_mem_leaked_bytes();

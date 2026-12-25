@@ -519,7 +519,7 @@ static int test_bf668_rules_sha256_and_cross_repo_preserve(dm_in const char *pcB
 static int test_bf668_cache_eviction_preserves_pinned_slots(dm_in const char *pcBaseDir,
                                                             dm_in const char *pcRealBase)
 {
-  char acMain[320], acWtCwd[320], acWtDup[320], acGitWt1[384], acGitWt2[384], acPath[384];
+  char acMain[320], acWtCwd[320], acWtDup[320], acGitWt1[384], acGitWt2[384], acPath[416];
   char aacDirs[34][320];
   char acRealD31[320], acRealD32[320], acRealD33[320];
   const char *apcBatch[8];

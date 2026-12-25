@@ -214,12 +214,17 @@ def load_private_terms_patterns() -> list[tuple[str, re.Pattern[str]]]:
         return []
     fpath = Path(raw_path)
     if not fpath.is_file():
-        return []
+        raise RuntimeError(
+            f"[PRIVATE_TERMS_CONFIG] {PRIVATE_TERMS_ENV_VAR} points to missing or non-file path"
+        )
     patterns: list[tuple[str, re.Pattern[str]]] = []
     try:
         lines = fpath.read_text(encoding="utf-8", errors="ignore").splitlines()
-    except OSError:
-        return []
+    except OSError as exc:
+        detail = exc.strerror or type(exc).__name__
+        raise RuntimeError(
+            f"[PRIVATE_TERMS_CONFIG] failed to read {PRIVATE_TERMS_ENV_VAR}: {detail}"
+        ) from exc
     for raw_line in lines:
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -530,7 +535,10 @@ def scan_content(base_root: Path, rel_files: list[str]) -> tuple[int, list[str]]
     """Scan all text files under rel_files for sensitive/forbidden content."""
     scanned = 0
     violations: list[str] = []
-    private_patterns = load_private_terms_patterns()
+    try:
+        private_patterns = load_private_terms_patterns()
+    except RuntimeError as exc:
+        return 0, [str(exc)]
 
     for rel in rel_files:
         fpath = base_root / rel

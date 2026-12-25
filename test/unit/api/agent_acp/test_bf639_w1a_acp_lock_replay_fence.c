@@ -806,7 +806,7 @@ static int tc_639_w1a_05_r1_rework_cancel_err_and_terminal_uids(void)
 
 int main(int argc, char **argv)
 {
-  char acBinDir[512];
+  char acBinDir[576];
   char acWorkDir[512];
   char acNewPath[4096];
   const char *pcOldPath = getenv("PATH");

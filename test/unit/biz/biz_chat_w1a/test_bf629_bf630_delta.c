@@ -147,7 +147,7 @@ static int test_bf629_cross_proj_and_rpc(dm_in bool_t bWithProjTable)
   char acTmp[256];
   size_t uLen = sizeof(acTmp);
   char acDir[512];
-  char acDb[512];
+  char acDb[544];
   wait_convs_st stWA;
   wait_convs_st stWB;
   wait_rpc_st stRpc;
@@ -253,7 +253,7 @@ static int test_bf630_uid_cache_and_snapshot(void)
   char acTmp[256];
   size_t uLen = sizeof(acTmp);
   char acDir[512];
-  char acDb[512];
+  char acDb[544];
   char acUid[BF_CHAT_UID_CAP];
   char *pcSnap = NULL;
   size_t uSnapLen = 0u;

@@ -1624,6 +1624,7 @@ static int test_case_bf380_usage_and_budget_sync(dm_in const char *pcPriDb,
 
   dm_set_init_phase(DM_TRUE);
   CHECK(DM_OK == dm_db_open(pcPriDb));
+  CHECK(DM_OK == bf_svc_sched_init(DM_TRUE, 1u));
   memset(&stSyncOpt, 0, sizeof(stSyncOpt));
   stSyncOpt.pcLocalDeviceID = "dev_mac_p";
   CHECK(DM_OK == bf_svc_sync_init(&stSyncOpt));
@@ -1703,11 +1704,13 @@ static int test_case_bf380_usage_and_budget_sync(dm_in const char *pcPriDb,
   bf_biz_cluster_fini();
   bf_svc_usage_fini();
   bf_svc_sync_fini();
+  bf_svc_sched_fini();
   dm_db_close();
 
   /* 2. 全新空从节点（模拟 Win11/WSL）接收 delta 回放 -> 验证用量汇总/明细/预算全一致 */
   dm_set_init_phase(DM_TRUE);
   CHECK(DM_OK == dm_db_open(pcSecDb));
+  CHECK(DM_OK == bf_svc_sched_init(DM_FALSE, 1u));
   memset(&stSyncOpt, 0, sizeof(stSyncOpt));
   stSyncOpt.pcLocalDeviceID = "dev_win_s";
   CHECK(DM_OK == bf_svc_sync_init(&stSyncOpt));
@@ -1774,6 +1777,7 @@ static int test_case_bf380_usage_and_budget_sync(dm_in const char *pcPriDb,
   bf_biz_cluster_fini();
   bf_svc_usage_fini();
   bf_svc_sync_fini();
+  bf_svc_sched_fini();
   dm_db_close();
   return 0;
 }
@@ -1827,6 +1831,7 @@ static int test_case_bf446_storm_wsl_direct_lan_stress(const char *pcDbPath)
   test__make_opt(&stOpt, "dev_mac_446", BF_ROLE_TIER_DESKTOP, BF_CROLE_PRIMARY);
   CHECK(DM_OK == bf_biz_cluster_init(&stOpt));
   dm_set_init_phase(DM_FALSE);
+  (void)sched_cancel_key("cluster.watchdog");
 
   /* 1. dev_node 同内容更高 updated_ms 回放必须 changed == 0，彻底斩断 10s 空闲同步风暴 */
   {
@@ -1883,24 +1888,26 @@ static int test_case_bf446_storm_wsl_direct_lan_stress(const char *pcDbPath)
   /* 看门狗 1s 巡检 5 次仅触发 1 次 DB sync，满 10s 才触发第 2 次 */
   dm_db_stats_get(&stDbA);
   CHECK(DM_OK == bf_cluster_watchdog_tick(g_stEnv.i64WallMs, g_stEnv.u64MonoMs));
-  test__drain_loop();
   dm_db_stats_get(&stDbB);
   CHECK(stDbB.u64JobsSubmitted == (stDbA.u64JobsSubmitted + 1u));
+  test__drain_loop();
   for (i = 0; i < 4; i++)
   {
     g_stEnv.i64WallMs += 1000LL;
     g_stEnv.u64MonoMs += 1000u;
+    dm_db_stats_get(&stDbA);
     CHECK(DM_OK == bf_cluster_watchdog_tick(g_stEnv.i64WallMs, g_stEnv.u64MonoMs));
+    dm_db_stats_get(&stDbB);
+    CHECK(stDbB.u64JobsSubmitted == stDbA.u64JobsSubmitted);
     test__drain_loop();
   }
-  dm_db_stats_get(&stDbA);
-  CHECK(stDbA.u64JobsSubmitted == stDbB.u64JobsSubmitted);
   g_stEnv.i64WallMs += 7000LL;
   g_stEnv.u64MonoMs += 7000u;
+  dm_db_stats_get(&stDbA);
   CHECK(DM_OK == bf_cluster_watchdog_tick(g_stEnv.i64WallMs, g_stEnv.u64MonoMs));
-  test__drain_loop();
   dm_db_stats_get(&stDbB);
   CHECK(stDbB.u64JobsSubmitted == (stDbA.u64JobsSubmitted + 1u));
+  test__drain_loop();
 
   /* 3. WSL 虚拟网卡过滤 + rank=0 拒收 + OS 非空保护 */
   snprintf(acEnroll, sizeof(acEnroll),
@@ -3181,10 +3188,10 @@ static int test_case_bf654_loopback_bind_env(const char *pcDbPath)
   pstReq->data = &stConn;
   memset(&stAddr, 0, sizeof(stAddr));
   (void)dm_ip4_addr("127.0.0.1", (int)u16Port, &stAddr);
-  CHECK(0 == dm_tcp_connect(pstReq, pstCli, (const struct sockaddr *)&stAddr,
-                            test__bf654_on_connect));
-  for (u32Tick = 0u; (u32Tick < 40u) && ((DM_FALSE == stConn.bDone) || (DM_FALSE == stConn.bClosed));
-       u32Tick++)
+  CHECK(0 ==
+        dm_tcp_connect(pstReq, pstCli, (const struct sockaddr *)&stAddr, test__bf654_on_connect));
+  for (u32Tick = 0u;
+       (u32Tick < 40u) && ((DM_FALSE == stConn.bDone) || (DM_FALSE == stConn.bClosed)); u32Tick++)
   {
     (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
     dm_sleep(5u);

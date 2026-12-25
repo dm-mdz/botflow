@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 
 def _load_export_oss() -> Any:
@@ -210,6 +211,60 @@ class ExportOssWorkflowAndPrivacyTests(unittest.TestCase):
             self.assertTrue(any("[CONTENT_PRIVACY_UDID]" in v for v in v_bad), v_bad)
             self.assertTrue(any("[CONTENT_PRIVACY_LOCAL_EMAIL]" in v for v in v_bad), v_bad)
             self.assertTrue(any("[CONTENT_PRIVACY_GUARD]" in v for v in v_bad), v_bad)
+
+    def test_private_terms_file_unset_or_blank_returns_empty(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop(EXPORT_OSS.PRIVATE_TERMS_ENV_VAR, None)
+            self.assertEqual(EXPORT_OSS.load_private_terms_patterns(), [])
+        with mock.patch.dict(os.environ, {EXPORT_OSS.PRIVATE_TERMS_ENV_VAR: "   "}, clear=False):
+            self.assertEqual(EXPORT_OSS.load_private_terms_patterns(), [])
+
+    def test_private_terms_file_missing_or_directory_fails_visibly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "clean.txt").write_text("hello\n", encoding="utf-8")
+            missing_path = str(root / "does_not_exist_denylist.txt")
+
+            for bad_path in (missing_path, str(root)):
+                with mock.patch.dict(
+                    os.environ, {EXPORT_OSS.PRIVATE_TERMS_ENV_VAR: bad_path}, clear=False
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        EXPORT_OSS.load_private_terms_patterns()
+                    self.assertIn("[PRIVATE_TERMS_CONFIG]", str(ctx.exception))
+                    self.assertIn(EXPORT_OSS.PRIVATE_TERMS_ENV_VAR, str(ctx.exception))
+
+                    scanned, violations = EXPORT_OSS.scan_content(root, ["clean.txt"])
+                    self.assertEqual(scanned, 0)
+                    self.assertEqual(len(violations), 1)
+                    self.assertIn("[PRIVATE_TERMS_CONFIG]", violations[0])
+
+    def test_private_terms_file_unreadable_fails_without_leaking_contents(self) -> None:
+        secret_sentinel = "TOP_SECRET_DENYLIST_SENTINEL_9911"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "clean.txt").write_text("hello\n", encoding="utf-8")
+            deny = root / "unreadable_deny.txt"
+            deny.write_text(secret_sentinel + "\n", encoding="utf-8")
+
+            with mock.patch.dict(
+                os.environ, {EXPORT_OSS.PRIVATE_TERMS_ENV_VAR: str(deny)}, clear=False
+            ):
+                with mock.patch.object(
+                    Path, "read_text", side_effect=PermissionError(13, "Permission denied")
+                ):
+                    with self.assertRaises(RuntimeError) as ctx:
+                        EXPORT_OSS.load_private_terms_patterns()
+                    err_msg = str(ctx.exception)
+                    self.assertIn("[PRIVATE_TERMS_CONFIG]", err_msg)
+                    self.assertIn("Permission denied", err_msg)
+                    self.assertNotIn(secret_sentinel, err_msg)
+
+                    scanned, violations = EXPORT_OSS.scan_content(root, ["clean.txt"])
+                    self.assertEqual(scanned, 0)
+                    self.assertEqual(len(violations), 1)
+                    self.assertIn("[PRIVATE_TERMS_CONFIG]", violations[0])
+                    self.assertNotIn(secret_sentinel, violations[0])
 
 
 if __name__ == "__main__":
