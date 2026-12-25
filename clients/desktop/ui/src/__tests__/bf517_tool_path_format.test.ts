@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { BfHostApi } from '../rpc/host_bridge';
 import { chatStore } from '../stores/chat.svelte';
 import { prefsStore } from '../stores/prefs.svelte';
 import { workspaceStore } from '../stores/workspace.svelte';
@@ -16,7 +17,16 @@ const DEMO_WIN_HOME_POSIX = ['C:', 'Users', 'example'].join('/');
 const DEMO_WIN_HOME_BS = ['C:', 'Users', 'example'].join('\\');
 
 describe('BF-517 tool step path formatting & legacy truncation handling', () => {
+  let prevBfHost: Partial<BfHostApi> | undefined;
+
+  beforeEach(() => {
+    prevBfHost = window.bfHost;
+    window.bfHost = { ...(prevBfHost ?? {}), windowChromeStyle: 'mac' };
+  });
+
   afterEach(() => {
+    if (prevBfHost === undefined) delete window.bfHost;
+    else window.bfHost = prevBfHost;
     prefsStore.setProcessFoldMode('auto');
     chatStore.conversations = [];
     workspaceStore.projects = [];
@@ -191,5 +201,29 @@ describe('BF-517 tool step path formatting & legacy truncation handling', () => 
     expect(panel.container.textContent).not.toContain('File ../../../../');
     expect(panel.container.textContent).not.toContain('File ../Projects/');
     panel.unmount();
+  });
+
+  it('resolves Linux /home/... images and blocks macOS /Users/... paths on simulated Linux host', () => {
+    const procObj = (globalThis as { process?: { platform?: string } }).process;
+    const origPlatform = procObj ? Object.getOwnPropertyDescriptor(procObj, 'platform') : undefined;
+    const savedHost = window.bfHost;
+    try {
+      if (procObj) Object.defineProperty(procObj, 'platform', { value: 'linux', configurable: true });
+      window.bfHost = { ...(savedHost ?? {}), windowChromeStyle: 'linux' };
+      const linuxWs = '/home/example/workspace/BotFlow';
+      const linuxImg = '/home/example/.cache/botflow/shot.png';
+      expect(resolveToolImageTarget(linuxImg, linuxWs)).toEqual({
+        absPath: linuxImg,
+        fileUri: `file://${linuxImg}`,
+        name: 'shot.png',
+      });
+      expect(
+        resolveToolImageTarget(`${DEMO_USER_ROOT}/.gemini/antigravity-cli/brain/e723c5c0/scratch/shot.png`, linuxWs),
+      ).toBeNull();
+    } finally {
+      if (savedHost === undefined) delete window.bfHost;
+      else window.bfHost = savedHost;
+      if (procObj && origPlatform) Object.defineProperty(procObj, 'platform', origPlatform);
+    }
   });
 });
