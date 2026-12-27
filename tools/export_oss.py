@@ -196,10 +196,8 @@ RE_WORKFLOW_CODESIGN_SAFE = re.compile(
     re.IGNORECASE,
 )
 RE_GH_RELEASE_CREATE = re.compile(r"\bgh\s+release\s+create\b")
-RE_GH_RELEASE_VIEW_DRAFT = re.compile(r"\bgh\s+release\s+view\b[^\n]*\bisDraft\b")
-RE_DRAFT_NOT_TRUE = re.compile(r"!=\s*[\"']?true[\"']?")
-RE_EXIT_NONZERO = re.compile(r"\bexit\s+[1-9]\d*\b")
-RE_GH_RELEASE_MUTATE = re.compile(r"\bgh\s+release\s+(?:upload|edit)\b")
+RE_SHA256SUM_VERIFY = re.compile(r"\bsha256sum\s+-c\b")
+RE_GH_RELEASE_MUTATE = re.compile(r"\bgh\s+release\s+(?:create|upload|edit)\b")
 PRIVATE_TERMS_ENV_VAR = "BOTFLOW_OSS_PRIVATE_TERMS_FILE"
 ALLOWED_PLACEHOLDER_PATHS: frozenset[str] = frozenset({
     "/Users/example/",
@@ -277,49 +275,27 @@ def scan_workflow_content(rel: str, text: str) -> list[str]:
             )
 
     if Path(rel).name == "release.yml":
-        has_create_draft = False
-        for idx, (_ln, line) in enumerate(uncommented):
-            if RE_GH_RELEASE_CREATE.search(line):
-                cmd_parts = [line]
-                cur = idx
-                while cmd_parts[-1].rstrip().endswith("\\") and cur + 1 < len(uncommented):
-                    cur += 1
-                    cmd_parts.append(uncommented[cur][1])
-                if "--draft" in " ".join(cmd_parts):
-                    has_create_draft = True
-                    break
-        if not has_create_draft:
+        has_release_create = any(
+            RE_GH_RELEASE_CREATE.search(line) for (_ln, line) in uncommented
+        )
+        if not has_release_create:
             findings.append(
-                f"[CONTENT_WORKFLOW_RELEASE_DRAFT] {rel}: release.yml must run uncommented 'gh release create ... --draft'"
+                f"[CONTENT_WORKFLOW_RELEASE_POLICY] {rel}: release.yml must run uncommented 'gh release create'"
             )
 
         first_mutate: int | None = None
+        first_sha_verify: int | None = None
         for idx, (_ln, line) in enumerate(uncommented):
-            if RE_GH_RELEASE_MUTATE.search(line):
+            if first_sha_verify is None and RE_SHA256SUM_VERIFY.search(line):
+                first_sha_verify = idx
+            if first_mutate is None and RE_GH_RELEASE_MUTATE.search(line):
                 first_mutate = idx
-                break
 
-        view_idx: int | None = None
-        cmp_idx: int | None = None
-        exit_idx: int | None = None
-        for idx, (_ln, line) in enumerate(uncommented):
-            if view_idx is None and RE_GH_RELEASE_VIEW_DRAFT.search(line):
-                view_idx = idx
-            if view_idx is not None and cmp_idx is None and RE_DRAFT_NOT_TRUE.search(line):
-                cmp_idx = idx
-            if cmp_idx is not None and exit_idx is None and RE_EXIT_NONZERO.search(line):
-                exit_idx = idx
-                break
-
-        guard_operative = (
-            view_idx is not None
-            and cmp_idx is not None
-            and exit_idx is not None
-            and (first_mutate is None or exit_idx < first_mutate)
-        )
-        if not guard_operative:
+        if first_sha_verify is None or (
+            first_mutate is not None and first_sha_verify >= first_mutate
+        ):
             findings.append(
-                f"[CONTENT_WORKFLOW_RELEASE_DRAFT] {rel}: release.yml must enforce operative 'gh release view ... isDraft' != true -> exit 1 guard before gh release upload/edit"
+                f"[CONTENT_WORKFLOW_RELEASE_POLICY] {rel}: release.yml must verify artifacts via 'sha256sum -c' before gh release create/upload/edit"
             )
     return findings
 

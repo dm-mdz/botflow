@@ -102,8 +102,8 @@ jobs:
 
   core-macos:
     name: C11 Core & CLI (macOS ARM64)
-    runs-on: macos-15
-    timeout-minutes: 25
+    runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

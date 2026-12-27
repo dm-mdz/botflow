@@ -42,24 +42,21 @@ class ExportOssWorkflowAndPrivacyTests(unittest.TestCase):
             "      - run: codesign --force --sign - ./app\n"
         )
         release_yml = (
-            "name: Release Draft\n"
+            "name: Release\n"
             "on: [workflow_dispatch]\n"
             "jobs:\n"
-            "  draft:\n"
+            "  publish:\n"
             "    runs-on: ubuntu-latest\n"
             "    steps:\n"
             "      - uses: actions/checkout@v4\n"
             "      - uses: actions/download-artifact@v4\n"
             "      - run: |\n"
-            "          if DRAFT=\"$(gh release view v3.0.0 --json isDraft --jq '.isDraft')\"; then\n"
-            "            if [ \"${DRAFT}\" != \"true\" ]; then\n"
-            "              exit 1\n"
-            "            fi\n"
+            "          sha256sum -c SHA256SUMS.txt\n"
+            "          if gh release view v3.0.0 >/dev/null 2>&1; then\n"
             "            gh release upload v3.0.0 dist/a.zip --clobber\n"
-            "            gh release edit v3.0.0 --draft\n"
+            "            gh release edit v3.0.0 --draft=false\n"
             "          else\n"
-            "            gh release create v3.0.0 dist/a.zip \\\n"
-            "              --draft\n"
+            "            gh release create v3.0.0 dist/a.zip\n"
             "          fi\n"
         )
         with tempfile.TemporaryDirectory() as td:
@@ -134,31 +131,28 @@ class ExportOssWorkflowAndPrivacyTests(unittest.TestCase):
             self.assertTrue(any("[CONTENT_WORKFLOW_SECRET]" in v for v in violations), violations)
             self.assertTrue(any("[CONTENT_WORKFLOW_PR_TARGET]" in v for v in violations), violations)
 
-    def test_release_yml_requires_operative_isdraft_guard_before_upload(self) -> None:
-        comment_only = (
+    def test_release_yml_requires_sha256_verify_before_publish(self) -> None:
+        comment_only_sha = (
             "steps:\n"
             "  - uses: actions/checkout@v4\n"
             "  - run: |\n"
-            "      # gh release view v3.0.0 --json isDraft != \"true\" exit 1\n"
-            "      gh release upload v3.0.0 dist/a.zip\n"
-            "      gh release create v3.0.0 dist/a.zip --draft\n"
+            "      # sha256sum -c SHA256SUMS.txt\n"
+            "      gh release create v3.0.0 dist/a.zip\n"
         )
-        post_upload_guard = (
+        post_upload_sha = (
             "steps:\n"
             "  - uses: actions/checkout@v4\n"
             "  - run: |\n"
             "      gh release upload v3.0.0 dist/a.zip --clobber\n"
-            "      DRAFT=\"$(gh release view v3.0.0 --json isDraft --jq '.isDraft')\"\n"
-            "      if [ \"${DRAFT}\" != \"true\" ]; then exit 1; fi\n"
-            "      gh release create v3.0.0 dist/a.zip --draft\n"
+            "      sha256sum -c SHA256SUMS.txt\n"
+            "      gh release create v3.0.0 dist/a.zip\n"
         )
-        missing_create_draft = (
+        missing_create = (
             "steps:\n"
             "  - uses: actions/checkout@v4\n"
             "  - run: |\n"
-            "      DRAFT=\"$(gh release view v3.0.0 --json isDraft --jq '.isDraft')\"\n"
-            "      if [ \"${DRAFT}\" != \"true\" ]; then exit 1; fi\n"
-            "      gh release create v3.0.0 dist/a.zip\n"
+            "      sha256sum -c SHA256SUMS.txt\n"
+            "      gh release upload v3.0.0 dist/a.zip --clobber\n"
         )
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -166,15 +160,15 @@ class ExportOssWorkflowAndPrivacyTests(unittest.TestCase):
             wf.mkdir(parents=True, exist_ok=True)
             rel = ".github/workflows/release.yml"
             for label, body in [
-                ("comment_only", comment_only),
-                ("post_upload_guard", post_upload_guard),
-                ("missing_create_draft", missing_create_draft),
+                ("comment_only_sha", comment_only_sha),
+                ("post_upload_sha", post_upload_sha),
+                ("missing_create", missing_create),
             ]:
                 (root / rel).write_text(body, encoding="utf-8")
                 _, violations = EXPORT_OSS.scan_content(root, [rel])
                 self.assertTrue(
-                    any("[CONTENT_WORKFLOW_RELEASE_DRAFT]" in v for v in violations),
-                    f"expected CONTENT_WORKFLOW_RELEASE_DRAFT for {label}, got {violations}",
+                    any("[CONTENT_WORKFLOW_RELEASE_POLICY]" in v for v in violations),
+                    f"expected CONTENT_WORKFLOW_RELEASE_POLICY for {label}, got {violations}",
                 )
 
     def test_generic_privacy_udid_local_email_and_env_denylist(self) -> None:
