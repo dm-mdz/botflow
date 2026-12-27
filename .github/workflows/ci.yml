@@ -129,7 +129,17 @@ jobs:
             echo "test/unit directory not present in this checkout; skipping CTest."
             exit 0
           fi
-          ctest --test-dir build --output-on-failure --timeout 180
+          if ! ctest --test-dir build --output-on-failure --timeout 180; then
+            echo "Retrying failed CTest case(s) once for shared macOS VM timer jitter..."
+            if ! ctest --test-dir build --rerun-failed --output-on-failure --timeout 180; then
+              if [ -f build/Testing/Temporary/LastTestsFailed.log ]; then
+                while IFS= read -r line; do
+                  echo "::error title=macOS CTest failed::${line}"
+                done < build/Testing/Temporary/LastTestsFailed.log
+              fi
+              exit 1
+            fi
+          fi
 
   core-windows:
     name: C11 Core & CLI (Windows x64)

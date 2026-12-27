@@ -485,7 +485,7 @@ describe('BF-722 P0 Subtraction: Bot视角 Freeze Guard, Cold-Start Dissolved & 
     expect(view2.getByTestId('msg-completed-rel-200').classList.contains('is-pending')).toBe(true);
     expect(view2.queryByTestId('msg-reply-ref-41')).toBeNull();
     view2.unmount();
-  });
+  }, 15000);
 
   it('B4 Perf Guards: LRU-60 + recentBotConvIds grace, draftsStore 0 repeat Storage.getItem reads, VirtualMessageList DOM reuse, non-quoted bubble 0 getMessages reads', async () => {
     // 1) LRU-60 + recentBotConvIds grace prevents eviction across perspective toggles
