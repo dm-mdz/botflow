@@ -3400,8 +3400,15 @@ def _verify_single_packaging_target(
         # Extract reader for zip/apk/ipa/hap, tar.gz/tgz, or directory
         art_files: dict[str, bytes] = {}
         if art_path.is_dir():
-            for fp in iter_files(art_path):
-                art_files[fp.relative_to(art_path).as_posix()] = fp.read_bytes()
+            needed_rels = [manifest_rel] + [
+                str(entry.get("path", ""))
+                for entry in req_entries
+                if entry.get("path")
+            ]
+            for rel in dict.fromkeys(needed_rels):
+                cand = art_path / rel
+                if cand.is_file():
+                    art_files[rel] = cand.read_bytes()
         elif art_path.suffix.lower() in (".zip", ".apk", ".ipa", ".hap"):
             try:
                 with zipfile.ZipFile(art_path, "r") as zf:

@@ -95,7 +95,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake ninja-build pkg-config python3 \
-            squashfs-tools file desktop-file-utils curl unzip
+            squashfs-tools file desktop-file-utils curl unzip zsync
+          sudo apt-get install -y --no-install-recommends libfuse2t64 \
+            || sudo apt-get install -y --no-install-recommends libfuse2 \
+            || true
 
       - name: Enable pnpm v10
         run: |
@@ -157,7 +160,7 @@ jobs:
           (cd /tmp/appimagetool-extracted && /tmp/appimagetool.AppImage --appimage-extract >/dev/null)
           sudo tee /usr/local/bin/appimagetool >/dev/null <<'EOF'
           #!/usr/bin/env bash
-          exec /tmp/appimagetool-extracted/squashfs-root/AppRun "$@"
+          exec /tmp/appimagetool-extracted/squashfs-root/AppRun --no-appstream "$@"
           EOF
           sudo chmod +x /usr/local/bin/appimagetool
           appimagetool --version
@@ -166,14 +169,20 @@ jobs:
         env:
           VER: ${{ needs.preflight.outputs.version }}
           BOTFLOW_BASELINE_REF: HEAD
+          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
+          set -o pipefail
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}"
-          ./packaging/linux/build_linux.sh \
+          if ! ./packaging/linux/build_linux.sh \
             --version "${VER}" \
             --core-build-dir build-linux-release \
             --electron-dist "/tmp/electron-dl/electron-v${ELECTRON_VERSION}-linux-x64.zip" \
-            --out-dir dist-linux
+            --out-dir dist-linux 2>&1 | tee /tmp/linux-pkg.log; then
+            TAIL_MSG="$(tail -n 25 /tmp/linux-pkg.log | tr '\n' ' ' | sed 's/  */ /g')"
+            echo "::error title=Linux packaging failed::${TAIL_MSG}"
+            exit 1
+          fi
           TAR_NAME="botflow-core-${VER}-linux-x64.tar.gz"
           APPIMAGE_NAME="BotFlow-${VER}-x86_64.AppImage"
           test -f "dist-linux/${TAR_NAME}"

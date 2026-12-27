@@ -32,6 +32,7 @@ CORE_CACHE_DIR=""
 UI_CACHE_DIR=""
 CORE_CACHE_HIT=0
 INSTALL_DIR=""
+EXTRACT_TMP=""
 
 usage() {
   cat <<'EOF'
@@ -895,18 +896,17 @@ main() {
 
   local appimage_out="${OUT_DIR}/BotFlow-${VERSION}-x86_64.AppImage"
   local stage2_target="${STAGING_DIR}"
-  local extract_tmp=""
 
   if command -v appimagetool >/dev/null 2>&1; then
     log "Packaging AppImage via appimagetool..."
     ARCH=x86_64 appimagetool "${STAGING_DIR}" "${appimage_out}"
     chmod +x "${appimage_out}"
 
-    extract_tmp="$(mktemp -d)"
-    trap '[[ -n "${extract_tmp}" ]] && rm -rf "${extract_tmp}"' EXIT
+    EXTRACT_TMP="$(mktemp -d)"
+    trap '[[ -n "${EXTRACT_TMP:-}" ]] && rm -rf "${EXTRACT_TMP}"' EXIT
     log "Extracting AppImage for BF-261 Stage 2 verification..."
-    (cd "${extract_tmp}" && "${appimage_out}" --appimage-extract >/dev/null)
-    stage2_target="${extract_tmp}/squashfs-root"
+    (cd "${EXTRACT_TMP}" && "${appimage_out}" --appimage-extract >/dev/null)
+    stage2_target="${EXTRACT_TMP}/squashfs-root"
   else
     log "WARN: appimagetool not found; packaging Stage 2 verification tarball alongside AppDir"
     local stage2_tar="${OUT_DIR}/BotFlow-${VERSION}-x86_64-appdir.tar.gz"

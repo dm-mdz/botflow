@@ -101,8 +101,8 @@ jobs:
             ctest --test-dir build --output-on-failure --timeout 180
 
   core-macos:
-    name: C11 Core & CLI (macOS ARM64)
-    runs-on: macos-latest
+    name: C11 Core & CLI (macOS)
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - name: Checkout repository
