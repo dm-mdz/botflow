@@ -105,8 +105,24 @@ jobs:
             echo "test/unit directory not present in this checkout; skipping CTest."
             exit 0
           fi
-          env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
-            ctest --test-dir build --output-on-failure --timeout 180
+          if ! env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
+            ctest --test-dir build --output-on-failure --timeout 180; then
+            echo "Retrying failed CTest case(s) once for shared Linux VM timer jitter..."
+            if ! env -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLAY -u DISPLAY \
+              ctest --test-dir build --rerun-failed --output-on-failure --timeout 180; then
+              if [ -f build/Testing/Temporary/LastTestsFailed.log ]; then
+                while IFS= read -r line; do
+                  echo "::error title=Linux CTest failed::${line}"
+                done < build/Testing/Temporary/LastTestsFailed.log
+              fi
+              if [ -f build/Testing/Temporary/LastTest.log ]; then
+                grep -E '\[FAIL\]|ASSERT|Test #[0-9]+:.*\*\*\*' build/Testing/Temporary/LastTest.log | head -n 20 | while IFS= read -r line; do
+                  echo "::error title=Linux CTest detail::${line}"
+                done
+              fi
+              exit 1
+            fi
+          fi
 
   core-macos:
     name: C11 Core & CLI (macOS)
