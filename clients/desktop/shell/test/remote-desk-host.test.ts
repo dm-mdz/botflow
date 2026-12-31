@@ -436,6 +436,7 @@ describe('BF-823 W1-DeskShell: RemoteDeskHost 3-OS signed afar-viewer, SHA-256 f
     await host.closeSession('user_close');
 
     // main.ts client->screen translation & move/resize/minimize/hide/restore/show sync
+    const { resourcesDir: shellResourcesDir } = seedSignedViewer(process.platform);
     const handlers = new Map<string, (e: unknown, ...a: unknown[]) => unknown>();
     const winEv = new EventEmitter();
     let contentBounds = { x: 200, y: 120, width: 1280, height: 820 };
@@ -466,7 +467,7 @@ describe('BF-823 W1-DeskShell: RemoteDeskHost 3-OS signed afar-viewer, SHA-256 f
       createTray: () => ({ setToolTip: vi.fn(), setContextMenu: vi.fn(), on: vi.fn(), destroy: vi.fn() }),
       buildMenu: () => ({ popup: vi.fn() }), showErrorBox: vi.fn(),
       openFileDialog: async () => [], openDirDialog: async () => null, openExternalPath: async () => undefined,
-      resourcesDir, preloadPath: '/p/preload.js', uiEntryUrl: 'http://127.0.0.1:41688',
+      resourcesDir: shellResourcesDir, preloadPath: '/p/preload.js', uiEntryUrl: 'http://127.0.0.1:41688',
       adapter: macPlatformAdapter, skipManifestCheck: true, spawnCoreFn: () => fakeCore, spawnViewerFn: spawnFn, argv: [], disableBrowserBridge: true,
     });
 

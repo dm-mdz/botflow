@@ -32,6 +32,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Build Shared UI dist for BF-ARCH-31 gate
         run: |
@@ -88,6 +89,27 @@ jobs:
             echo "ERROR: tag base version '${TAG_BASE_VER}' does not match CMakeLists.txt VERSION '${CMAKE_VER}'" >&2
             exit 1
           fi
+          if [[ "${TAG}" == *-rc.* ]]; then
+            if ! git fetch --no-tags origin refs/heads/trunk:refs/remotes/origin/trunk 2>/dev/null; then
+              echo "ERROR: RC tag '${TAG}' requires remote 'trunk' branch on origin (RC tags belong exclusively to trunk, never main)" >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor HEAD refs/remotes/origin/trunk; then
+              echo "ERROR: RC tag '${TAG}' points to commit $(git rev-parse --short HEAD) which is NOT on origin/trunk (cut RC tags from trunk only)" >&2
+              exit 1
+            fi
+            echo "Verified RC tag '${TAG}' is anchored on origin/trunk"
+          else
+            if ! git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main 2>/dev/null; then
+              echo "ERROR: formal release tag '${TAG}' requires remote 'main' branch on origin" >&2
+              exit 1
+            fi
+            if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+              echo "ERROR: formal release tag '${TAG}' points to commit $(git rev-parse --short HEAD) which is NOT on origin/main (promote trunk -> main first)" >&2
+              exit 1
+            fi
+            echo "Verified formal release tag '${TAG}' is anchored on origin/main"
+          fi
           echo "Verified release tag=${TAG} version=${CMAKE_VER}"
           echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
           echo "version=${CMAKE_VER}" >> "${GITHUB_OUTPUT}"
@@ -102,6 +124,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Install Linux build dependencies
         run: |
@@ -162,6 +185,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+          fetch-depth: 0
 
       - name: Build C11 Core & CLI (Release)
         run: |

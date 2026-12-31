@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -776,7 +777,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         dest="json_output",
         help="Emit summary in JSON format",
     )
+    parser.add_argument(
+        "--allow-main-promote",
+        action="store_true",
+        help="Explicitly allow exporting into a target git repo checked out on 'main' (formal release promotion only)",
+    )
     return parser.parse_args(argv)
+
+
+def _detect_git_branch(target_dir: Path) -> str | None:
+    probe = target_dir.resolve()
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if not probe.is_dir():
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(probe), "symbolic-ref", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 0:
+        return None
+    branch = res.stdout.strip()
+    return branch or None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -790,6 +818,16 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.out_dir is not None and not args.allow_main_promote:
+        target_branch = _detect_git_branch(args.out_dir)
+        if target_branch == "main":
+            print(
+                "[export_oss] ERROR: refusing to export directly into git repo checked out on 'main' "
+                "(sync public OSS mirror on 'trunk' first, then promote 'trunk' -> 'main' only on approved formal release; "
+                "pass --allow-main-promote only with explicit release approval)",
+                file=sys.stderr,
+            )
+            return 2
 
     repo_root = args.repo_root.resolve()
     files, empty_dirs, skipped_junk, violations = collect_whitelist(repo_root)

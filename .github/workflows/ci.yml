@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, trunk]
   pull_request:
-    branches: [main]
+    branches: [main, trunk]
   workflow_dispatch:
 
 permissions:
@@ -164,15 +164,22 @@ jobs:
 
       - name: Build C11 Core & CLI (Release)
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBF_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $core = @(
+            'build\Release\botflow-core.exe',
+            'build\botflow-core.exe'
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
           $cli = @(
             'build\Release\botflow-cli.exe',
             'build\botflow-cli.exe'
           ) | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $cli) {
-            throw "botflow-cli.exe not found after Release build"
+          if (-not $core -or -not $cli) {
+            throw "botflow-core.exe or botflow-cli.exe not found after Release build (core=$core, cli=$cli)"
           }
+          & $core --headless --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $cli --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

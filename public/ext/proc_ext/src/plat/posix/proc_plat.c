@@ -27,6 +27,8 @@
 #if defined(__APPLE__)
 #include <libproc.h>
 #include <sys/proc.h>
+#elif defined(__linux__)
+#include <dirent.h>
 #endif
 
 /* ============================ 常量与内部结构 ============================ */
@@ -430,6 +432,109 @@ static void dm__posix_kill_descendants(dm_in pid_t tPid, dm_in uint32 u32Depth)
   }
   return;
 }
+#elif defined(__linux__)
+static bool_t dm__linux_read_ppid(dm_in int iPid, dm_out pid_t *ptPpidOut)
+{
+  char acPath[64];
+  char acBuf[512];
+  int iFd = -1;
+  ssize_t lRead = 0;
+  const char *pcRparen = NULL;
+  char *pcEnd = NULL;
+  long lPpid = 0;
+
+  if ((iPid <= 0) || (NULL == ptPpidOut))
+  {
+    return DM_FALSE;
+  }
+  (void)snprintf(acPath, sizeof(acPath), "/proc/%d/stat", iPid);
+  iFd = open(acPath, O_RDONLY | O_CLOEXEC);
+  if (iFd < 0)
+  {
+    return DM_FALSE;
+  }
+  lRead = read(iFd, acBuf, sizeof(acBuf) - 1u);
+  (void)close(iFd);
+  if (lRead <= 0)
+  {
+    return DM_FALSE;
+  }
+  acBuf[lRead] = '\0';
+  pcRparen = strrchr(acBuf, ')');
+  if ((NULL == pcRparen) || (' ' != pcRparen[1]) || ('\0' == pcRparen[2]) || (' ' != pcRparen[3]))
+  {
+    return DM_FALSE;
+  }
+  lPpid = strtol(pcRparen + 4, &pcEnd, 10);
+  if ((pcEnd == (pcRparen + 4)) || (lPpid <= 0))
+  {
+    return DM_FALSE;
+  }
+  *ptPpidOut = (pid_t)lPpid;
+  return DM_TRUE;
+}
+
+static void dm__posix_kill_descendants(dm_in pid_t tPid, dm_in uint32 u32Depth)
+{
+  pid_t atChildren[DM__POSIX_CHILD_PID_CAP];
+  pid_t tSelfPid = getpid();
+  pid_t tSelfPgid = getpgrp();
+  DIR *pstDir = NULL;
+  struct dirent *pstEnt = NULL;
+  int iCount = 0;
+  int iIdx = 0;
+
+  if ((u32Depth >= DM__POSIX_MAX_KILL_DEPTH) || (tPid <= 0))
+  {
+    return;
+  }
+  pstDir = opendir("/proc");
+  if (NULL == pstDir)
+  {
+    return;
+  }
+  while ((NULL != (pstEnt = readdir(pstDir))) && (iCount < DM__POSIX_CHILD_PID_CAP))
+  {
+    char *pcEnd = NULL;
+    long lCand = 0;
+    pid_t tPpid = 0;
+
+    if ((pstEnt->d_name[0] < '1') || (pstEnt->d_name[0] > '9'))
+    {
+      continue;
+    }
+    lCand = strtol(pstEnt->d_name, &pcEnd, 10);
+    if ((NULL == pcEnd) || ('\0' != *pcEnd) || (lCand <= 1))
+    {
+      continue;
+    }
+    if (((pid_t)lCand == tPid) || ((pid_t)lCand == tSelfPid))
+    {
+      continue;
+    }
+    if ((DM_TRUE == dm__linux_read_ppid((int)lCand, &tPpid)) && (tPpid == tPid))
+    {
+      atChildren[iCount++] = (pid_t)lCand;
+    }
+  }
+  (void)closedir(pstDir);
+
+  for (iIdx = 0; iIdx < iCount; iIdx++)
+  {
+    pid_t tChild = atChildren[iIdx];
+    if ((tChild > 1) && (tChild != tSelfPid))
+    {
+      pid_t tChildPgid = getpgid(tChild);
+      dm__posix_kill_descendants(tChild, u32Depth + 1u);
+      if ((tChildPgid > 1) && (tChildPgid != tSelfPgid))
+      {
+        (void)kill(-tChildPgid, SIGKILL);
+      }
+      (void)kill(tChild, SIGKILL);
+    }
+  }
+  return;
+}
 #endif
 
 int dm__plat_proc_kill_tree(dm_in int iPid)
@@ -444,7 +549,7 @@ int dm__plat_proc_kill_tree(dm_in int iPid)
   {
     return DM_INVALID;
   }
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__linux__)
   dm__posix_kill_descendants(tPid, 0u);
 #endif
   tPgid = getpgid(tPid);
