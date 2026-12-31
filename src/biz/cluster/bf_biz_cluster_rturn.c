@@ -66,6 +66,8 @@ static uint32 g_u32RTurnSilenceTimeoutMs = BF_CL_RTURN_SILENCE_DEFAULT_MS;
 static uint32 g_u32RTurnWatchdogTickMs = BF_CL_RTURN_KEEPALIVE_MS;
 static bf_dfx_rl_bucket_st g_stRTurnSilenceRlBkt;
 static bf_dfx_rl_bucket_st g_stRTurnMissingUidRlBkt;
+static bf_dfx_rl_bucket_st g_stRTurnDispFailRlBkt;
+static bf_dfx_rl_bucket_st g_stRTurnNoSlotRlBkt;
 
 static void bf__cl_rturn_launch_local(dm_in int iDbRc, dm_io void *pvUser);
 static int bf__cl_rturn_resolve_local_db(dm_in dm_db_st *pstDb, dm_io void *pvUser);
@@ -107,6 +109,7 @@ void bf__cl_rturn_fini(void)
 
   memset(g_astOutRTurns, 0, sizeof(g_astOutRTurns));
   memset(g_astInRTurns, 0, sizeof(g_astInRTurns));
+  bf__cl_rturn_fault_ring_reset();
   bf__cl_rturn_keepalive_disarm();
   if (DM_TRUE == g_bRTurnSchedHeld)
   {
@@ -163,28 +166,20 @@ static void bf__cl_rturn_keepalive_cb(dm_in const bf_sched_fire_ctx_st *pstCtx, 
       if ((u64Ref > 0u) && (u64Silent >= (uint64)g_u32RTurnSilenceTimeoutMs))
       {
         bf__cl_out_rturn_st stCopy = *pstOut;
-        char acErr[256];
         memset(pstOut, 0, sizeof(*pstOut));
         bAnyTimedOut = DM_TRUE;
         (void)bf__cl_rturn_send_cancel_rpc(stCopy.acTargetDev, stCopy.i64TurnID, stCopy.acTurnUid,
                                            stCopy.acBotUid);
-        (void)snprintf(acErr, sizeof(acErr),
-                       "[REMOTE_TURN_SILENCE_TIMEOUT] no stream activity from '%s' for %us "
-                       "(vendor=%s)",
-                       stCopy.acTargetDev, (unsigned)(u64Silent / 1000ull),
-                       ('\0' != stCopy.acVendor[0]) ? stCopy.acVendor : "agy");
         BF_DFX_WARN_RL(&g_stRTurnSilenceRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u,
                        (&(bf_dfx_ctx_st){.pcOp = "RTURN_SILENCE_TIMEOUT",
                                          .i64BotID = stCopy.i64BotID,
                                          .i64TurnID = stCopy.i64TurnID,
                                          .i64Ms = (int64)u64Silent}),
-                       "dev=%s", stCopy.acTargetDev);
-        (void)bf_chat_turn_finish(stCopy.i64TurnID, stCopy.i64ConvID, stCopy.i64BotID, acErr, "{}",
-                                  "error", NULL, NULL);
-        bf__cl_rturn_emit_err_terminal(stCopy.i64ConvID, stCopy.i64BotID, stCopy.i64TurnID,
-                                       "REMOTE_TURN_SILENCE_TIMEOUT", acErr);
-        (void)bf_task_on_bot_turn_failed(stCopy.i64ProjID, stCopy.i64BotID, stCopy.i64TurnID,
-                                         "REMOTE_TURN_SILENCE_TIMEOUT", acErr);
+                       "dev=%s vendor=%s", stCopy.acTargetDev,
+                       ('\0' != stCopy.acVendor[0]) ? stCopy.acVendor : "agy");
+        bf__cl_rturn_fail_out_turn(stCopy.i64ProjID, stCopy.i64ConvID, stCopy.i64BotID,
+                                   stCopy.i64TurnID, stCopy.acTargetDev,
+                                   "REMOTE_TURN_SILENCE_TIMEOUT", DM_TIMEOUT, 0u, stCopy.acVendor);
       }
       else
       {
@@ -242,6 +237,29 @@ void bf__cl_rturn_keepalive_sync(void)
 /* ========================================================================== */
 /* 双内存表：发起端在途追踪 g_astOutRTurns + 执行端幂等去重 g_astInRTurns       */
 /* ========================================================================== */
+
+uint32 bf_cluster_rturn_list_out_turns(dm_out int64 *pi64TurnIDs, dm_in uint32 u32Cap,
+                                       dm_io void *pvUser)
+{
+  uint32 u32I = 0u;
+  uint32 u32Cnt = 0u;
+
+  (void)pvUser;
+  for (u32I = 0u; u32I < BF_CL_RTURN_TABLE_MAX; u32I++)
+  {
+    const bf__cl_out_rturn_st *pstE = &g_astOutRTurns[u32I];
+    if ((DM_TRUE != pstE->bUsed) || (pstE->i64TurnID <= 0))
+    {
+      continue;
+    }
+    if ((NULL != pi64TurnIDs) && (u32Cnt < u32Cap))
+    {
+      pi64TurnIDs[u32Cnt] = pstE->i64TurnID;
+    }
+    u32Cnt++;
+  }
+  return u32Cnt;
+}
 
 bf__cl_out_rturn_st *bf__cl_out_find(dm_in int64 i64TurnID, dm_in int64 i64BotID)
 {
@@ -314,14 +332,20 @@ static void bf__cl_out_register(dm_in int64 i64TurnID, dm_in int64 i64ConvID, dm
   bf__cl_rturn_keepalive_sync();
 }
 
-static void bf__cl_out_remove(dm_in int64 i64TurnID, dm_in int64 i64BotID)
+bool_t bf__cl_out_take(dm_in int64 i64TurnID, dm_out bf__cl_out_rturn_st *pstOut)
 {
-  bf__cl_out_rturn_st *pstSlot = bf__cl_out_find(i64TurnID, i64BotID);
-  if (NULL != pstSlot)
+  bf__cl_out_rturn_st *pstSlot = (i64TurnID > 0) ? bf__cl_out_find(i64TurnID, 0) : NULL;
+  if (NULL == pstSlot)
   {
-    memset(pstSlot, 0, sizeof(*pstSlot));
+    return DM_FALSE;
   }
+  if (NULL != pstOut)
+  {
+    *pstOut = *pstSlot;
+  }
+  memset(pstSlot, 0, sizeof(*pstSlot));
   bf__cl_rturn_keepalive_sync();
+  return DM_TRUE;
 }
 
 static bf__cl_in_rturn_st *bf__cl_in_find(dm_in const char *pcOriginDev,
@@ -344,17 +368,17 @@ static bf__cl_in_rturn_st *bf__cl_in_find(dm_in const char *pcOriginDev,
   return NULL;
 }
 
-static bool_t bf__cl_in_register(dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
-                                 dm_in int64 i64LocalBotID)
+static int bf__cl_in_register(dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
+                              dm_in int64 i64LocalBotID, dm_in int64 i64BindEpoch)
 {
   uint32 u32I = 0u;
   if ((NULL == pcOriginDev) || ('\0' == pcOriginDev[0]) || (i64OriginTurnID <= 0))
   {
-    return DM_TRUE;
+    return DM_OK;
   }
   if (NULL != bf__cl_in_find(pcOriginDev, i64OriginTurnID))
   {
-    return DM_FALSE;
+    return DM_EXISTS;
   }
   for (u32I = 0u; u32I < BF_CL_RTURN_TABLE_MAX; u32I++)
   {
@@ -366,17 +390,18 @@ static bool_t bf__cl_in_register(dm_in const char *pcOriginDev, dm_in int64 i64O
                   pcOriginDev);
       g_astInRTurns[u32I].i64OriginTurnID = i64OriginTurnID;
       g_astInRTurns[u32I].i64LocalBotID = i64LocalBotID;
+      g_astInRTurns[u32I].i64BindEpoch = (i64BindEpoch > 0) ? i64BindEpoch : 0;
       bf__cl_rturn_keepalive_sync();
-      return DM_TRUE;
+      return DM_OK;
     }
   }
   {
     static bf_dfx_rl_bucket_st s_stInFullRl;
     BF_DFX_WARN_RL(&s_stInFullRl, 60000u, 3u,
                    (&(bf_dfx_ctx_st){.pcOp = "RTURN_IN_DEDUP_FULL", .i64TurnID = i64OriginTurnID}),
-                   "origin=%s", pcOriginDev);
+                   "origin=%s epoch=%lld", pcOriginDev, (long long)i64BindEpoch);
   }
-  return DM_TRUE;
+  return DM_BUSY;
 }
 
 static void bf__cl_in_remove(dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID)
@@ -568,84 +593,52 @@ static void bf__cl_rturn_emit_dispatch_phase(dm_in int64 i64ConvID, dm_in int64 
     dm_json_mut_free(pstDoc);
     return;
   }
-  dm_json_mut_set_root(pstDoc, pstO);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "kind", "phase");
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", i64ConvID);
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", i64BotID);
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "turn_id", i64TurnID);
-  if ((NULL != pcTurnUid) && ('\0' != pcTurnUid[0]))
   {
-    (void)dm_json_mut_obj_add_str(pstDoc, pstO, "turn_uid", pcTurnUid);
+    int64 i64NowMs = bf_now_utc_ms();
+    dm_json_mut_set_root(pstDoc, pstO);
+    (void)dm_json_mut_obj_add_str(pstDoc, pstO, "event", "turn_snapshot");
+    (void)dm_json_mut_obj_add_str(pstDoc, pstO, "reason", "phase");
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", i64ConvID);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", i64BotID);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "turn_id", i64TurnID);
+    if ((NULL != pcTurnUid) && ('\0' != pcTurnUid[0]))
+      (void)dm_json_mut_obj_add_str(pstDoc, pstO, "turn_uid", pcTurnUid);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "msg_id", 0);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_seq", 0);
+    (void)dm_json_mut_obj_add_str(pstDoc, pstO, "phase", "connecting");
+    (void)dm_json_mut_obj_add_bool(pstDoc, pstO, "working_silent", DM_FALSE);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "started_at_ms", i64NowMs);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "turn_started_ms", i64NowMs);
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "server_now_ms", i64NowMs);
   }
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "msg_id", 0);
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_seq", 0);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "phase", "connecting");
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "started_at_ms", bf_now_utc_ms());
   pcRaw = dm_json_write(pstDoc, &uLen);
   dm_json_mut_free(pstDoc);
   if (NULL != pcRaw)
   {
     /* RTURN-GAP: 通过 push_emit 广播至所有观察端（bf_rpc_peer_push 按 out_target 排除执行端） */
-    (void)push_emit((uint16)BF_CL_TOPIC_TURN_STREAM, "acp.phase", pcRaw, (uint32)uLen);
+    (void)push_emit((uint16)BF_CL_TOPIC_TURN_STREAM, "turn_snapshot", pcRaw, (uint32)uLen);
     dm_json_free(pcRaw);
-  }
-}
-
-void bf__cl_rturn_emit_err_terminal(dm_in int64 i64ConvID, dm_in int64 i64BotID,
-                                    dm_in int64 i64TurnID, dm_in const char *pcErrCode,
-                                    dm_in const char *pcErrMsg)
-{
-  dm_json_mut_doc_t *pstDoc = NULL;
-  dm_json_mut_val_t *pstO = NULL;
-  char *pcRaw = NULL;
-  size_t uLen = 0u;
-  bf_push_presence_set_st stIdle;
-
-  if (i64ConvID > 0)
-  {
-    pstDoc = dm_json_mut_new(DM_FALSE);
-    if (NULL != pstDoc)
-    {
-      pstO = dm_json_mut_obj(pstDoc);
-      dm_json_mut_set_root(pstDoc, pstO);
-      (void)dm_json_mut_obj_add_str(pstDoc, pstO, "kind", "error");
-      (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", i64ConvID);
-      (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", i64BotID);
-      (void)dm_json_mut_obj_add_int(pstDoc, pstO, "turn_id", i64TurnID);
-      (void)dm_json_mut_obj_add_int(pstDoc, pstO, "msg_id", 0);
-      (void)dm_json_mut_obj_add_int(pstDoc, pstO, "elapsed_ms", 0);
-      (void)dm_json_mut_obj_add_str(pstDoc, pstO, "error_code",
-                                    (NULL != pcErrCode) ? pcErrCode : "REMOTE_ERROR");
-      (void)dm_json_mut_obj_add_str(pstDoc, pstO, "error_message",
-                                    (NULL != pcErrMsg) ? pcErrMsg : "");
-      pcRaw = dm_json_write(pstDoc, &uLen);
-      dm_json_mut_free(pstDoc);
-      if (NULL != pcRaw)
-      {
-        (void)push_emit((uint16)BF_CL_TOPIC_TURN_STREAM, "acp.terminal", pcRaw, (uint32)uLen);
-        dm_json_free(pcRaw);
-      }
-    }
-  }
-  if (i64BotID > 0)
-  {
-    bool_t bErrPres =
-        ((NULL != pcErrCode) && ((0 == strcmp(pcErrCode, "REMOTE_TURN_SILENCE_TIMEOUT")) ||
-                                 (0 == strcmp(pcErrCode, "VENDOR_COOLDOWN"))))
-            ? DM_TRUE
-            : DM_FALSE;
-    memset(&stIdle, 0, sizeof(stIdle));
-    stIdle.i64BotID = i64BotID;
-    stIdle.eState = (DM_TRUE == bErrPres) ? BF_BOT_ST_ERROR : BF_BOT_ST_IDLE;
-    stIdle.pcExecDeviceID = "";
-    stIdle.pcErrorSummary = (DM_TRUE == bErrPres) ? ((NULL != pcErrMsg) ? pcErrMsg : "") : "";
-    (void)push_presence_set(&stIdle);
   }
 }
 
 /* ========================================================================== */
 /* 发起端派发与在途收口                                                        */
 /* ========================================================================== */
+
+static void bf__cl_rturn_log_disp_fail(dm_in const char *pcSite, dm_in int64 i64ConvID,
+                                       dm_in int64 i64BotID, dm_in int64 i64TurnID, dm_in int iRc,
+                                       dm_in const char *pcDev, dm_in size_t uPLen,
+                                       dm_in size_t uALen, dm_in size_t uRawLen)
+{
+  BF_DFX_WARN_RL(&g_stRTurnDispFailRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u,
+                 (&(bf_dfx_ctx_st){.pcOp = "RTURN_DISPATCH_FAIL",
+                                   .i64ConvID = i64ConvID,
+                                   .i64BotID = i64BotID,
+                                   .i64TurnID = i64TurnID,
+                                   .i32Rc = iRc}),
+                 "site=%s dev=%s prompt_len=%zu attach_len=%zu raw_len=%zu", pcSite,
+                 (NULL != pcDev) ? pcDev : "", uPLen, uALen, uRawLen);
+}
 
 static void bf__cl_rturn_done(dm_in int iRc, dm_in const char *pcRespJson, dm_in size_t uRespLen,
                               dm_io void *pvUser)
@@ -657,14 +650,14 @@ static void bf__cl_rturn_done(dm_in int iRc, dm_in const char *pcRespJson, dm_in
   }
   if ((DM_OK != iRc) || (DM_TRUE == bf__cl_rturn_resp_is_error(pcRespJson, uRespLen)))
   {
-    char acErr[192];
-    bf__cl_out_remove(pstC->i64TurnID, 0);
-    (void)snprintf(acErr, sizeof(acErr), "[Remote Device Error] target '%s' dispatch failed (%d)",
-                   pstC->acTargetDev, (DM_OK != iRc) ? iRc : DM_IO);
-    (void)bf_chat_turn_finish(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, acErr, "{}",
-                              "error", NULL, NULL);
-    bf__cl_rturn_emit_err_terminal(pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
-                                   "REMOTE_DISPATCH_FAILED", acErr);
+    int iEffRc = (DM_OK != iRc) ? iRc : DM_IO;
+    bf__cl_rturn_log_disp_fail("rpc_done", pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID, iEffRc,
+                               pstC->acTargetDev,
+                               (NULL != pstC->pcPrompt) ? strlen(pstC->pcPrompt) : 0u,
+                               (NULL != pstC->pcAttach) ? strlen(pstC->pcAttach) : 0u, 0u);
+    bf__cl_rturn_fail_out_turn(pstC->i64ProjID, pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
+                               pstC->acTargetDev, "REMOTE_DISPATCH_FAILED", iEffRc, 0u,
+                               pstC->acVendor);
   }
   bf__cl_rturn_free(pstC);
 }
@@ -682,21 +675,28 @@ static int bf__cl_rturn_lookup_uid_db(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 static void bf__cl_rturn_send_after_uid(dm_in int iDbRc, dm_io void *pvUser)
 {
   bf__cl_rturn_ctx_st *pstC = (bf__cl_rturn_ctx_st *)pvUser;
+  bf__cl_out_rturn_st *pstOut = NULL;
   bf_cluster_cooldown_info_st stCd;
   dm_json_mut_doc_t *pstDoc = NULL;
   dm_json_mut_val_t *pstO = NULL;
   char *pcRaw = NULL;
   size_t uLen = 0u;
+  bool_t bOk = DM_TRUE;
   int iRc = DM_OK;
 
   if (NULL == pstC)
   {
     return;
   }
+  pstOut = bf__cl_out_find(pstC->i64TurnID, 0);
+  if ((NULL != pstOut) && (pstC->i64ProjID > 0))
+  {
+    pstOut->i64ProjID = pstC->i64ProjID;
+    if ('\0' != pstC->acVendor[0])
+      bf_str_copy(pstOut->acVendor, sizeof(pstOut->acVendor), pstC->acVendor);
+  }
   if ((DM_OK != iDbRc) || ('\0' == pstC->acBotUid[0]) || ('\0' == pstC->acConvUid[0]))
   {
-    static const char s_acUidErr[] =
-        "[Remote Device Error] missing bot_uid or conv_uid for remote dispatch";
     BF_DFX_WARN_RL(&g_stRTurnMissingUidRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u,
                    (&(bf_dfx_ctx_st){.pcOp = "RTURN_MISSING_UID",
                                      .i64ConvID = pstC->i64ConvID,
@@ -704,11 +704,8 @@ static void bf__cl_rturn_send_after_uid(dm_in int iDbRc, dm_io void *pvUser)
                                      .i64TurnID = pstC->i64TurnID,
                                      .i32Rc = iDbRc}),
                    NULL);
-    bf__cl_out_remove(pstC->i64TurnID, 0);
-    (void)bf_chat_turn_finish(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, s_acUidErr, "{}",
-                              "error", NULL, NULL);
-    bf__cl_rturn_emit_err_terminal(pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
-                                   "REMOTE_UID_MISSING", s_acUidErr);
+    bf__cl_rturn_fail_out_turn(pstC->i64ProjID, pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
+                               pstC->acTargetDev, "REMOTE_UID_MISSING", iDbRc, 0u, pstC->acVendor);
     bf__cl_rturn_free(pstC);
     return;
   }
@@ -716,52 +713,54 @@ static void bf__cl_rturn_send_after_uid(dm_in int iDbRc, dm_io void *pvUser)
                                            ('\0' != pstC->acVendor[0]) ? pstC->acVendor : "agy",
                                            &stCd))
   {
-    char acErr[256];
-    bf__cl_out_remove(pstC->i64TurnID, 0);
-    (void)snprintf(acErr, sizeof(acErr),
-                   "[VENDOR_COOLDOWN] device=%s vendor=%s cooling down (err=%s, remaining=%us, "
-                   "reset_at_ms=%lld)",
-                   pstC->acTargetDev, stCd.acVendor, stCd.acErrCode, stCd.u32RemainingSec,
-                   (long long)stCd.i64ResetAtUtcMs);
-    (void)bf_chat_turn_finish(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, acErr, "{}",
-                              "error", NULL, NULL);
-    bf__cl_rturn_emit_err_terminal(pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
-                                   "VENDOR_COOLDOWN", acErr);
-    (void)bf_task_on_bot_turn_failed(pstC->i64ProjID, pstC->i64BotID, pstC->i64TurnID,
-                                     "VENDOR_COOLDOWN", acErr);
+    bf__cl_rturn_fail_out_turn(pstC->i64ProjID, pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
+                               pstC->acTargetDev, "VENDOR_COOLDOWN", DM_BUSY, stCd.u32RemainingSec,
+                               stCd.acVendor);
     bf__cl_rturn_free(pstC);
     return;
   }
   bf__cl_out_register(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, pstC->i64ProjID,
                       pstC->acTurnUid, pstC->acBotUid, pstC->acTargetDev, pstC->acVendor);
+  if (NULL != pstC->pcPrompt)
+    bf__cl_rturn_sanitize_utf8_in_place(pstC->pcPrompt);
+  if (NULL != pstC->pcAttach)
+    bf__cl_rturn_sanitize_utf8_in_place(pstC->pcAttach);
   pstDoc = dm_json_mut_new(DM_FALSE);
-  if (NULL == pstDoc)
+  pstO = (NULL != pstDoc) ? dm_json_mut_obj(pstDoc) : NULL;
+  if ((NULL == pstDoc) || (NULL == pstO))
   {
+    if (NULL != pstDoc)
+      dm_json_mut_free(pstDoc);
+    bf__cl_rturn_log_disp_fail("mut_new", pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
+                               DM_ALLOC, pstC->acTargetDev, 0u, 0u, 0u);
     bf__cl_rturn_done(DM_ALLOC, NULL, 0u, pstC);
     return;
   }
-  pstO = dm_json_mut_obj(pstDoc);
   dm_json_mut_set_root(pstDoc, pstO);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "origin_device_id", pstC->acOriginDev);
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "turn_id", pstC->i64TurnID);
-  if ('\0' != pstC->acTurnUid[0])
-  {
-    (void)dm_json_mut_obj_add_str(pstDoc, pstO, "turn_uid", pstC->acTurnUid);
-  }
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", pstC->i64ConvID);
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", pstC->i64BotID);
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bind_epoch", pstC->i64BindEpoch);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "bot_uid", pstC->acBotUid);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "conv_uid", pstC->acConvUid);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "exec_device_id", pstC->acTargetDev);
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "prompt",
-                                (NULL != pstC->pcPrompt) ? pstC->pcPrompt : "");
-  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "attachments_json",
-                                (NULL != pstC->pcAttach) ? pstC->pcAttach : "[]");
-  pcRaw = dm_json_write(pstDoc, &uLen);
+  bOk = (dm_json_mut_obj_add_str(pstDoc, pstO, "origin_device_id", pstC->acOriginDev) &&
+         dm_json_mut_obj_add_int(pstDoc, pstO, "turn_id", pstC->i64TurnID) &&
+         (('\0' == pstC->acTurnUid[0]) ||
+          dm_json_mut_obj_add_str(pstDoc, pstO, "turn_uid", pstC->acTurnUid)) &&
+         dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", pstC->i64ConvID) &&
+         dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", pstC->i64BotID) &&
+         dm_json_mut_obj_add_int(pstDoc, pstO, "bind_epoch", pstC->i64BindEpoch) &&
+         dm_json_mut_obj_add_str(pstDoc, pstO, "bot_uid", pstC->acBotUid) &&
+         dm_json_mut_obj_add_str(pstDoc, pstO, "conv_uid", pstC->acConvUid) &&
+         dm_json_mut_obj_add_str(pstDoc, pstO, "exec_device_id", pstC->acTargetDev) &&
+         dm_json_mut_obj_add_str(pstDoc, pstO, "prompt",
+                                 (NULL != pstC->pcPrompt) ? pstC->pcPrompt : "") &&
+         dm_json_mut_obj_add_str(pstDoc, pstO, "attachments_json",
+                                 (NULL != pstC->pcAttach) ? pstC->pcAttach : "[]"))
+            ? DM_TRUE
+            : DM_FALSE;
+  pcRaw = (DM_TRUE == bOk) ? dm_json_write(pstDoc, &uLen) : NULL;
   dm_json_mut_free(pstDoc);
   if (NULL == pcRaw)
   {
+    bf__cl_rturn_log_disp_fail((DM_TRUE == bOk) ? "json_write" : "mut_add", pstC->i64ConvID,
+                               pstC->i64BotID, pstC->i64TurnID, DM_ALLOC, pstC->acTargetDev,
+                               (NULL != pstC->pcPrompt) ? strlen(pstC->pcPrompt) : 0u,
+                               (NULL != pstC->pcAttach) ? strlen(pstC->pcAttach) : 0u, uLen);
     bf__cl_rturn_done(DM_ALLOC, NULL, 0u, pstC);
     return;
   }
@@ -770,6 +769,8 @@ static void bf__cl_rturn_send_after_uid(dm_in int iDbRc, dm_io void *pvUser)
   dm_json_free(pcRaw);
   if (DM_OK != iRc)
   {
+    bf__cl_rturn_log_disp_fail("rpc_call", pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID, iRc,
+                               pstC->acTargetDev, 0u, 0u, uLen);
     bf__cl_rturn_done(iRc, NULL, 0u, pstC);
     return;
   }
@@ -784,6 +785,8 @@ bool_t bf_cluster_rturn_dispatch(dm_in const struct bf_chat_dispatch_out *pstDis
   bf__cl_rturn_ctx_st *pstCtx = NULL;
   const char *pcP = NULL;
   const char *pcA = NULL;
+  size_t uPLen = 0u;
+  size_t uALen = 0u;
 
   (void)pvUser;
   memset(&stCl, 0, sizeof(stCl));
@@ -796,9 +799,8 @@ bool_t bf_cluster_rturn_dispatch(dm_in const struct bf_chat_dispatch_out *pstDis
   pstCtx = (bf__cl_rturn_ctx_st *)dm_calloc_tag(1u, sizeof(*pstCtx), DM_MEM_TAG_SCENARIO);
   if (NULL == pstCtx)
   {
-    (void)bf_chat_turn_finish(pstDisp->i64TurnID, pstDisp->i64ConvID, pstDisp->i64BotID,
-                              "[Remote Device Error] out of memory dispatching remote turn", "{}",
-                              "error", NULL, NULL);
+    bf__cl_rturn_fail_out_turn(0, pstDisp->i64ConvID, pstDisp->i64BotID, pstDisp->i64TurnID,
+                               pstDisp->acExecDeviceID, "REMOTE_DISPATCH_FAILED", DM_ALLOC, 0u, "");
     return DM_TRUE;
   }
   pstCtx->i64TurnID = pstDisp->i64TurnID;
@@ -812,13 +814,22 @@ bool_t bf_cluster_rturn_dispatch(dm_in const struct bf_chat_dispatch_out *pstDis
   bf_str_copy(pstCtx->acTargetDev, sizeof(pstCtx->acTargetDev), pstDisp->acExecDeviceID);
   pcP = (NULL != pstDisp->pcMergedPrompt) ? pstDisp->pcMergedPrompt : "";
   pcA = (NULL != pstDisp->pcDedupAttachJson) ? pstDisp->pcDedupAttachJson : "[]";
-  pstCtx->pcPrompt = (char *)dm_malloc_tag(strlen(pcP) + 1u, DM_MEM_TAG_SCENARIO);
-  pstCtx->pcAttach = (char *)dm_malloc_tag(strlen(pcA) + 1u, DM_MEM_TAG_SCENARIO);
-  if ((NULL != pstCtx->pcPrompt) && (NULL != pstCtx->pcAttach))
+  uPLen = strlen(pcP);
+  uALen = strlen(pcA);
+  pstCtx->pcPrompt = (char *)dm_malloc_tag(uPLen + 1u, DM_MEM_TAG_SCENARIO);
+  pstCtx->pcAttach = (char *)dm_malloc_tag(uALen + 1u, DM_MEM_TAG_SCENARIO);
+  if ((NULL == pstCtx->pcPrompt) || (NULL == pstCtx->pcAttach))
   {
-    memcpy(pstCtx->pcPrompt, pcP, strlen(pcP) + 1u);
-    memcpy(pstCtx->pcAttach, pcA, strlen(pcA) + 1u);
+    bf__cl_rturn_log_disp_fail("ctx_alloc", pstDisp->i64ConvID, pstDisp->i64BotID,
+                               pstDisp->i64TurnID, DM_ALLOC, pstDisp->acExecDeviceID, uPLen, uALen,
+                               0u);
+    bf__cl_rturn_free(pstCtx);
+    bf__cl_rturn_fail_out_turn(0, pstDisp->i64ConvID, pstDisp->i64BotID, pstDisp->i64TurnID,
+                               pstDisp->acExecDeviceID, "REMOTE_DISPATCH_FAILED", DM_ALLOC, 0u, "");
+    return DM_TRUE;
   }
+  memcpy(pstCtx->pcPrompt, pcP, uPLen + 1u);
+  memcpy(pstCtx->pcAttach, pcA, uALen + 1u);
   bf__cl_out_register(pstCtx->i64TurnID, pstCtx->i64ConvID, pstCtx->i64BotID, 0, pstCtx->acTurnUid,
                       pstCtx->acBotUid, pstCtx->acTargetDev, "");
   if (DM_OK != dm_db_submit(bf__cl_rturn_lookup_uid_db, bf__cl_rturn_send_after_uid, pstCtx))
@@ -867,17 +878,29 @@ void bf_cluster_rturn_note_stream_activity(dm_in int64 i64TurnID, dm_in const ch
   {
     return;
   }
-  if ((0 == strcmp(pcTag, "acp.chunk")) || (0 == strcmp(pcTag, "acp.thought")) ||
-      (0 == strcmp(pcTag, "acp.tool")))
+  if (0 == strcmp(pcTag, "turn_delta"))
   {
     bReal = DM_TRUE;
   }
-  else if (0 == strcmp(pcTag, "acp.phase"))
+  else if (0 == strcmp(pcTag, "turn_snapshot"))
   {
-    if ((NULL == pcPayloadJsonOpt) || (NULL == strstr(pcPayloadJsonOpt, "working_silent")))
+    bool_t bSilentHb = DM_FALSE;
+    if ((NULL != pcPayloadJsonOpt) && ('\0' != pcPayloadJsonOpt[0]))
     {
-      bReal = DM_TRUE;
+      dm_json_doc_t *pstDoc =
+          dm_json_read(pcPayloadJsonOpt, strlen(pcPayloadJsonOpt), 65536u, NULL);
+      if (NULL != pstDoc)
+      {
+        const dm_json_val_t *pstR = dm_json_doc_root(pstDoc);
+        const char *pcReason = dm_json_str(pstR, "/reason", "");
+        bool_t bSilent = dm_json_bool(pstR, "/working_silent", DM_FALSE);
+        if ((0 == strcmp(pcReason, "heartbeat")) && (DM_TRUE == bSilent))
+          bSilentHb = DM_TRUE;
+        dm_json_doc_free(pstDoc);
+      }
     }
+    if (DM_FALSE == bSilentHb)
+      bReal = DM_TRUE;
   }
   if (DM_TRUE == bReal)
   {
@@ -1025,7 +1048,7 @@ void bf_cluster_rturn_stream(dm_in const char *pcOriginDev, dm_in int64 i64Origi
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", i64OriginConvID);
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", i64OriginBotID);
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "event_tag",
-                                ((NULL != pcTag) && ('\0' != pcTag[0])) ? pcTag : "acp.chunk");
+                                ((NULL != pcTag) && ('\0' != pcTag[0])) ? pcTag : "turn_delta");
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "payload_json", pcPayloadCopy);
   pcRaw = dm_json_write(pstDoc, &uLen);
   dm_json_mut_free(pstDoc);
@@ -1053,12 +1076,31 @@ void bf_cluster_rturn_finish(dm_in const bf_cluster_rturn_finish_in_st *pstIn, d
   dm_json_mut_doc_t *pstDoc = NULL;
   dm_json_mut_val_t *pstO = NULL;
   bf__cl_rfinish_ctx_st *pstFin = NULL;
+  bf__cl_in_rturn_st *pstSlot = NULL;
+  int64 i64OrigEpoch = 0;
   char *pcRaw = NULL;
   size_t uLen = 0u;
 
   (void)pvUser;
   if (NULL == pstIn)
   {
+    return;
+  }
+  /* F1 (Matrix:280): read original 6409 bind_epoch BEFORE bf__cl_in_remove; drop orphan/dup */
+  pstSlot = bf__cl_in_find(pcOriginDeviceID, i64OriginTurnID);
+  if (pstIn->i64BindEpoch > 0)
+  {
+    i64OrigEpoch = pstIn->i64BindEpoch;
+  }
+  else if (NULL != pstSlot)
+  {
+    i64OrigEpoch = pstSlot->i64BindEpoch;
+  }
+  else
+  {
+    BF_DFX_WARN_RL(&g_stRTurnNoSlotRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u,
+                   (&(bf_dfx_ctx_st){.pcOp = "RTURN_FINISH_NO_SLOT", .i64TurnID = i64OriginTurnID}),
+                   "origin=%s", (NULL != pcOriginDeviceID) ? pcOriginDeviceID : "");
     return;
   }
   bf__cl_in_remove(pcOriginDeviceID, i64OriginTurnID);
@@ -1077,6 +1119,10 @@ void bf_cluster_rturn_finish(dm_in const bf_cluster_rturn_finish_in_st *pstIn, d
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "turn_id", i64OriginTurnID);
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "conv_id", i64OriginConvID);
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bot_id", i64OriginBotID);
+  if (i64OrigEpoch > 0)
+  {
+    (void)dm_json_mut_obj_add_int(pstDoc, pstO, "bind_epoch", i64OrigEpoch);
+  }
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "status",
                                 ((NULL != pcStatus) && ('\0' != pcStatus[0])) ? pcStatus : "done");
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "reply_text",
@@ -1202,13 +1248,17 @@ static void bf__cl_rturn_launch_local(dm_in int iDbRc, dm_io void *pvUser)
     if ('\0' != pstC->acOriginDev[0])
     {
       bf_cluster_rturn_finish_in_st stRf;
+      char acZhErr[192];
       memset(&stRf, 0, sizeof(stRf));
+      bf_cluster_rturn_format_user_err_zh(DM_NOT_FOUND, "REMOTE_SYNC_MISSING", 0u, acZhErr,
+                                          sizeof(acZhErr));
       stRf.pcOriginDeviceID = pstC->acOriginDev;
       stRf.i64OriginTurnID = pstC->i64TurnID;
       stRf.i64OriginConvID = pstC->i64ConvID;
       stRf.i64OriginBotID = pstC->i64BotID;
+      stRf.i64BindEpoch = pstC->i64BindEpoch;
       stRf.pcStatus = "error";
-      stRf.pcReplyText = "[Remote Device Error] bot/conversation not synced on exec device";
+      stRf.pcReplyText = acZhErr;
       stRf.pcThinkingText = "";
       stRf.pcUsageJson = "{}";
       stRf.pcErrCode = "REMOTE_SYNC_MISSING";
@@ -1250,33 +1300,43 @@ static void bf__cl_rturn_launch_local(dm_in int iDbRc, dm_io void *pvUser)
   bf__cl_rturn_free(pstC);
 }
 
-void bf_cluster_rturn_on_incoming(dm_in const char *pcOriginDeviceID, dm_in int64 i64TurnID,
-                                  dm_in int64 i64ConvID, dm_in int64 i64BotID,
-                                  dm_in const char *pcBotUid, dm_in const char *pcConvUid,
-                                  dm_in const char *pcPrompt, dm_in const char *pcAttachJson,
-                                  dm_in bf_cluster_rturn_local_exec_fn pfExec, dm_io void *pvUser)
+int bf_cluster_rturn_on_incoming_epoch(dm_in const char *pcOriginDeviceID, dm_in int64 i64TurnID,
+                                       dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                       dm_in int64 i64BindEpoch, dm_in const char *pcBotUid,
+                                       dm_in const char *pcConvUid, dm_in const char *pcPrompt,
+                                       dm_in const char *pcAttachJson,
+                                       dm_in bf_cluster_rturn_local_exec_fn pfExec,
+                                       dm_io void *pvUser)
 {
   bf__cl_rturn_ctx_st *pstC = NULL;
   const char *pcP = (NULL != pcPrompt) ? pcPrompt : "";
   const char *pcA = (NULL != pcAttachJson) ? pcAttachJson : "[]";
+  size_t uPLen = strlen(pcP);
+  size_t uALen = strlen(pcA);
+  int iRegRc = bf__cl_in_register(pcOriginDeviceID, i64TurnID, 0, i64BindEpoch);
 
-  if (DM_FALSE == bf__cl_in_register(pcOriginDeviceID, i64TurnID, 0))
+  if (DM_EXISTS == iRegRc)
   {
     static bf_dfx_rl_bucket_st s_stInDedupRl;
     BF_DFX_INFO_RL(&s_stInDedupRl, 60000u, 5u,
                    (&(bf_dfx_ctx_st){.pcOp = "RTURN_IN_DEDUP", .i64TurnID = i64TurnID}),
                    "origin=%s", (NULL != pcOriginDeviceID) ? pcOriginDeviceID : "");
-    return;
+    return DM_OK;
+  }
+  if (DM_OK != iRegRc)
+  {
+    return iRegRc;
   }
   pstC = (bf__cl_rturn_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
   if (NULL == pstC)
   {
     bf__cl_in_remove(pcOriginDeviceID, i64TurnID);
-    return;
+    return DM_ALLOC;
   }
   pstC->i64TurnID = i64TurnID;
   pstC->i64ConvID = i64ConvID;
   pstC->i64BotID = i64BotID;
+  pstC->i64BindEpoch = (i64BindEpoch > 0) ? i64BindEpoch : 0;
   pstC->i64LocalBotID = ('\0' == ((NULL != pcBotUid) ? pcBotUid[0] : '\0')) ? i64BotID : 0;
   pstC->i64LocalConvID = 0;
   bf_str_copy(pstC->acOriginDev, sizeof(pstC->acOriginDev), pcOriginDeviceID);
@@ -1284,17 +1344,21 @@ void bf_cluster_rturn_on_incoming(dm_in const char *pcOriginDeviceID, dm_in int6
   bf_str_copy(pstC->acConvUid, sizeof(pstC->acConvUid), pcConvUid);
   pstC->pfExec = pfExec;
   pstC->pvExecUser = pvUser;
-  pstC->pcPrompt = (char *)dm_malloc_tag(strlen(pcP) + 1u, DM_MEM_TAG_SCENARIO);
-  pstC->pcAttach = (char *)dm_malloc_tag(strlen(pcA) + 1u, DM_MEM_TAG_SCENARIO);
-  if ((NULL != pstC->pcPrompt) && (NULL != pstC->pcAttach))
+  pstC->pcPrompt = (char *)dm_malloc_tag(uPLen + 1u, DM_MEM_TAG_SCENARIO);
+  pstC->pcAttach = (char *)dm_malloc_tag(uALen + 1u, DM_MEM_TAG_SCENARIO);
+  if ((NULL == pstC->pcPrompt) || (NULL == pstC->pcAttach))
   {
-    memcpy(pstC->pcPrompt, pcP, strlen(pcP) + 1u);
-    memcpy(pstC->pcAttach, pcA, strlen(pcA) + 1u);
+    bf__cl_in_remove(pcOriginDeviceID, i64TurnID);
+    bf__cl_rturn_free(pstC);
+    return DM_ALLOC;
   }
+  memcpy(pstC->pcPrompt, pcP, uPLen + 1u);
+  memcpy(pstC->pcAttach, pcA, uALen + 1u);
   if (DM_OK != dm_db_submit(bf__cl_rturn_resolve_local_db, bf__cl_rturn_launch_local, pstC))
   {
     bf__cl_rturn_launch_local(DM_IO, pstC);
   }
+  return DM_OK;
 }
 
 bool_t bf_cluster_rturn_in_origin_for_bot(dm_in int64 i64LocalBotID, dm_in int64 i64TurnID,

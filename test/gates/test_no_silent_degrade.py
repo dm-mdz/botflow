@@ -43,9 +43,9 @@ def _minimal_env(extra: dict[str, str] | None = None) -> dict[str, str]:
 
 class TestNoSilentDegrade(unittest.TestCase):
     def test_01_desktop_stage1_missing_browser_is_blocked_nonzero(self) -> None:
-        core_bin = REPO_ROOT / "build" / "botflow-core"
-        cli_bin = REPO_ROOT / "build" / "botflow-cli"
-        dist_dir = REPO_ROOT / "clients" / "desktop" / "ui" / "dist"
+        core_bin = Path(os.environ.get("BOTFLOW_CORE_BIN", str(REPO_ROOT / "build" / "botflow-core")))
+        cli_bin = Path(os.environ.get("BOTFLOW_CLI_BIN", str(REPO_ROOT / "build" / "botflow-cli")))
+        dist_dir = Path(os.environ.get("BOTFLOW_UI_DIST_DIR", str(REPO_ROOT / "packages" / "ui" / "dist")))
         self.assertTrue(core_bin.is_file(), f"Missing {core_bin}")
         self.assertTrue(cli_bin.is_file(), f"Missing {cli_bin}")
         self.assertTrue(dist_dir.is_dir(), f"Missing {dist_dir}")

@@ -15,7 +15,7 @@
  */
 
 #include "api/agent_acp/bf_api_acp.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include "api/agent_acp/bf_api_acp_priv.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_priv.h"
@@ -25,7 +25,7 @@
 #include "biz/task/bf_biz_task.h"
 #include "biz/tool/bf_biz_tool.h"
 #include "biz/workspace/bf_biz_workspace.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/push/bf_svc_push.h"
 extern int bf_svc_push_sub_add(dm_in dm_conn_id_t u64ConnID, dm_in uint32 u32TopicMask);
@@ -1743,6 +1743,7 @@ int main(void)
     /* 4.4 P0-1 浏览器 Autofill：仅投递给 DM_ROLE_SHELL，UI 0 收到，push 2048 重放环 0 明文残留 */
     CHECK_EQ(dispatch_sync(DM_ROLE_UI, (uint8)DM_FRAME_F_SENSITIVE, BF_RPC_SEC_VAULT_SUBMIT,
                            "{\"todo_id\":\"todo_af_w2\",\"vault_key\":\"bf_w2_site_pwd\","
+                           "\"scope\":\"https://app.example.com\","
                            "\"secret_value\":\"SuperSecretPwd!99\"}",
                            &stResp),
              DM_OK);

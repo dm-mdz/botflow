@@ -796,6 +796,11 @@ int bf__cluster_migrate_and_load_init(dm_in dm_db_st *pstDb)
   {
     return iRc;
   }
+  iRc = bf__cluster_exec_audit_migrate_init(pstDb);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
   bf__cluster_migrate_legacy_dev_local(pstDb);
   /* BF-550: 保留 dev_node.addr_tsnet 兼容列不 DROP COLUMN，启动时一次性清零旧虚 IP */
   if (DM_OK ==

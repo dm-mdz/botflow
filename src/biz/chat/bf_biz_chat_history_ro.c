@@ -58,44 +58,6 @@ typedef struct bf_chat_ro_read_job
   void *pvUser;
 } bf_chat_ro_read_job_st;
 
-static bool_t bf_ro__contains_ci(dm_in const char *pcHay, dm_in const char *pcNeedle)
-{
-  size_t uH = 0u;
-  size_t uN = 0u;
-  size_t uI = 0u;
-
-  if ((NULL == pcNeedle) || ('\0' == pcNeedle[0]))
-  {
-    return DM_TRUE;
-  }
-  if ((NULL == pcHay) || ('\0' == pcHay[0]))
-  {
-    return DM_FALSE;
-  }
-  uH = strlen(pcHay);
-  uN = strlen(pcNeedle);
-  if (uN > uH)
-  {
-    return DM_FALSE;
-  }
-  for (uI = 0u; (uI + uN) <= uH; uI++)
-  {
-    size_t uK = 0u;
-    for (uK = 0u; uK < uN; uK++)
-    {
-      if (bf_ascii_lower(pcHay[uI + uK]) != bf_ascii_lower(pcNeedle[uK]))
-      {
-        break;
-      }
-    }
-    if (uK == uN)
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
-}
-
 static char *bf_ro__dup_text(dm_in const char *pcSrc)
 {
   size_t uLen = 0u;
@@ -294,7 +256,8 @@ static bool_t bf_ro__discover_item_matches_query(dm_in const bf_chat_ro_discover
   {
     return DM_TRUE;
   }
-  if (DM_TRUE == bf_ro__contains_ci(pstItem->stConv.acTitle, pstJ->acQuery))
+  if (('\0' == pstJ->acQuery[0]) ||
+      (DM_TRUE == bf_contains_ci(pstItem->stConv.acTitle, pstJ->acQuery)))
   {
     return DM_TRUE;
   }
@@ -306,7 +269,8 @@ static bool_t bf_ro__discover_item_matches_query(dm_in const bf_chat_ro_discover
   }
   for (u32I = 0u; u32I < pstItem->u32MemberCount; u32I++)
   {
-    if (DM_TRUE == bf_ro__contains_ci(pstItem->astMembers[u32I].acName, pstJ->acQuery))
+    if (('\0' == pstJ->acQuery[0]) ||
+        (DM_TRUE == bf_contains_ci(pstItem->astMembers[u32I].acName, pstJ->acQuery)))
     {
       return DM_TRUE;
     }

@@ -12,12 +12,12 @@
 
 #include "bf_biz_tool_priv.h"
 #include "common/bf_dfx_log.h"
+#include "svc/cua/bf_cua_screen.h"
 
 #include <dm.h>
 #include <dm/log.h>
 #include <dm/mem.h>
 #include <dm/proc_ext.h>
-#include <dm/screen.h>
 
 #include <ctype.h>
 #include <stdio.h>
@@ -221,46 +221,46 @@ uint64 bf_biz_tool_cua_default_idle_ms(dm_io void *pvUser)
 }
 
 static bool_t bf__cua_map_input_kind(dm_in const char *pcAction,
-                                     dm_out dm_screen_input_kind_et *peKindOut)
+                                     dm_out bf_cua_screen_input_kind_et *peKindOut)
 {
   if (0 == strcmp(pcAction, "click"))
   {
-    *peKindOut = DM_SCR_IN_CLICK;
+    *peKindOut = BF_CUA_SCR_IN_CLICK;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "dblclick"))
   {
-    *peKindOut = DM_SCR_IN_DBLCLICK;
+    *peKindOut = BF_CUA_SCR_IN_DBLCLICK;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "rclick"))
   {
-    *peKindOut = DM_SCR_IN_RCLICK;
+    *peKindOut = BF_CUA_SCR_IN_RCLICK;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "drag"))
   {
-    *peKindOut = DM_SCR_IN_DRAG;
+    *peKindOut = BF_CUA_SCR_IN_DRAG;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "scroll"))
   {
-    *peKindOut = DM_SCR_IN_SCROLL;
+    *peKindOut = BF_CUA_SCR_IN_SCROLL;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "key"))
   {
-    *peKindOut = DM_SCR_IN_KEY;
+    *peKindOut = BF_CUA_SCR_IN_KEY;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "type"))
   {
-    *peKindOut = DM_SCR_IN_TYPE;
+    *peKindOut = BF_CUA_SCR_IN_TYPE;
     return DM_TRUE;
   }
   if (0 == strcmp(pcAction, "hotkey"))
   {
-    *peKindOut = DM_SCR_IN_HOTKEY;
+    *peKindOut = BF_CUA_SCR_IN_HOTKEY;
     return DM_TRUE;
   }
   return DM_FALSE;
@@ -273,7 +273,7 @@ static void bf__cua_exec_work(dm_io dm_work_st *pstWork)
   size_t uOutLen = 0u;
   dm_proc_opt_st stOpt;
   dm_proc_res_st stRes;
-  dm_screen_input_kind_et eKind = DM_SCR_IN_CLICK;
+  bf_cua_screen_input_kind_et eKind = BF_CUA_SCR_IN_CLICK;
   int32 i32PxX = pstC->i32X;
   int32 i32PxY = pstC->i32Y;
 
@@ -307,12 +307,12 @@ static void bf__cua_exec_work(dm_io dm_work_st *pstWork)
 
   if (DM_TRUE == bf__cua_map_input_kind(pstC->acAction, &eKind))
   {
-    dm_screen_input_req_st stIn;
+    bf_cua_screen_input_req_st stIn;
     uint32 u32W = 0u;
     uint32 u32H = 0u;
     int iInjRc = DM_UNSUPPORTED;
 
-    if ((DM_TRUE == pstC->bNormCoord) && (DM_OK == dm_screen_primary_bounds(&u32W, &u32H)) &&
+    if ((DM_TRUE == pstC->bNormCoord) && (DM_OK == bf_cua_screen_primary_bounds(&u32W, &u32H)) &&
         (u32W > 0u) && (u32H > 0u))
     {
       i32PxX = (int32)(pstC->dNormX * (double)u32W);
@@ -334,7 +334,7 @@ static void bf__cua_exec_work(dm_io dm_work_st *pstWork)
     stIn.u32Modifiers = pstC->u32Modifiers;
     stIn.pcKey = ('\0' != pstC->acKey[0]) ? pstC->acKey : pstC->acTarget;
     stIn.pcText = ('\0' != pstC->acText[0]) ? pstC->acText : pstC->acTarget;
-    iInjRc = dm_screen_input_inject(&stIn);
+    iInjRc = bf_cua_screen_input_inject(&stIn);
     if (DM_UNSUPPORTED != iInjRc)
     {
       pstC->iRc = iInjRc;

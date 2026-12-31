@@ -21,8 +21,8 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -443,7 +443,8 @@ static int tc_bf648_01_cross_conv_no_preempt_and_drain(void)
   ASSERT_EQ(g_stSpy.i64LastConvID, 100);
   ASSERT_TRUE(NULL != strstr(g_stSpy.acLastPrompt, "boss cross conv msg"));
   ASSERT_EQ(finish_turn_sync(g_stSpy.i64LastTurnID, 100, 10, "done"), DM_OK);
-  printf("  [PASS] TC-BF648-01 cross-conv auto -> 0 preempt, QUEUED, drains after natural finish\n");
+  printf(
+      "  [PASS] TC-BF648-01 cross-conv auto -> 0 preempt, QUEUED, drains after natural finish\n");
   return 0;
 }
 
@@ -535,8 +536,9 @@ static int tc_bf648_05_priority_drain_order(void)
       (long long)i64Now, (long long)i64Now, (long long)i64Now, (long long)i64Now,
       (long long)i64Now);
   ASSERT_EQ(exec_sql_sync(acSql), DM_OK);
-  ASSERT_EQ(send_msg_ex(200, "human", 0, "@Core10 GROUP_HUMAN_Q", NULL, BF_DELIVERY_AUTO, &stGrpHum),
-            DM_OK);
+  ASSERT_EQ(
+      send_msg_ex(200, "human", 0, "@Core10 GROUP_HUMAN_Q", NULL, BF_DELIVERY_AUTO, &stGrpHum),
+      DM_OK);
   ASSERT_EQ(send_msg_ex(100, "human", 0, "DM_HUMAN_Q", NULL, BF_DELIVERY_AUTO, &stDmHum), DM_OK);
 
   g_stSpy.u32DispCnt = 0u;
@@ -668,13 +670,36 @@ static int tc_bf648_08_non_done_and_cancel_drain_cross_conv(void)
 {
   bf_chat_msg_send_out_st stA, stSameQ, stCrossQ;
 
+  /* BF-845 F2 + BF-1162: status="error" locks out same-conv QUEUED and cross-conv non-dm_human
+   * (dm_bot 101), while cross-conv dm_human (100) drains via error_dm_human_drain */
+  ASSERT_EQ(reset_runtime_tables(), 0);
+  ASSERT_EQ(send_msg_ex(200, "human", 0, "@Core10 convA err lockout", NULL, BF_DELIVERY_AUTO, &stA),
+            DM_OK);
+  ASSERT_EQ(
+      send_msg_ex(200, "human", 0, "@Core10 same conv stay Q", NULL, BF_DELIVERY_QUEUE, &stSameQ),
+      DM_OK);
+  ASSERT_EQ(send_msg_ex(101, "bot", 11, "dm_bot stay Q on err", NULL, BF_DELIVERY_QUEUE, &stCrossQ),
+            DM_OK);
+  g_stSpy.u32DispCnt = 0u;
+  ASSERT_EQ(finish_turn_sync(stA.i64TurnID, 200, 10, "error"), DM_OK);
+  pump_ms(80u);
+  ASSERT_EQ(g_stSpy.u32DispCnt, 0u);
+  ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_msg WHERE conv_id=200 AND "
+                           "queue_state='QUEUED';"),
+            1);
+  ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_unread_pending WHERE conv_id=101 AND "
+                           "bot_id=10 AND consumed_turn_id=0;"),
+            1);
+
+  /* Cross-conv dm_human (100) DOES drain on non-dm_human error while same-conv (200) stays QUEUED
+   */
   ASSERT_EQ(reset_runtime_tables(), 0);
   ASSERT_EQ(send_msg_ex(200, "human", 0, "@Core10 convA err run", NULL, BF_DELIVERY_AUTO, &stA),
             DM_OK);
   ASSERT_EQ(
       send_msg_ex(200, "human", 0, "@Core10 same conv stay Q", NULL, BF_DELIVERY_QUEUE, &stSameQ),
       DM_OK);
-  ASSERT_EQ(send_msg_ex(100, "human", 0, "cross conv drain on err", NULL, BF_DELIVERY_AUTO,
+  ASSERT_EQ(send_msg_ex(100, "human", 0, "cross dm_human drain on err", NULL, BF_DELIVERY_AUTO,
                         &stCrossQ),
             DM_OK);
   g_stSpy.u32DispCnt = 0u;
@@ -682,20 +707,44 @@ static int tc_bf648_08_non_done_and_cancel_drain_cross_conv(void)
   pump_ms(80u);
   ASSERT_EQ(g_stSpy.u32DispCnt, 1u);
   ASSERT_EQ(g_stSpy.i64LastConvID, 100);
-  ASSERT_TRUE(NULL != strstr(g_stSpy.acLastPrompt, "cross conv drain on err"));
+  ASSERT_TRUE(NULL != strstr(g_stSpy.acLastPrompt, "cross dm_human drain on err"));
+  ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_msg WHERE conv_id=200 AND "
+                           "queue_state='QUEUED';"),
+            1);
+  ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_msg WHERE conv_id=100 AND "
+                           "queue_state='QUEUED';"),
+            0);
+
+  /* status="aborted": drains cross-conv while keeping same-conv QUEUED */
+  ASSERT_EQ(reset_runtime_tables(), 0);
+  ASSERT_EQ(send_msg_ex(200, "human", 0, "@Core10 convA abort run", NULL, BF_DELIVERY_AUTO, &stA),
+            DM_OK);
+  ASSERT_EQ(send_msg_ex(200, "human", 0, "@Core10 same conv stay Q abort", NULL, BF_DELIVERY_QUEUE,
+                        &stSameQ),
+            DM_OK);
+  ASSERT_EQ(
+      send_msg_ex(100, "human", 0, "cross conv drain on abort", NULL, BF_DELIVERY_AUTO, &stCrossQ),
+      DM_OK);
+  g_stSpy.u32DispCnt = 0u;
+  ASSERT_EQ(finish_turn_sync(stA.i64TurnID, 200, 10, "aborted"), DM_OK);
+  pump_ms(80u);
+  ASSERT_EQ(g_stSpy.u32DispCnt, 1u);
+  ASSERT_EQ(g_stSpy.i64LastConvID, 100);
+  ASSERT_TRUE(NULL != strstr(g_stSpy.acLastPrompt, "cross conv drain on abort"));
   ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_msg WHERE conv_id=200 AND "
                            "queue_state='QUEUED';"),
             1);
 
+  /* cancel_turn_sync (status="cancelled"): drains cross-conv while keeping same-conv QUEUED */
   ASSERT_EQ(reset_runtime_tables(), 0);
   ASSERT_EQ(send_msg_ex(200, "human", 0, "@Core10 convA stop run", NULL, BF_DELIVERY_AUTO, &stA),
             DM_OK);
   ASSERT_EQ(
       send_msg_ex(200, "human", 0, "@Core10 same conv stay Q2", NULL, BF_DELIVERY_QUEUE, &stSameQ),
       DM_OK);
-  ASSERT_EQ(send_msg_ex(100, "human", 0, "cross conv drain on stop", NULL, BF_DELIVERY_AUTO,
-                        &stCrossQ),
-            DM_OK);
+  ASSERT_EQ(
+      send_msg_ex(100, "human", 0, "cross conv drain on stop", NULL, BF_DELIVERY_AUTO, &stCrossQ),
+      DM_OK);
   g_stSpy.u32DispCnt = 0u;
   ASSERT_EQ(cancel_turn_sync(stA.i64TurnID, 10), DM_OK);
   pump_ms(80u);
@@ -705,7 +754,7 @@ static int tc_bf648_08_non_done_and_cancel_drain_cross_conv(void)
   ASSERT_EQ(query_i64_sync("SELECT COUNT(1) FROM chat_msg WHERE conv_id=200 AND "
                            "queue_state='QUEUED';"),
             1);
-  printf("  [PASS] TC-BF648-08 error & manual Stop(5380) drain cross-conv, keep same-conv QUEUED\n");
+  printf("  [PASS] TC-BF648-08 error lockout (0 drain) + aborted/Stop(5380) drain cross-conv\n");
   return 0;
 }
 
@@ -890,7 +939,10 @@ static int tc_bf674_01_04_cross_conv_interrupt_and_guards(void)
   pump_until(&stRpc.iPending, 2000u);
   ASSERT_EQ(stRpc.iRc, DM_OK);
   ASSERT_TRUE(NULL != strstr(stRpc.acJson, "\"actual_delivery_mode\":\"interrupted\""));
-  ASSERT_TRUE(NULL != strstr(stRpc.acJson, "\"queue_state\":\"QUEUED\""));
+  ASSERT_TRUE(NULL != strstr(stRpc.acJson, "\"effective_queue_state\":\"DISPATCHED\""));
+  ASSERT_TRUE(NULL != strstr(stRpc.acJson, "\"queue_state\":\"DISPATCHED\""));
+  ASSERT_TRUE(NULL != strstr(stRpc.acJson, "\"can_withdraw\":false"));
+  ASSERT_TRUE(NULL != strstr(stRpc.acJson, "\"can_promote\":false"));
   ASSERT_EQ(g_stSpy.u32InterruptCnt, 1u);
   ASSERT_EQ(g_stSpy.i64LastInterruptTurnID, stAct.i64TurnID);
   ASSERT_EQ(g_stSpy.i64LastInterruptConvID, 100);
@@ -1053,7 +1105,8 @@ static int tc_bf675_01_04_promote_branches_and_exact_single(void)
   pump_ms(60u);
   if (g_stSpy.i64LastTurnID > 0)
     (void)finish_turn_sync(g_stSpy.i64LastTurnID, 100, 10, "done");
-  printf("  [PASS] TC-BF675-01..04 promote IDLE/steer/steer-fail-chain/interrupt+bExactSingleOnly\n");
+  printf(
+      "  [PASS] TC-BF675-01..04 promote IDLE/steer/steer-fail-chain/interrupt+bExactSingleOnly\n");
   return 0;
 }
 
@@ -1089,7 +1142,8 @@ static int tc_bf675_05_08_errors_double_click_and_uid_cas(void)
   if (g_stSpy.i64LastTurnID > 0)
     (void)finish_turn_sync(g_stSpy.i64LastTurnID, 100, 10, "done");
 
-  /* TC-BF675-07: Branch 3 4-window rapid double-click race guard -> DM_BUSY, retryable after clear */
+  /* TC-BF675-07: Branch 3 4-window rapid double-click race guard -> DM_BUSY, retryable after clear
+   */
   ASSERT_EQ(reset_runtime_tables(), 0);
   g_stSpy.bCanSteer = DM_FALSE;
   ASSERT_EQ(send_msg_ex(100, "human", 0, "RACE_ACT", NULL, BF_DELIVERY_AUTO, &stAct), DM_OK);
@@ -1175,10 +1229,9 @@ static int tc_bf661_01_02_dispatched_turn_uid_and_requeued_push(void)
 
 int main(void)
 {
-  char acDir[256], acDb[320], acSeed[2048];
-  bf_biz_workspace_hooks_st stWs = {.pcLocalDeviceID = "dev-local",
-                                    .pcLocalOs = dm_os_platform_tag(),
-                                    .pcBackupDir = acDir};
+  char acDir[BF_TEST_DB_PATH_CAP], acDb[576], acSeed[2048];
+  bf_biz_workspace_hooks_st stWs = {
+      .pcLocalDeviceID = "dev-local", .pcLocalOs = dm_os_platform_tag(), .pcBackupDir = acDir};
   bf_biz_chat_hooks_st stHooks = {.pcLocalDeviceID = "dev-local", .u32QueueMaxPerConv = 3u};
   bf_api_local_rpc_opt_st stRpcOpt = {.pcLocalDeviceID = "dev-local", .pcDataDir = acDir};
   dfx_cap_st stDfx = {0};
@@ -1189,9 +1242,7 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf648_test_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf648", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/chat.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);

@@ -36,17 +36,30 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 #include <dm/sha256.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
+
+static int test__bf714_create_symlink(const char *pcTarget, const char *pcLink)
+{
+#ifdef _WIN32
+  return CreateSymbolicLinkA(pcLink, pcTarget, 0x2u) ? 0 : -1;
+#else
+  return symlink(pcTarget, pcLink);
+#endif
+}
 
 #define ASSERT_TRUE(cond)                                                                          \
   do                                                                                               \
@@ -532,7 +545,10 @@ static int run_mcp_tests(dm_in const char *pcBaseDir, dm_in uint16 u16Port,
   ASSERT_EQ(dm_fs_write_atomic(acNewF, "rollback-new-blob", 17u, 0600), DM_OK);
   ASSERT_EQ(dm_fs_write_atomic(acEmpty, "", 0u, 0600), DM_OK);
   ASSERT_EQ(dm_fs_write_atomic(acOutF, "outside-secret", 14u, 0600), DM_OK);
-  ASSERT_EQ(symlink(acOutF, acSym), 0);
+  bool_t bHaveSym = (0 == test__bf714_create_symlink(acOutF, acSym)) ? DM_TRUE : DM_FALSE;
+#ifndef _WIN32
+  ASSERT_TRUE(DM_TRUE == bHaveSym);
+#endif
 
   (void)snprintf(acSql, sizeof(acSql),
                  "INSERT INTO dev_proj_workspace(proj_uid,device_id,local_work_dir,updated_ms) "
@@ -592,13 +608,16 @@ static int run_mcp_tests(dm_in const char *pcBaseDir, dm_in uint16 u16Port,
                  acOutF);
   ASSERT_EQ(mcp_post(u16Port, pcTok1, acBody, &iHttp, acResp, sizeof(acResp)), DM_OK);
   ASSERT_EQ(iHttp, 403);
-  (void)snprintf(acBody, sizeof(acBody),
-                 "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{"
-                 "\"name\":\"botflow_chat_send\",\"arguments\":{\"conv_id\":1001,"
-                 "\"attachments\":[\"%s\"]}}}",
-                 acSym);
-  ASSERT_EQ(mcp_post(u16Port, pcTok1, acBody, &iHttp, acResp, sizeof(acResp)), DM_OK);
-  ASSERT_EQ(iHttp, 403);
+  if (DM_TRUE == bHaveSym)
+  {
+    (void)snprintf(acBody, sizeof(acBody),
+                   "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{"
+                   "\"name\":\"botflow_chat_send\",\"arguments\":{\"conv_id\":1001,"
+                   "\"attachments\":[\"%s\"]}}}",
+                   acSym);
+    ASSERT_EQ(mcp_post(u16Port, pcTok1, acBody, &iHttp, acResp, sizeof(acResp)), DM_OK);
+    ASSERT_EQ(iHttp, 403);
+  }
   ASSERT_EQ(query_i64("SELECT COUNT(*) FROM chat_msg;"), i64MsgBefore);
 
   /* (4) >8 items -> 400; 0B file -> rejected; non-member bot -> 403 */
@@ -729,9 +748,7 @@ int main(void)
   dm_mem_tag_init();
   dm_log_set_console(0);
   ASSERT_EQ(dm_link_init(), DM_OK);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf714_mcp_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf714_mcp", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/bf714.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);

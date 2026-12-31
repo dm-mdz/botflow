@@ -386,6 +386,359 @@ int bf_chat_msg_search(dm_in int64 i64ProjID, dm_in int64 i64ConvID, dm_in const
 
 /* ======================== 5. chat.msg.continue & turn finish/cancel ======================== */
 
+static bool_t bf_chat__is_hex_char(dm_in char c)
+{
+  return (((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f')) || ((c >= 'A') && (c <= 'F')))
+             ? DM_TRUE
+             : DM_FALSE;
+}
+
+static bool_t bf_chat__parse_canonical_turn_uid(dm_in const char *pcUid,
+                                                dm_out char *pcOriginDevOut, dm_in size_t uDevCap)
+{
+  const char *pcC1 = NULL;
+  const char *pcC2 = NULL;
+  const char *pcC3 = NULL;
+  const char *pcP = NULL;
+  size_t uDevLen = 0u;
+  size_t uUuidLen = 0u;
+  size_t uI = 0u;
+
+  if ((NULL == pcUid) || (NULL == pcOriginDevOut) || (uDevCap < 2u))
+  {
+    return DM_FALSE;
+  }
+  pcOriginDevOut[0] = '\0';
+  pcC1 = strchr(pcUid, ':');
+  if ((NULL == pcC1) || (pcC1 == pcUid))
+  {
+    return DM_FALSE;
+  }
+  uDevLen = (size_t)(pcC1 - pcUid);
+  if (uDevLen >= uDevCap)
+  {
+    return DM_FALSE;
+  }
+  pcC2 = strchr(pcC1 + 1, ':');
+  if ((NULL == pcC2) || (pcC2 == pcC1 + 1))
+  {
+    return DM_FALSE;
+  }
+  for (pcP = pcC1 + 1; pcP < pcC2; pcP++)
+  {
+    if ((*pcP < '0') || (*pcP > '9'))
+    {
+      return DM_FALSE;
+    }
+  }
+  pcC3 = strchr(pcC2 + 1, ':');
+  if ((NULL == pcC3) || (pcC3 == pcC2 + 1))
+  {
+    return DM_FALSE;
+  }
+  for (pcP = pcC2 + 1; pcP < pcC3; pcP++)
+  {
+    if ((*pcP < '0') || (*pcP > '9'))
+    {
+      return DM_FALSE;
+    }
+  }
+  pcP = pcC3 + 1;
+  uUuidLen = strlen(pcP);
+  if (36u != uUuidLen)
+  {
+    return DM_FALSE;
+  }
+  for (uI = 0u; uI < 36u; uI++)
+  {
+    if ((8u == uI) || (13u == uI) || (18u == uI) || (23u == uI))
+    {
+      if ('-' != pcP[uI])
+      {
+        return DM_FALSE;
+      }
+    }
+    else if (DM_FALSE == bf_chat__is_hex_char(pcP[uI]))
+    {
+      return DM_FALSE;
+    }
+  }
+  memcpy(pcOriginDevOut, pcUid, uDevLen);
+  pcOriginDevOut[uDevLen] = '\0';
+  return DM_TRUE;
+}
+
+static bool_t bf_chat__db_is_known_cluster_dev(dm_in dm_db_st *pstDb,
+                                               dm_in const bf_chat_rt_snap_st *pstSnap,
+                                               dm_in const char *pcDev)
+{
+  dm_stmt_st *pstS = NULL;
+  uint32 u32I = 0u;
+  bool_t bFound = DM_FALSE;
+
+  if ((NULL == pcDev) || ('\0' == pcDev[0]))
+  {
+    return DM_FALSE;
+  }
+  if (NULL != pstSnap)
+  {
+    for (u32I = 0u; u32I < pstSnap->u32DevCount; u32I++)
+    {
+      if (0 == strcmp(pstSnap->astDevs[u32I].acDeviceID, pcDev))
+      {
+        return DM_TRUE;
+      }
+    }
+  }
+  if ((NULL != pstDb) &&
+      (DM_OK ==
+       dm_db_prep(pstDb, "SELECT 1 FROM chat_bot WHERE exec_device_id=?1 LIMIT 1;", &pstS)))
+  {
+    (void)dm_db_bind_text(pstS, 1, pcDev, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      bFound = DM_TRUE;
+    }
+    dm_db_finalize(pstS);
+  }
+  return bFound;
+}
+
+static bool_t bf_chat__db_exists_newer_turn_or_msg(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                                   dm_in int64 i64RefMs, dm_in int64 i64RefSeq,
+                                                   dm_in const char *pcTargetTurnUid)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bSuperseded = DM_FALSE;
+
+  if ((i64RefMs > 0) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "SELECT 1 FROM chat_turn WHERE conv_id=?1 AND started_ms > ?2 LIMIT 1;",
+                           &pstS)))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64ConvID);
+    (void)dm_db_bind_int64(pstS, 2, i64RefMs);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      bSuperseded = DM_TRUE;
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if (DM_TRUE == bSuperseded)
+  {
+    return DM_TRUE;
+  }
+  if (i64RefSeq > 0)
+  {
+    if (DM_OK == dm_db_prep(pstDb,
+                            "SELECT 1 FROM chat_msg WHERE conv_id=?1 AND conv_seq > ?2 "
+                            "AND turn_uid != '' AND turn_uid != ?3 LIMIT 1;",
+                            &pstS))
+    {
+      (void)dm_db_bind_int64(pstS, 1, i64ConvID);
+      (void)dm_db_bind_int64(pstS, 2, i64RefSeq);
+      (void)dm_db_bind_text(pstS, 3, pcTargetTurnUid, -1);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        bSuperseded = DM_TRUE;
+      }
+      dm_db_finalize(pstS);
+    }
+  }
+  else if (i64RefMs > 0)
+  {
+    if (DM_OK == dm_db_prep(pstDb,
+                            "SELECT 1 FROM chat_msg WHERE conv_id=?1 AND created_ms > ?2 "
+                            "AND turn_uid != '' AND turn_uid != ?3 LIMIT 1;",
+                            &pstS))
+    {
+      (void)dm_db_bind_int64(pstS, 1, i64ConvID);
+      (void)dm_db_bind_int64(pstS, 2, i64RefMs);
+      (void)dm_db_bind_text(pstS, 3, pcTargetTurnUid, -1);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        bSuperseded = DM_TRUE;
+      }
+      dm_db_finalize(pstS);
+    }
+  }
+  return bSuperseded;
+}
+
+bool_t bf_chat__db_target_turn_superseded(dm_in dm_db_st *pstDb,
+                                          dm_in const bf_chat_rt_snap_st *pstSnap,
+                                          dm_in int64 i64ConvID, dm_in const char *pcTargetTurnUid)
+{
+  dm_stmt_st *pstS = NULL;
+  int64 i64TargetID = 0;
+  int64 i64MsgCreatedMs = 0;
+  int64 i64MsgSeq = 0;
+  char acOriginDev[BF_CHAT_DEV_CAP];
+  bool_t bSuperseded = DM_FALSE;
+
+  if ((NULL == pstDb) || (i64ConvID <= 0) || (NULL == pcTargetTurnUid) ||
+      ('\0' == pcTargetTurnUid[0]))
+  {
+    return DM_FALSE;
+  }
+  /* Tier 1 (fast path): exact match in Primary-local chat_turn */
+  if (DM_OK ==
+      dm_db_prep(pstDb, "SELECT id FROM chat_turn WHERE conv_id=?1 AND turn_uid=?2;", &pstS))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64ConvID);
+    (void)dm_db_bind_text(pstS, 2, pcTargetTurnUid, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      i64TargetID = dm_db_col_int64(pstS, 0);
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if (i64TargetID > 0)
+  {
+    if (DM_OK ==
+        dm_db_prep(pstDb, "SELECT 1 FROM chat_turn WHERE conv_id=?1 AND id > ?2 LIMIT 1;", &pstS))
+    {
+      (void)dm_db_bind_int64(pstS, 1, i64ConvID);
+      (void)dm_db_bind_int64(pstS, 2, i64TargetID);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        bSuperseded = DM_TRUE;
+      }
+      dm_db_finalize(pstS);
+    }
+    return bSuperseded;
+  }
+  /* Tier 2 (BF-1135): cross-Primary failover synced chat_msg fallback */
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT COALESCE(MAX(created_ms),0), COALESCE(MAX(conv_seq),0) "
+                          "FROM chat_msg WHERE conv_id=?1 AND turn_uid=?2;",
+                          &pstS))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64ConvID);
+    (void)dm_db_bind_text(pstS, 2, pcTargetTurnUid, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      i64MsgCreatedMs = dm_db_col_int64(pstS, 0);
+      i64MsgSeq = dm_db_col_int64(pstS, 1);
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if ((i64MsgCreatedMs > 0) || (i64MsgSeq > 0))
+  {
+    return bf_chat__db_exists_newer_turn_or_msg(pstDb, i64ConvID, i64MsgCreatedMs, i64MsgSeq,
+                                                pcTargetTurnUid);
+  }
+  /* Tier 3 (BF-1135): failover unsynced chat_msg fallback (strict PEER-attested guard) */
+  if ((NULL == pstSnap) || ('\0' == pstSnap->acLocalDeviceID[0]) ||
+      (pstSnap->i64TargetTurnStartedMs <= 0))
+  {
+    return DM_TRUE;
+  }
+  if (DM_FALSE ==
+      bf_chat__parse_canonical_turn_uid(pcTargetTurnUid, acOriginDev, sizeof(acOriginDev)))
+  {
+    return DM_TRUE;
+  }
+  if (0 == strcmp(acOriginDev, pstSnap->acLocalDeviceID))
+  {
+    return DM_TRUE;
+  }
+  if (DM_FALSE == bf_chat__db_is_known_cluster_dev(pstDb, pstSnap, acOriginDev))
+  {
+    return DM_TRUE;
+  }
+  return bf_chat__db_exists_newer_turn_or_msg(pstDb, i64ConvID, pstSnap->i64TargetTurnStartedMs, 0,
+                                              pcTargetTurnUid);
+}
+
+typedef struct turn_started_ms_job
+{
+  int64 i64ConvID;
+  char acTargetTurnUid[128];
+  int64 i64StartedMs;
+  bf_chat_id_cb pfDone;
+  void *pvUser;
+} turn_started_ms_job_st;
+
+static void bf_chat__turn_started_ms_done(dm_in int iRc, dm_io void *pvUser)
+{
+  turn_started_ms_job_st *pstJ = (turn_started_ms_job_st *)pvUser;
+  if (NULL != pstJ->pfDone)
+  {
+    pstJ->pfDone(iRc, pstJ->i64StartedMs, NULL, pstJ->pvUser);
+  }
+  dm_free_tag(pstJ);
+}
+
+static int bf_chat__turn_started_ms_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  turn_started_ms_job_st *pstJ = (turn_started_ms_job_st *)pvUser;
+  dm_stmt_st *pstS = NULL;
+
+  pstJ->i64StartedMs = 0;
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT started_ms FROM chat_turn "
+                          "WHERE conv_id=?1 AND turn_uid=?2 ORDER BY id DESC LIMIT 1;",
+                          &pstS))
+  {
+    (void)dm_db_bind_int64(pstS, 1, pstJ->i64ConvID);
+    (void)dm_db_bind_text(pstS, 2, pstJ->acTargetTurnUid, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      pstJ->i64StartedMs = dm_db_col_int64(pstS, 0);
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if (pstJ->i64StartedMs <= 0)
+  {
+    if (DM_OK == dm_db_prep(pstDb,
+                            "SELECT COALESCE(MAX(created_ms),0) FROM chat_msg "
+                            "WHERE conv_id=?1 AND turn_uid=?2;",
+                            &pstS))
+    {
+      (void)dm_db_bind_int64(pstS, 1, pstJ->i64ConvID);
+      (void)dm_db_bind_text(pstS, 2, pstJ->acTargetTurnUid, -1);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        pstJ->i64StartedMs = dm_db_col_int64(pstS, 0);
+      }
+      dm_db_finalize(pstS);
+    }
+  }
+  return DM_OK;
+}
+
+int bf_chat_turn_get_started_ms_async(dm_in int64 i64ConvID, dm_in const char *pcTargetTurnUid,
+                                      dm_in bf_chat_id_cb pfDone, dm_io void *pvUser)
+{
+  turn_started_ms_job_st *pstJ = NULL;
+  int iRc = DM_OK;
+
+  if ((i64ConvID <= 0) || (NULL == pcTargetTurnUid) || ('\0' == pcTargetTurnUid[0]))
+  {
+    return DM_INVALID;
+  }
+  pstJ = (turn_started_ms_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstJ)
+  {
+    return DM_ALLOC;
+  }
+  pstJ->i64ConvID = i64ConvID;
+  bf_chat__copy_str(pstJ->acTargetTurnUid, sizeof(pstJ->acTargetTurnUid), pcTargetTurnUid);
+  pstJ->pfDone = pfDone;
+  pstJ->pvUser = pvUser;
+  iRc = dm_db_submit(bf_chat__turn_started_ms_db_job, bf_chat__turn_started_ms_done, pstJ);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstJ);
+  }
+  return iRc;
+}
+
 typedef struct continue_job
 {
   int64 i64ConvID;
@@ -531,9 +884,10 @@ static int bf_chat__msg_continue_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUse
   return iRc;
 }
 
-int bf_chat_msg_continue_ex(dm_in int64 i64ConvID, dm_in int64 i64BotID,
-                            dm_in const char *pcTargetTurnUidOpt, dm_in bf_chat_dispatch_cb pfDone,
-                            dm_io void *pvUser)
+int bf_chat_msg_continue_with_ts(dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                 dm_in const char *pcTargetTurnUidOpt,
+                                 dm_in int64 i64TargetStartedMs, dm_in bf_chat_dispatch_cb pfDone,
+                                 dm_io void *pvUser)
 {
   continue_job_st *pstJ = NULL;
   int iRc = DM_OK;
@@ -554,6 +908,10 @@ int bf_chat_msg_continue_ex(dm_in int64 i64ConvID, dm_in int64 i64BotID,
     bf_chat__copy_str(pstJ->acTargetTurnUid, sizeof(pstJ->acTargetTurnUid), pcTargetTurnUidOpt);
   }
   bf_chat__snap_capture(&pstJ->stSnap, i64BotID);
+  if (i64TargetStartedMs > 0)
+  {
+    pstJ->stSnap.i64TargetTurnStartedMs = i64TargetStartedMs;
+  }
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
   iRc = dm_db_submit(bf_chat__msg_continue_db_job, bf_chat__continue_done, pstJ);
@@ -564,8 +922,15 @@ int bf_chat_msg_continue_ex(dm_in int64 i64ConvID, dm_in int64 i64BotID,
   return iRc;
 }
 
+int bf_chat_msg_continue_ex(dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                            dm_in const char *pcTargetTurnUidOpt, dm_in bf_chat_dispatch_cb pfDone,
+                            dm_io void *pvUser)
+{
+  return bf_chat_msg_continue_with_ts(i64ConvID, i64BotID, pcTargetTurnUidOpt, 0, pfDone, pvUser);
+}
+
 int bf_chat_msg_continue(dm_in int64 i64ConvID, dm_in int64 i64BotID,
                          dm_in bf_chat_dispatch_cb pfDone, dm_io void *pvUser)
 {
-  return bf_chat_msg_continue_ex(i64ConvID, i64BotID, NULL, pfDone, pvUser);
+  return bf_chat_msg_continue_with_ts(i64ConvID, i64BotID, NULL, 0, pfDone, pvUser);
 }

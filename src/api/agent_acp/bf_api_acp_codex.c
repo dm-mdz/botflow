@@ -81,7 +81,7 @@ int bf_acp__codex_send_initialize(dm_io bf_acp_proc_st *pstProc)
   pstProc->u64InitReqID = g_stAcpMgr.u64NextRpcID++;
   iN = snprintf(acReq, sizeof(acReq),
                 "{\"jsonrpc\":\"2.0\",\"id\":%llu,\"method\":\"initialize\",\"params\":{"
-                "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.0.0\"},"
+                "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.1.0\"},"
                 "\"capabilities\":{\"experimentalApi\":true}}}",
                 (unsigned long long)pstProc->u64InitReqID);
   if ((iN <= 0) || ((size_t)iN >= sizeof(acReq)))
@@ -144,6 +144,13 @@ static int bf_acp__codex_append_mcp_config(dm_io char **ppcBuf, dm_io size_t *pu
   if (DM_OK == iRc)
   {
     iRc = bf_acp__append_ext_mcp_codex(&pcInner, &uInnerLen, &uInnerCap, pstSlot, &u32Emitted);
+    if (DM_OK != iRc)
+    {
+      BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "CODEX_MCP_BIND_DENIED",
+                                    .i64BotID = pstSlot->i64BotID,
+                                    .u32SlotID = pstSlot->u32SlotID}),
+                  "role=%lld rc=%d", (long long)pstSlot->i64RoleID, iRc);
+    }
   }
   if (DM_OK == iRc)
   {
@@ -784,7 +791,11 @@ static void bf_acp__codex_parse_token_usage(dm_io bf_acp_slot_st *pstSlot,
   int64 i64Out = dm_json_int(pstRoot, "/params/tokenUsage/last/outputTokens", -1);
   int64 i64LastTotal = dm_json_int(pstRoot, "/params/tokenUsage/last/totalTokens", -1);
   int64 i64Win = dm_json_int(pstRoot, "/params/tokenUsage/modelContextWindow", -1);
+  int64 i64TotIn = dm_json_int(pstRoot, "/params/tokenUsage/total/inputTokens", -1);
+  int64 i64TotOut = dm_json_int(pstRoot, "/params/tokenUsage/total/outputTokens", -1);
+  int64 i64TotSum = dm_json_int(pstRoot, "/params/tokenUsage/total/totalTokens", -1);
   bool_t bHasLast = ((i64In >= 0) || (i64Out >= 0) || (i64LastTotal >= 0)) ? DM_TRUE : DM_FALSE;
+  bool_t bHasTotal = ((i64TotIn >= 0) || (i64TotOut >= 0) || (i64TotSum >= 0)) ? DM_TRUE : DM_FALSE;
   bool_t bExplicitZeroWin = (0 == i64Win) ? DM_TRUE : DM_FALSE;
   uint64 u64CacheRead = 0u;
   uint64 u64CacheCreate = 0u;
@@ -792,7 +803,7 @@ static void bf_acp__codex_parse_token_usage(dm_io bf_acp_slot_st *pstSlot,
   uint64 u64Used = 0u;
   uint32 u32Pct = 0u;
 
-  /* R5-4: 仅取 tokenUsage.last 作为当前上下文窗口快照，严禁回退读累计总和 tokenUsage.total */
+  /* BF-689: tokenUsage.last 专用于当前上下文窗口快照；tokenUsage.total 差分专用于轮次累计计费 */
   if (DM_TRUE == bHasLast)
   {
     u64CacheRead = dm_json_u64(pstRoot, "/params/tokenUsage/last/cachedInputTokens", 0u);
@@ -807,6 +818,20 @@ static void bf_acp__codex_parse_token_usage(dm_io bf_acp_slot_st *pstSlot,
     uint64 u64W = (uint64)i64Win;
     uint64 u64Calc = (u64Used >= u64W) ? 100u : ((u64Used * 100u) / u64W);
     u32Pct = (uint32)((u64Calc > 100u) ? 100u : u64Calc);
+  }
+  if ((DM_TRUE == bHasTotal) && (NULL != pstSlot))
+  {
+    bf_acp_billing_counters_st stCurTot;
+    memset(&stCurTot, 0, sizeof(stCurTot));
+    stCurTot.u64In = (i64TotIn > 0) ? (uint64)i64TotIn : 0u;
+    stCurTot.u64Out = (i64TotOut > 0) ? (uint64)i64TotOut : 0u;
+    stCurTot.u64CacheRead = dm_json_u64(pstRoot, "/params/tokenUsage/total/cachedInputTokens", 0u);
+    stCurTot.u64CacheCreate =
+        dm_json_u64(pstRoot, "/params/tokenUsage/total/cacheWriteInputTokens", 0u);
+    stCurTot.u64Reasoning =
+        dm_json_u64(pstRoot, "/params/tokenUsage/total/reasoningOutputTokens", 0u);
+    stCurTot.u64Total = (i64TotSum > 0) ? (uint64)i64TotSum : (stCurTot.u64In + stCurTot.u64Out);
+    bf_acp__billing_ingest_total(pstSlot, pstOut->acSessionID, &stCurTot);
   }
 
   pstOut->eKind = BF_ACP_U_USAGE;

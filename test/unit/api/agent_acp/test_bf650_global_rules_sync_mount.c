@@ -21,6 +21,7 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/log.h>
@@ -130,8 +131,8 @@ static void t_on_rules(dm_in int iRc, dm_in const bf_chat_global_rules_st *pstRu
   }
 }
 
-static int t_rules_set_sync(const char *pcContent, size_t uLen, int64 i64ExpRev,
-                            const char *pcBy, bf650_rules_wait_st *pstW)
+static int t_rules_set_sync(const char *pcContent, size_t uLen, int64 i64ExpRev, const char *pcBy,
+                            bf650_rules_wait_st *pstW)
 {
   int iRc = DM_OK;
   uint32 u32I = 0u;
@@ -186,8 +187,7 @@ static void t_on_rpc(dm_in int iRc, dm_in const char *pcRespJson, dm_in size_t u
   }
 }
 
-static int t_rpc_call(uint32 u32Role, uint32 u32LinkID, const char *pcJson,
-                      bf650_rpc_wait_st *pstW)
+static int t_rpc_call(uint32 u32Role, uint32 u32LinkID, const char *pcJson, bf650_rpc_wait_st *pstW)
 {
   int iRc = DM_OK;
   uint32 u32I = 0u;
@@ -345,9 +345,8 @@ static int tc_bf650_02_lww_sync_64k_and_after_commit(void)
   CHECK(NULL != pcBig);
   for (uI = 0u; uI < BF_GLOBAL_RULES_MAX_BYTES; uI++)
   {
-    pcBig[uI] = (0u == (uI % 4u))
-                    ? '"'
-                    : ((1u == (uI % 4u)) ? '\\' : ((2u == (uI % 4u)) ? '\n' : 'A'));
+    pcBig[uI] =
+        (0u == (uI % 4u)) ? '"' : ((1u == (uI % 4u)) ? '\\' : ((2u == (uI % 4u)) ? '\n' : 'A'));
   }
   pcBig[BF_GLOBAL_RULES_MAX_BYTES] = '\0';
   CHECK_EQ(t_rules_set_sync(pcBig, BF_GLOBAL_RULES_MAX_BYTES, 0, "dev-a", &stW), DM_OK);
@@ -411,8 +410,8 @@ static int tc_bf650_03_04_merge_bom_crlf_dao_and_malformed(void)
   /* Rev update replaces ONLY BotFlow block */
   CHECK_EQ(bf_acp_rules_merge_block(pcM1, uL1, "global v2", 9u, 2, &pcM2, &uL2, &bChg), DM_OK);
   CHECK_EQ(bChg, DM_TRUE);
-  CHECK((0 == memcmp(pcM2, acOrig, sizeof(acOrig) - 1u)) &&
-        (NULL != strstr(pcM2, "rev=2")) && (NULL == strstr(pcM2, "global line 1")));
+  CHECK((0 == memcmp(pcM2, acOrig, sizeof(acOrig) - 1u)) && (NULL != strstr(pcM2, "rev=2")) &&
+        (NULL == strstr(pcM2, "global line 1")));
 
   /* Empty content strips ONLY BotFlow block, restoring BOM+CRLF+dao verbatim */
   CHECK_EQ(bf_acp_rules_merge_block(pcM2, uL2, "", 0u, 3, &pcM3, &uL3, &bChg), DM_OK);
@@ -444,7 +443,9 @@ static int tc_bf650_03_04_merge_bom_crlf_dao_and_malformed(void)
   CHECK_EQ(bf_chat_global_rules_validate_and_scan("x\n<!-- botflow:agents:end -->\n", 30u, acTag,
                                                   sizeof(acTag)),
            DM_INVALID);
-  CHECK_EQ(bf_chat_global_rules_validate_and_scan("bad\x01" "ctrl", 8u, acTag, sizeof(acTag)),
+  CHECK_EQ(bf_chat_global_rules_validate_and_scan("bad\x01"
+                                                  "ctrl",
+                                                  8u, acTag, sizeof(acTag)),
            DM_INVALID);
   printf("  [PASS] TC-BF650-03/04: BOM+CRLF+dao preserved & malformed/dup-end fail-closed\n");
   return 0;
@@ -553,19 +554,17 @@ static int tc_bf650_05_06_07_paths_denylist_and_symlinks(void)
 
 static int tc_bf650_08_secrets_allowlist_and_caps(void)
 {
-  static const char *const s_apcSecrets[] = {
-      "key sk-ant-abcdefghijklmnop1234",
-      "token ghp_0123456789abcdefghij",
-      "tailscale tskey-auth-k1234567890abcdef",
-      "Authorization: bearer AbCdEfGhIjKlMnOpQrStUvWxYz",
-      ("-----BEGIN " "RSA PRIVATE KEY-----\nMIIE...\n"),
-      "api_key: \"real_secret_value_12345678\"",
-      "{\"access_token\": \"tok_real_secret_987654321\"}"};
+  static const char *const s_apcSecrets[] = {"key sk-ant-abcdefghijklmnop1234",
+                                             "token ghp_0123456789abcdefghij",
+                                             "tailscale tskey-auth-k1234567890abcdef",
+                                             "Authorization: bearer AbCdEfGhIjKlMnOpQrStUvWxYz",
+                                             ("-----BEGIN "
+                                              "RSA PRIVATE KEY-----\nMIIE...\n"),
+                                             "api_key: \"real_secret_value_12345678\"",
+                                             "{\"access_token\": \"tok_real_secret_987654321\"}"};
   static const char *const s_apcSafe[] = {
-      "Use branch my-task-sk-123456789012345678901234 for work",
-      "api_key: <YOUR_KEY_HERE>",
-      "access_token=\"${API_KEY_ENV_VAR_LONG}\"",
-      "password=REDACTED_VALUE_1234567890"};
+      "Use branch my-task-sk-123456789012345678901234 for work", "api_key: <YOUR_KEY_HERE>",
+      "access_token=\"${API_KEY_ENV_VAR_LONG}\"", "password=REDACTED_VALUE_1234567890"};
   char acTag[32];
   char acRoot[320];
   char acCodex[360];
@@ -812,10 +811,7 @@ int main(void)
     bf_str_copy(acOldRoot, sizeof(acOldRoot), pcEnv);
   }
 
-  (void)snprintf(g_acBaseDir, sizeof(g_acBaseDir), "/tmp/bf_test_bf650_%u",
-                 (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(g_acBaseDir);
-  CHECK_EQ(dm_fs_mkdir_p(g_acBaseDir, 0755), DM_OK);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf650_rules", g_acBaseDir, sizeof(g_acBaseDir)), DM_OK);
 
   if (0 == iRc)
     iRc = tc_bf650_01_crud_cas_and_import_preserve();

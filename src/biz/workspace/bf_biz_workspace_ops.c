@@ -590,8 +590,9 @@ static int ws__proj_copy_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   bf_str_copy(pstJ->stRes.acProjUID, sizeof(pstJ->stRes.acProjUID), pstJ->acNewProjUID);
 
   iRc = dm_db_prep(pstDb,
-                   "INSERT OR REPLACE INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) "
-                   "VALUES(?1, ?2, ?3);",
+                   "INSERT INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) "
+                   "VALUES(?1, ?2, ?3) ON CONFLICT(proj_uid) DO UPDATE SET "
+                   "home_modules_json=excluded.home_modules_json, updated_ms=excluded.updated_ms;",
                    &pstStmt);
   if (DM_OK == iRc)
   {

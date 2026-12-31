@@ -39,6 +39,11 @@ extern "C"
 #define BF_VOICE_FALLBACK_MAX 8u
 #define BF_VOICE_POLICY_AUTO_FAILOVER "auto_failover"
 #define BF_VOICE_POLICY_PINNED "pinned"
+#define BF_VOICE_MIC_CAP 128u
+#define BF_VOICE_PAUSE_SHORT_DEFAULT_MS 1400u
+#define BF_VOICE_PAUSE_LONG_DEFAULT_MS 1200u
+#define BF_VOICE_SNR_ON_DEFAULT_DB 8.5f
+#define BF_VOICE_SNR_OFF_DEFAULT_DB 4.5f
 
 typedef struct bf_voice_asr_cfg
 {
@@ -51,6 +56,11 @@ typedef struct bf_voice_asr_cfg
   bool_t bHasApiKey;
   uint32 u32TimeoutMs;
   bool_t bFormatBullets;
+  char acPreferredMic[BF_VOICE_MIC_CAP];
+  uint32 u32PauseShortMs;
+  uint32 u32PauseLongMs;
+  float fSnrOnDb;
+  float fSnrOffDb;
   char acProxyDeviceID[BF_VOICE_DEV_ID_CAP];
   char acProxyPolicy[BF_VOICE_POLICY_CAP];
   char aacFallbackDeviceIDs[BF_VOICE_FALLBACK_MAX][BF_VOICE_DEV_ID_CAP];
@@ -74,6 +84,16 @@ typedef struct bf_voice_asr_cfg_patch
   uint32 u32TimeoutMs;
   bool_t bHasFormatBullets;
   bool_t bFormatBullets;
+  bool_t bHasPreferredMic;
+  const char *pcPreferredMic;
+  bool_t bHasPauseShortMs;
+  uint32 u32PauseShortMs;
+  bool_t bHasPauseLongMs;
+  uint32 u32PauseLongMs;
+  bool_t bHasSnrOnDb;
+  float fSnrOnDb;
+  bool_t bHasSnrOffDb;
+  float fSnrOffDb;
   bool_t bHasProxyDeviceID;
   const char *pcProxyDeviceID;
   bool_t bHasProxyPolicy;
@@ -118,6 +138,7 @@ typedef struct bf_voice_asr_transcribe_req
 typedef struct bf_voice_asr_transcribe_res
 {
   bool_t bOk;
+  bool_t bSkippedSilence;
   int32 i32HttpStatus;
   int64 i64LatencyMs;
   char acModel[BF_VOICE_MODEL_CAP];
@@ -157,10 +178,24 @@ int bf_voice_asr_vault_replica_apply(dm_in uint8 u8FrameFlags, dm_in const char 
 int bf_voice_asr_http_status_to_rc(dm_in int32 i32HttpStatus);
 void bf_voice_asr_local_ready_get(dm_out bool_t *pbReadyOut, dm_out int64 *pi64CheckedMsOut);
 
+typedef struct bf_voice_asr_pcm_req
+{
+  const int16 *pi16Samples;
+  size_t uSampleCount;
+  uint32 u32SampleRate;
+  const char *pcLanguageOpt;
+  const char *pcPromptOpt;
+  const char *pcEndpointUrlOpt;
+  bool_t bHasFormatBullets;
+  bool_t bFormatBullets;
+} bf_voice_asr_pcm_req_st;
+
 int bf_voice_asr_test(dm_in const bf_voice_asr_test_req_st *pstReq,
                       dm_in bf_voice_asr_test_cb pfDone, dm_io void *pvUser);
 int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
                             dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser);
+int bf_voice_asr_transcribe_pcm(dm_in const bf_voice_asr_pcm_req_st *pstReq,
+                                dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser);
 
 /* 纯确定性编解码/校验/规整原语（生产路径直用，单测可直测） */
 int bf_voice_check_asr_url(dm_in const char *pcUrl);

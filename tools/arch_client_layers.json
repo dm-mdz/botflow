@@ -1,0 +1,144 @@
+{
+  "schema_version": 1,
+  "description": "Single source of truth for BotFlow v3.0 9-layer client architecture, BF-ARCH-21 dependency matrix, BF-ARCH-26 reuse accounting, and BF-ARCH-27a/b naming & barrel policies.",
+  "layers": {
+    "protocol_gen": [
+      "packages/core/protocol/**"
+    ],
+    "l0_transport": [
+      "packages/core/transport/**"
+    ],
+    "l0_transport_legacy": [
+      "packages/ui/src/rpc/**"
+    ],
+    "l1_state": [
+      "packages/core/state/**"
+    ],
+    "l2_viewmodels": [
+      "packages/core/viewmodels/**"
+    ],
+    "l3_contracts": [
+      "packages/core/contracts/**"
+    ],
+    "app": [
+      "packages/ui/src/app/**"
+    ],
+    "bindings": [
+      "packages/ui/src/bindings/**"
+    ],
+    "lib": [
+      "packages/ui/src/lib/**",
+      "packages/ui/src/workers/**"
+    ],
+    "l3_shared": [
+      "packages/ui/src/components/chat/**",
+      "packages/ui/src/components/bots/**",
+      "packages/ui/src/components/workbench/**",
+      "packages/ui/src/components/settings/**",
+      "packages/ui/src/components/modals/**",
+      "packages/ui/src/components/common/**"
+    ],
+    "l3_wide": [
+      "packages/ui/src/shells/wide/**"
+    ],
+    "l3_compact": [
+      "packages/ui/src/shells/compact/**"
+    ],
+    "styles_assets": [
+      "packages/ui/src/styles/**",
+      "packages/ui/src/assets/**",
+      "packages/ui/src/public/**"
+    ],
+    "native": [
+      "clients/desktop/shell/**",
+      "clients/mobile_shells/**"
+    ],
+    "plugins": [
+      "clients/desktop/plugins/**"
+    ],
+    "tests": [
+      "packages/core/__tests__/**",
+      "packages/core/**/__tests__/**",
+      "packages/ui/src/__tests__/**",
+      "packages/ui/src/**/__tests__/**",
+      "**/*.test.ts",
+      "**/*.spec.ts"
+    ]
+  },
+  "layer_aliases": {
+    "l0_transport_legacy": "l0_transport"
+  },
+  "core_root_exports": [
+    "packages/core/index.ts"
+  ],
+  "ui_root_files": [
+    "packages/ui/src/main.ts",
+    "packages/ui/src/App.svelte",
+    "packages/ui/src/app_lifecycle.ts",
+    "packages/ui/src/vite-env.d.ts"
+  ],
+  "allowed_layer_edges": {
+    "protocol_gen": ["protocol_gen"],
+    "l0_transport": ["protocol_gen", "l0_transport"],
+    "l1_state": ["protocol_gen", "l0_transport", "l1_state"],
+    "l2_viewmodels": ["protocol_gen", "l0_transport_type_only", "l1_state_type_only", "l2_viewmodels"],
+    "l3_contracts": ["protocol_gen", "l2_viewmodels", "l3_contracts"],
+    "app": ["protocol_gen", "l0_transport", "l1_state", "l2_viewmodels", "l3_contracts", "app", "lib", "bindings", "l3_shared", "l3_wide", "l3_compact", "styles_assets"],
+    "bindings": ["protocol_gen", "l0_transport", "l1_state", "l2_viewmodels", "l3_contracts", "lib", "bindings"],
+    "lib": ["protocol_gen", "l0_transport", "l1_state", "l2_viewmodels", "l3_contracts", "lib", "bindings", "styles_assets"],
+    "l3_shared": ["protocol_gen", "l2_viewmodels", "l3_contracts", "app", "lib", "bindings", "l3_shared", "styles_assets"],
+    "l3_wide": ["protocol_gen", "l2_viewmodels", "l3_contracts", "app", "lib", "bindings", "l3_shared", "l3_wide", "styles_assets"],
+    "l3_compact": ["protocol_gen", "l2_viewmodels", "l3_contracts", "app", "lib", "bindings", "l3_shared", "l3_compact", "styles_assets"]
+  },
+  "state_domains": [
+    "chat",
+    "workspace",
+    "cluster",
+    "tasks",
+    "approvals",
+    "files",
+    "vault",
+    "voice",
+    "remote",
+    "settings",
+    "shared"
+  ],
+  "barrel_enforced_modules": [
+    "packages/core/transport",
+    "packages/core/viewmodels",
+    "packages/core/contracts",
+    "packages/core/state/chat",
+    "packages/core/state/workspace",
+    "packages/core/state/cluster",
+    "packages/core/state/tasks",
+    "packages/core/state/approvals",
+    "packages/core/state/files",
+    "packages/core/state/vault",
+    "packages/core/state/voice",
+    "packages/core/state/remote",
+    "packages/core/state/settings",
+    "packages/core/state/shared",
+    "packages/ui/src/components/chat",
+    "packages/ui/src/components/workbench",
+    "packages/ui/src/components/settings",
+    "packages/ui/src/components/modals",
+    "packages/ui/src/components/common"
+  ],
+  "naming_exempt_files": [
+    "package.json",
+    "tsconfig.json",
+    "tsconfig.*.json",
+    "vite.config.ts",
+    "vitest.config.ts",
+    "svelte.config.js",
+    "index.html",
+    "*.d.ts",
+    "packages/core/protocol/*.gen.ts",
+    "README*.md"
+  ],
+  "naming_exempt_prefixes": [
+    "clients/desktop/shell/",
+    "clients/mobile_shells/",
+    "clients/desktop/plugins/"
+  ]
+}

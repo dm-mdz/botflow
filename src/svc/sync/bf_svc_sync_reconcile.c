@@ -376,6 +376,16 @@ static int sync__reconcile_handle_extra_db(dm_in dm_db_st *pstDb,
 
   if (DM_TRUE == bPrimaryEmpty)
   {
+    if ((NULL == pstEnt->stReg.pfDelete) && (DM_FALSE == pstEnt->stReg.bPrimaryAuthoritative))
+    {
+      bool_t bPrev = sync__is_applying_remote();
+      (void)sync__hash_delete_db(pstDb, pcType, pcUid);
+      sync__set_applying_remote(DM_FALSE);
+      (void)sync__dirty_enqueue_from_db(pcType, pcUid, DM_FALSE, NULL);
+      sync__set_applying_remote(bPrev);
+      (*pu32Protected)++;
+      return DM_OK;
+    }
     if (DM_FALSE == bInHash)
     {
       i64Created = (NULL != g_stSync.pfCreatedMs)
@@ -588,6 +598,12 @@ int sync_reconcile_apply_digest_db(dm_in dm_db_st *pstDb, dm_in const char *pcPe
     {
       iRc = sync__reconcile_diff_full_db(pstDb, pstEnt, pstPrimaryDigest, &stLocal, i64Now,
                                          &u32Missing, &u32Deleted, &u32Protected);
+      if ((DM_OK == iRc) && (0u == u32Missing) && (0u == u32Deleted) && (0u == u32Protected) &&
+          (0 != strcmp(stLocal.acSha256Hex, pstPrimaryDigest->acSha256Hex)))
+      {
+        /* BF-847 Pillar 3: UID 集合一致但状态摘要（exec_device_id/bind_epoch）漂移，触发补拉 */
+        u32Missing = 1u;
+      }
     }
   }
 
@@ -1260,6 +1276,7 @@ int sync__tr_digest_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   sync__digest_rx_job_st *pstJ = (sync__digest_rx_job_st *)pvUser;
   if ((DM_TRUE != g_stSync.bInited) || (NULL == pstJ))
     return DM_OK;
+  (void)sync__cursor_get_db(pstDb, pstJ->acPeerID, &pstJ->i64PrevReconcileMs, NULL);
   return sync_reconcile_apply_digest_db(pstDb, pstJ->acPeerID, &pstJ->stDigest, &pstJ->u32Missing,
                                         &pstJ->u32Deleted, &pstJ->u32Protected);
 }
@@ -1289,7 +1306,10 @@ void sync__tr_digest_db_done(dm_in int iRc, dm_io void *pvUser)
                              : DM_FALSE;
       sync__tr_digest_pull_mark_entity_missing(pstJ->acPeerID, pstJ->stDigest.acEntityType);
       if (DM_TRUE == bSendPull)
-        sync__tr_send_oplog_req(pstJ->acPeerID, 0);
+      {
+        int64 i64Since = sync__cursor_since_ms(pstJ->i64PrevReconcileMs, sync__now_ms());
+        sync__tr_send_oplog_req(pstJ->acPeerID, i64Since);
+      }
     }
   }
   sync__tr_digest_job_free(pstJ);

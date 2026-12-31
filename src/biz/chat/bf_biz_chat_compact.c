@@ -12,6 +12,7 @@
 
 #include <dm/fs_util.h>
 #include <dm/json.h>
+#include <dm/utf8.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -75,62 +76,19 @@ bf_chat_compact_slot_st *bf_chat__compact_slot_find(dm_in int64 i64BotID, dm_in 
 
 size_t bf_chat__utf8_safe_len(dm_in const char *pcStr, dm_in size_t uLen, dm_in size_t uMaxBytes)
 {
-  const uint8 *pu = (const uint8 *)pcStr;
   size_t uCut = (uLen < uMaxBytes) ? uLen : uMaxBytes;
-  size_t uI = 0u;
-  size_t uLastGood = 0u;
+  const char *pcNul = NULL;
 
   if ((NULL == pcStr) || (0u == uCut))
   {
     return 0u;
   }
-  while (uI < uCut)
+  pcNul = (const char *)memchr(pcStr, '\0', uCut);
+  if (NULL != pcNul)
   {
-    uint8 b0 = pu[uI];
-    size_t uNeed = 0u;
-    if (0x00u == b0)
-    {
-      break;
-    }
-    if (b0 <= 0x7Fu)
-    {
-      uNeed = 1u;
-    }
-    else if ((b0 >= 0xC2u) && (b0 <= 0xDFu))
-    {
-      uNeed = 2u;
-    }
-    else if ((b0 >= 0xE0u) && (b0 <= 0xEFu))
-    {
-      uNeed = 3u;
-    }
-    else if ((b0 >= 0xF0u) && (b0 <= 0xF4u))
-    {
-      uNeed = 4u;
-    }
-    else
-    {
-      break;
-    }
-    if ((uI + uNeed) > uCut)
-    {
-      break;
-    }
-    if (((uNeed >= 2u) && ((pu[uI + 1u] & 0xC0u) != 0x80u)) ||
-        ((uNeed >= 3u) && ((pu[uI + 2u] & 0xC0u) != 0x80u)) ||
-        ((uNeed == 4u) && ((pu[uI + 3u] & 0xC0u) != 0x80u)))
-    {
-      break;
-    }
-    if (((0xE0u == b0) && (pu[uI + 1u] < 0xA0u)) || ((0xEDu == b0) && (pu[uI + 1u] >= 0xA0u)) ||
-        ((0xF0u == b0) && (pu[uI + 1u] < 0x90u)) || ((0xF4u == b0) && (pu[uI + 1u] > 0x8Fu)))
-    {
-      break;
-    }
-    uI += uNeed;
-    uLastGood = uI;
+    uCut = (size_t)(pcNul - pcStr);
   }
-  return uLastGood;
+  return dm_utf8_safe_len(pcStr, uCut, uCut);
 }
 
 void bf_chat__compact_reset_state(void)

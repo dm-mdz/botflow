@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "BotFlow HarmonyOS Client"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "BotFlow Main Entry"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "BotFlow"
+    },
+    {
+      "name": "camera_perm_reason",
+      "value": "Used to scan pairing QR codes on your computer or capture image attachments"
+    },
+    {
+      "name": "mic_perm_reason",
+      "value": "Used for live voice input and speech-to-text transcription"
+    },
+    {
+      "name": "bg_running_perm_reason",
+      "value": "Used to safely close active remote sessions when switching to the background"
+    }
+  ]
+}

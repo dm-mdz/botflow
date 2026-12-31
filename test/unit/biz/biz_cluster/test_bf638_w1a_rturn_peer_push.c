@@ -497,7 +497,7 @@ static void test_rturn_gap_spectator_broadcast(void)
   bf_str_copy(g_astOutRTurns[0].acBotUid, sizeof(g_astOutRTurns[0].acBotUid), "bot-uid-501");
 
   g_stTx.u32Count = 0u;
-  T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "acp.phase", s_acConnecting,
+  T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "turn_snapshot", s_acConnecting,
                              (uint32)strlen(s_acConnecting)));
   for (u32I = 0u; u32I < g_stTx.u32Count; u32I++)
   {

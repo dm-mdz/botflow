@@ -14,6 +14,11 @@ ACTION=""
 REMOTE="origin"
 REF=""
 EXPECTED_SHA=""
+PACKAGE_LABEL=""
+RC_NUM="${BOTFLOW_RC_NUM:-1}"
+BASE_VERSION=""
+BRANCH_TIER=""
+BRANCH_REF=""
 CACHE_DIR="${REPO_ROOT}/.bf_layer_cache"
 OUT_DIR=""
 DRY_RUN=0
@@ -28,6 +33,8 @@ Usage: rc_local_build.sh <push|delete|build> [options]
   --remote <name>       Intranet git remote name (default: origin)
   --ref <refspec>       Approved RC refspec (refs/heads/rc/<train>-<slug> or refs/heads/feat/bf-<N>-rc<k>)
   --expected-sha <sha>  Expected commit SHA for local host build & post-stage verification
+  --package-label <lbl> Optional explicit DAO-148 trunk RC label (v<base>-rc.<N>)
+  --rc-num <N>          Trunk RC number N >= 1 (default: 1)
   --cache-dir <dir>     Layer fingerprint cache directory
   --out-dir <dir>       Output directory for native build artifacts
   --dry-run             Verify all locks without executing git push / native build
@@ -56,6 +63,8 @@ while [[ $# -gt 0 ]]; do
     --remote) REMOTE="$2"; shift 2 ;;
     --ref) REF="$2"; shift 2 ;;
     --expected-sha) EXPECTED_SHA="$2"; shift 2 ;;
+    --package-label|--label) PACKAGE_LABEL="$2"; shift 2 ;;
+    --rc-num) RC_NUM="$2"; shift 2 ;;
     --cache-dir) CACHE_DIR="$2"; shift 2 ;;
     --out-dir) OUT_DIR="$2"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -136,10 +145,36 @@ check_lock2_refspec() {
     exit 1
   fi
   if [[ ! "${ref}" =~ ^refs/heads/(rc/[a-z0-9]+-[a-z0-9._-]+|feat/bf-[0-9]+-rc[0-9]+)$ ]]; then
-    echo "[rc-local] FAIL_CLOSED (Lock 2): forbidden refspec '${ref}' (must match refs/heads/rc/<train>-<slug> or refs/heads/feat/bf-<N>-rc<k>; temp/*, main, trunk, release/*, tags forbidden)" >&2
+    echo "[rc-local] FAIL_CLOSED (Lock 2): forbidden refspec '${ref}' (must match refs/heads/rc/<train>-<slug> or refs/heads/feat/bf-<N>-rc<k>; proj/*, temp/*, main, trunk, release/*, tags forbidden)" >&2
     exit 1
   fi
   echo "[rc-local] Lock 2 PASS: approved refspec '${ref}'"
+}
+
+check_dao148_rc_policy() {
+  local ref="$1"
+  local is_push="${2:-0}"
+  if [[ "${is_push}" -eq 1 ]]; then
+    local local_branch
+    local_branch="$(git -C "${REPO_ROOT}" symbolic-ref -q HEAD 2>/dev/null || true)"
+    if [[ "${local_branch}" == refs/heads/proj/* ]]; then
+      echo "[rc-local] FAIL_CLOSED ([DAO-148]): proj/* branch ('${local_branch}') is internal dev only and forbidden from pushing RC refs; merge to trunk first" >&2
+      exit 1
+    fi
+  fi
+  local vl_tool="${REPO_ROOT}/packaging/common/version_label.py"
+  if [[ ! -f "${vl_tool}" ]]; then
+    echo "[rc-local] FAIL_CLOSED ([DAO-148]): missing version SSOT resolver '${vl_tool}'" >&2
+    exit 1
+  fi
+  local vl_args=(--repo "${REPO_ROOT}" --ref "${ref}" --mode rc --check-no-semver-bump --rc-num "${RC_NUM}" --format shell)
+  if [[ -n "${PACKAGE_LABEL}" ]]; then
+    vl_args+=(--label "${PACKAGE_LABEL}")
+  fi
+  local vl_out
+  vl_out="$(python3 "${vl_tool}" "${vl_args[@]}")"
+  eval "${vl_out}"
+  echo "[rc-local] DAO-148 PASS: tier=${BRANCH_TIER} ref=${ref} base=${BASE_VERSION} package_label=${PACKAGE_LABEL}"
 }
 
 check_lock3_prepush_hygiene() {
@@ -287,6 +322,7 @@ case "${ACTION}" in
   push)
     check_lock1_private_push_urls
     check_lock2_refspec "${REF}"
+    check_dao148_rc_policy "${REF}" 1
     check_lock3_prepush_hygiene
     check_lock4_single_active_rc "${REF}"
     if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -306,6 +342,7 @@ case "${ACTION}" in
     ;;
   build)
     check_lock2_refspec "${REF}"
+    check_dao148_rc_policy "${REF}" 0
     if [[ -z "${EXPECTED_SHA}" ]]; then
       echo "[rc-local] FAIL_CLOSED: --expected-sha is required for build" >&2
       exit 1
@@ -385,10 +422,12 @@ case "${ACTION}" in
 
     if [[ "${UNAME_S}" == "Darwin" ]]; then
       bash "${REPO_ROOT}/packaging/mac/build_mac.sh" \
+        --version "${BASE_VERSION}" --package-label "${PACKAGE_LABEL}" --branch-ref "${REF}" \
         ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
         --stage-dir "${STAGE_DIR}" --out-dir "${OUT_DIR}" --fingerprint-cache "${CACHE_DIR}"
     else
       bash "${REPO_ROOT}/packaging/linux/build_linux.sh" \
+        --version "${BASE_VERSION}" --package-label "${PACKAGE_LABEL}" --branch-ref "${REF}" \
         ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
         --staging-dir "${STAGE_DIR}" --out-dir "${OUT_DIR}" --fingerprint-cache "${CACHE_DIR}"
     fi

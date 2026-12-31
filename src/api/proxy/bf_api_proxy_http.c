@@ -29,13 +29,6 @@ typedef struct proxy_write_req
   uint8 au8Data[];
 } proxy_write_req_st;
 
-typedef struct proxy_chunk_dec
-{
-  uint8 u8State; /* 0=size, 1=data, 2=data_crlf, 3=done */
-  size_t uChunkRem;
-  bf_jbuf_st stLine;
-} proxy_chunk_dec_st;
-
 typedef struct proxy_sess
 {
   struct proxy_sess *pstNext;
@@ -69,6 +62,8 @@ typedef struct proxy_sess
   char acVendorHint[32];
   int64 i64ProjID;
   char acInToken[128];
+  bf_proxy_fwd_hdrs_st stFwdHdrs;
+  bf_proxy_route_info_st stRoute;
   bf_jbuf_st stReqBody;
   bool_t bReqDispatched;
 
@@ -98,7 +93,7 @@ typedef struct proxy_sess
   bool_t bUpIsSse;
   bool_t bFirstByteSent;
   bool_t bOwnsHalfOpen;
-  proxy_chunk_dec_st stChunkDec;
+  bf_proxy_chunk_dec_st stChunkDec;
   bf_proxy_bridge_sse_st *pstSseBridge;
   char acPassTail[4096];
   size_t uPassTailLen;
@@ -391,17 +386,6 @@ static bf_proxy_upstream_slot_st *sess__find_slot_by_id(dm_in int64 i64ID)
   return NULL;
 }
 
-static void chunk__reset(dm_io proxy_chunk_dec_st *pstDec)
-{
-  pstDec->u8State = 0u;
-  pstDec->uChunkRem = 0u;
-  pstDec->stLine.uLen = 0u;
-  if (NULL != pstDec->stLine.pcBuf)
-  {
-    pstDec->stLine.pcBuf[0] = '\0';
-  }
-}
-
 /* ==================== Upstream Data Forwarding & Mid-Stream Abort ==================== */
 
 static int sess__bridge_emit_cb(dm_in const char *pcSseBytes, dm_in size_t uLen, dm_io void *pvUser)
@@ -435,74 +419,19 @@ static int sess__forward_payload(dm_io proxy_sess_st *pstS, dm_in const char *pc
                             DM_FALSE);
 }
 
+static int sess__forward_payload_cb(dm_io void *pvUser, dm_in const char *pcData, dm_in size_t uLen)
+{
+  return sess__forward_payload((proxy_sess_st *)pvUser, pcData, uLen);
+}
+
 static int sess__feed_up_body_raw(dm_io proxy_sess_st *pstS, dm_in const char *pcData,
                                   dm_in size_t uLen)
 {
-  size_t i = 0u;
-  int iRc = DM_OK;
-
   if (DM_FALSE == pstS->bUpIsChunked)
   {
     return sess__forward_payload(pstS, pcData, uLen);
   }
-
-  /* Incremental HTTP/1.1 chunked decoder */
-  while ((i < uLen) && (DM_OK == iRc) && (3u != pstS->stChunkDec.u8State))
-  {
-    if (0u == pstS->stChunkDec.u8State)
-    {
-      if ('\n' == pcData[i])
-      {
-        size_t uSz = 0u;
-        const char *pcLine =
-            (NULL != pstS->stChunkDec.stLine.pcBuf) ? pstS->stChunkDec.stLine.pcBuf : "";
-        if (DM_FALSE == bf__proxy_chunk_parse_hex(pcLine, &uSz))
-        {
-          return DM_HTTP_BAD_REQ;
-        }
-        pstS->stChunkDec.stLine.uLen = 0u;
-        if (0u == uSz)
-        {
-          pstS->stChunkDec.u8State = 3u;
-        }
-        else
-        {
-          pstS->stChunkDec.uChunkRem = uSz;
-          pstS->stChunkDec.u8State = 1u;
-        }
-      }
-      else if ('\r' != pcData[i])
-      {
-        if (pstS->stChunkDec.stLine.uLen >= BF_PROXY_MAX_SSE_LINE_BYTES)
-        {
-          return DM_OVERFLOW;
-        }
-        iRc = bf_jbuf_append_c(&pstS->stChunkDec.stLine, pcData[i]);
-      }
-      i++;
-    }
-    else if (1u == pstS->stChunkDec.u8State)
-    {
-      size_t uAvail = uLen - i;
-      size_t uTake = (uAvail < pstS->stChunkDec.uChunkRem) ? uAvail : pstS->stChunkDec.uChunkRem;
-      iRc = sess__forward_payload(pstS, pcData + i, uTake);
-      i += uTake;
-      pstS->stChunkDec.uChunkRem -= uTake;
-      if (0u == pstS->stChunkDec.uChunkRem)
-      {
-        pstS->stChunkDec.u8State = 2u;
-      }
-    }
-    else if (2u == pstS->stChunkDec.u8State)
-    {
-      if ('\n' == pcData[i])
-      {
-        pstS->stChunkDec.u8State = 0u;
-      }
-      i++;
-    }
-  }
-  return iRc;
+  return bf__proxy_chunk_dec_feed(&pstS->stChunkDec, pcData, uLen, sess__forward_payload_cb, pstS);
 }
 
 static void sess__handle_mid_stream_abort(dm_io proxy_sess_st *pstS)
@@ -886,29 +815,42 @@ static void sess__on_up_ready(dm_io bf_proxy_tls_conn_st *pstConn, dm_in int iSt
   }
   else
   {
-    /* Zero-intervention transparent pass-through */
-    if ('\0' != pstS->acReqQuery[0])
+    char *pcRewritten = NULL;
+    size_t uRewrittenLen = 0u;
+    if (DM_OK != bf__proxy_join_upstream_path(stUrl.acBasePath, pstS->acReqPath, pstS->acReqQuery,
+                                              acOutPath, sizeof(acOutPath)))
     {
-      (void)snprintf(acOutPath, sizeof(acOutPath), "%s%s?%s", stUrl.acBasePath, pstS->acReqPath,
-                     pstS->acReqQuery);
+      sess__reply_json_and_close(pstS, 400, "Bad Request",
+                                 "{\"error\":{\"code\":-100001,\"message\":\"path join failed\"}}");
+      return;
     }
-    else
+    if ((0 == bf__proxy_strcasecmp(pstS->acMethod, "POST")) && (NULL != pstS->stReqBody.pcBuf) &&
+        (pstS->stReqBody.uLen > 0u))
     {
-      (void)snprintf(acOutPath, sizeof(acOutPath), "%s%s", stUrl.acBasePath, pstS->acReqPath);
+      iRc = bf__proxy_rewrite_passthrough_model(
+          pstS->stReqBody.pcBuf, pstS->stReqBody.uLen, pstSlot->stPub.acModelMapJson, &pcRewritten,
+          &uRewrittenLen, acMappedModel, sizeof(acMappedModel));
+      if (DM_OK != iRc)
+      {
+        sess__reply_json_and_close(
+            pstS, 400, "Bad Request",
+            "{\"error\":{\"code\":-100001,\"message\":\"invalid model id\"}}");
+        return;
+      }
+      if ('\0' != acMappedModel[0])
+        bf_str_copy(pstS->acCurModel, sizeof(pstS->acCurModel), acMappedModel);
     }
-    pcBodyToSend = pstS->stReqBody.pcBuf;
-    uBodyLen = pstS->stReqBody.uLen;
+    pcBodyToSend = (NULL != pcRewritten) ? pcRewritten : pstS->stReqBody.pcBuf;
+    uBodyLen = (NULL != pcRewritten) ? uRewrittenLen : pstS->stReqBody.uLen;
+    bBodyOwned = (NULL != pcRewritten) ? DM_TRUE : DM_FALSE;
   }
 
-  /* P0-4: defensive validation against HTTP request-line CRLF/whitespace injection */
   if ((DM_FALSE == bf__proxy_is_safe_http_target(('\0' != acOutPath[0]) ? acOutPath : "/")) ||
       ((DM_TRUE == pstS->bBridgeActive) && ('\0' != stUrl.acBasePath[0]) &&
        (DM_FALSE == bf__proxy_is_safe_http_target(stUrl.acBasePath))))
   {
     if (DM_TRUE == bBodyOwned)
-    {
       dm_free_tag(pcBodyToSend);
-    }
     sess__reply_json_and_close(
         pstS, 400, "Bad Request",
         "{\"error\":{\"code\":-100001,\"message\":\"unsafe request target\"}}");
@@ -916,13 +858,16 @@ static void sess__on_up_ready(dm_io bf_proxy_tls_conn_st *pstConn, dm_in int iSt
   }
 
   (void)bf_jbuf_init(&stWire, 0u, DM_MEM_TAG_SCENARIO);
-  iRc = bf__proxy_build_up_wire_req(pstS->acMethod, acOutPath, &stUrl, pstS->bBridgeActive,
-                                    pstS->acReqContentType, pstSlot->stPub.eAuthMode,
-                                    pstSlot->acSecretPlain, pcBodyToSend, uBodyLen, &stWire);
-  if (DM_TRUE == bBodyOwned)
   {
-    dm_free_tag(pcBodyToSend);
+    bf_proxy_wire_extra_st stEx;
+    stEx.pstFwd = &pstS->stFwdHdrs;
+    stEx.bIsAnthropicCompat = bf__proxy_is_anthropic_compat(&pstSlot->stPub);
+    iRc = bf__proxy_build_up_wire_req_ex(
+        pstS->acMethod, acOutPath, &stUrl, pstS->bBridgeActive, pstS->acReqContentType,
+        pstSlot->stPub.eAuthMode, pstSlot->acSecretPlain, pcBodyToSend, uBodyLen, &stEx, &stWire);
   }
+  if (DM_TRUE == bBodyOwned)
+    dm_free_tag(pcBodyToSend);
 
   if (DM_OK != iRc)
   {
@@ -951,17 +896,21 @@ static void sess__start_next_upstream(dm_io proxy_sess_st *pstS)
   bf_proxy_url_parts_st stUrl;
   int64 i64Now = bf_now_mono_ms();
 
+  int iFailHttp = 502;
   if (DM_TRUE == pstS->bClosing)
-  {
     return;
-  }
 
-  pstSlot =
-      bf__proxy_pick_upstream(pstS->acVendorHint, pstS->ai64TriedIds, pstS->u32TriedCount, i64Now);
+  pstSlot = bf__proxy_pick_upstream_routed(&pstS->stRoute, pstS->acVendorHint, pstS->ai64TriedIds,
+                                           pstS->u32TriedCount, i64Now, &iFailHttp);
   if (NULL == pstSlot)
   {
+    const char *pcReason =
+        (400 == iFailHttp)
+            ? "Bad Request"
+            : ((404 == iFailHttp) ? "Not Found"
+                                  : ((503 == iFailHttp) ? "Service Unavailable" : "Bad Gateway"));
     pstSt->iLastErrCode = BF_PROXY_E_UPSTREAM_DOWN;
-    sess__reply_json_and_close(pstS, 502, "Bad Gateway",
+    sess__reply_json_and_close(pstS, iFailHttp, pcReason,
                                "{\"error\":{\"code\":-211001,\"name\":\"BF_PROXY_E_UPSTREAM_DOWN\","
                                "\"mid_stream_abort\":false}}");
     return;
@@ -978,7 +927,7 @@ static void sess__start_next_upstream(dm_io proxy_sess_st *pstS)
   pstS->bUpHeadDone = DM_FALSE;
   pstS->stUpRx.uLen = 0u;
   pstS->u64UpBodyRecv = 0u;
-  chunk__reset(&pstS->stChunkDec);
+  bf__proxy_chunk_dec_reset(&pstS->stChunkDec);
   if (NULL != pstS->pstSseBridge)
   {
     bf_proxy_bridge_sse_destroy(pstS->pstSseBridge);
@@ -1021,6 +970,7 @@ static bool_t sess__parse_client_headers(dm_io proxy_sess_st *pstS, dm_in const 
   pstS->u64ReqContentLen = stH.u64ContentLen;
   pstS->bReqChunked = stH.bChunked;
   pstS->bReqUnsupportedTe = stH.bUnsupportedTe;
+  pstS->stFwdHdrs = stH.stFwd;
   dm_crypto_zero(&stH, sizeof(stH));
   return DM_TRUE;
 }
@@ -1069,6 +1019,15 @@ static void sess__dispatch_request(dm_io proxy_sess_st *pstS)
     return;
   }
 
+  /* 3. GAP-B3 prefix routing & traversal guard */
+  if (DM_OK != bf__proxy_parse_route_prefix(pstS->acReqPath, &pstS->stRoute))
+  {
+    sess__reply_json_and_close(
+        pstS, 400, "Bad Request",
+        "{\"error\":{\"code\":-100001,\"message\":\"invalid proxy route prefix\"}}");
+    return;
+  }
+  bf_str_copy(pstS->acReqPath, sizeof(pstS->acReqPath), pstS->stRoute.acInnerPath);
   pstS->i64ReqStartMonoMs = bf_now_mono_ms();
   pstS->i64ReqStartWallMs = bf_now_utc_ms();
   sess__start_next_upstream(pstS);

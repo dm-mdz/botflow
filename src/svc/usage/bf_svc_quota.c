@@ -31,7 +31,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BF_QUOTA_TTL_MS (60LL * 1000LL)
 #define BF_QUOTA_AGY_TIMEOUT_MS 20000u
 #define BF_QUOTA_CODEX_TIMEOUT_MS 10000u
 #define BF_QUOTA_AGY_OUT_CAP (128u * 1024u)
@@ -48,8 +47,10 @@ typedef struct bf_quota_waiter
 typedef struct bf_quota_cache_slot
 {
   bool_t bUsed;
-  bool_t bDirty;
   bool_t bInFlight;
+  bool_t bNeedRefreshAfterInFlight;
+  uint64 u64Gen;
+  int64 i64LastManualMs;
   uint32 u32WaiterCount;
   bf_quota_waiter_st astWaiters[BF_QUOTA_WAITERS_MAX];
   bf_quota_info_st stInfo;
@@ -59,6 +60,7 @@ typedef struct bf_quota_probe_work
 {
   dm_work_st stWork;
   uint32 u32Epoch;
+  uint64 u64Gen;
   char acVendor[32];
   char acExeHint[512];
   bf_usage_proxy_cfg_st stProxy;
@@ -70,6 +72,7 @@ typedef struct bf_quota_proc_async
 {
   dm_proc_st *pstProc;
   uint32 u32Epoch;
+  uint64 u64Gen;
   bool_t bDone;
   bool_t bIsAgy;
   bool_t bSentRead;
@@ -92,6 +95,11 @@ static bf_quota_proc_async_st *g_pstAgyAsync = NULL;
 static bool_t g_bQuotaSchedHeld = DM_FALSE;
 
 static void quota__proc_async_finish(dm_io bf_quota_proc_async_st *pstC, dm_in int iErr);
+static bool_t quota__vendor_is_ready(dm_in const char *pcVen, dm_out char *pcExeOut,
+                                     dm_in size_t uExeCap);
+static int quota__schedule_refresh(dm_io bf_quota_cache_slot_st *pstSlot, dm_in const char *pcVen,
+                                   dm_in const char *pcExeHint, dm_in bf_usage_quota_cb pfWaiter,
+                                   dm_io void *pvWaiterUser);
 
 static bf_quota_cache_slot_st *quota__slot_find(dm_in const char *pcVendor, dm_in bool_t bAlloc)
 {
@@ -119,7 +127,7 @@ static bf_quota_cache_slot_st *quota__slot_find(dm_in const char *pcVendor, dm_i
   {
     memset(pstFree, 0, sizeof(*pstFree));
     pstFree->bUsed = DM_TRUE;
-    pstFree->bDirty = DM_TRUE;
+    pstFree->u64Gen = 1u;
     bf_str_copy(pstFree->stInfo.acVendor, sizeof(pstFree->stInfo.acVendor), pcVendor);
     pstFree->stInfo.dRemainingRatio = -1.0;
     pstFree->stInfo.acDataSource[0] = '\0';
@@ -128,18 +136,63 @@ static bf_quota_cache_slot_st *quota__slot_find(dm_in const char *pcVendor, dm_i
   return NULL;
 }
 
+typedef struct bf_quota_abort_entry
+{
+  char acVendor[32];
+  bf_usage_quota_cb pfDone;
+  void *pvUser;
+} bf_quota_abort_entry_st;
+
 void usage_quota_reset(void)
 {
+  bf_quota_abort_entry_st *pastAbort = NULL;
+  uint32 u32AbortCnt = 0u;
+  uint32 u32AbortCap = BF_QUOTA_SLOT_MAX * BF_QUOTA_WAITERS_MAX;
+  uint32 u32S = 0u;
+  uint32 u32W = 0u;
+
+  quota_patrol__stop_and_drain();
+
+  /* BF-836 GAP-USAGE-3: snapshot all queued waiters BEFORE bumping epoch & zeroing cache */
+  for (u32S = 0u; u32S < BF_QUOTA_SLOT_MAX; u32S++)
+  {
+    if ((DM_TRUE == g_astQuotaCache[u32S].bUsed) && (g_astQuotaCache[u32S].u32WaiterCount > 0u))
+    {
+      if (NULL == pastAbort)
+      {
+        pastAbort = (bf_quota_abort_entry_st *)dm_calloc_tag(
+            u32AbortCap, sizeof(bf_quota_abort_entry_st), DM_MEM_TAG_SCENARIO);
+      }
+      if (NULL == pastAbort)
+      {
+        break;
+      }
+      for (u32W = 0u; (u32W < g_astQuotaCache[u32S].u32WaiterCount) &&
+                      (u32W < BF_QUOTA_WAITERS_MAX) && (u32AbortCnt < u32AbortCap);
+           u32W++)
+      {
+        if (NULL != g_astQuotaCache[u32S].astWaiters[u32W].pfDone)
+        {
+          bf_str_copy(pastAbort[u32AbortCnt].acVendor, sizeof(pastAbort[u32AbortCnt].acVendor),
+                      g_astQuotaCache[u32S].stInfo.acVendor);
+          pastAbort[u32AbortCnt].pfDone = g_astQuotaCache[u32S].astWaiters[u32W].pfDone;
+          pastAbort[u32AbortCnt].pvUser = g_astQuotaCache[u32S].astWaiters[u32W].pvUser;
+          u32AbortCnt++;
+        }
+      }
+    }
+  }
+
   g_u32QuotaEpoch++;
+  memset(g_astQuotaCache, 0, sizeof(g_astQuotaCache));
   if (NULL != g_pstCodexAsync)
   {
-    quota__proc_async_finish(g_pstCodexAsync, DM_IO);
+    quota__proc_async_finish(g_pstCodexAsync, BF_ACCT_E_SWITCHING);
   }
   if (NULL != g_pstAgyAsync)
   {
-    quota__proc_async_finish(g_pstAgyAsync, DM_IO);
+    quota__proc_async_finish(g_pstAgyAsync, BF_ACCT_E_SWITCHING);
   }
-  memset(g_astQuotaCache, 0, sizeof(g_astQuotaCache));
   while ((g_u32QuotaWorkInFlight > 0u) && (0 != dm_run(dm_default_loop(), DM_RUN_ONCE)))
   {
   }
@@ -147,6 +200,19 @@ void usage_quota_reset(void)
   {
     g_bQuotaSchedHeld = DM_FALSE;
     bf_svc_sched_release_local();
+  }
+  for (u32W = 0u; u32W < u32AbortCnt; u32W++)
+  {
+    bf_quota_info_st stAbortInfo;
+    memset(&stAbortInfo, 0, sizeof(stAbortInfo));
+    bf_str_copy(stAbortInfo.acVendor, sizeof(stAbortInfo.acVendor), pastAbort[u32W].acVendor);
+    stAbortInfo.dRemainingRatio = -1.0;
+    stAbortInfo.iLastErr = BF_ACCT_E_SWITCHING;
+    pastAbort[u32W].pfDone(BF_ACCT_E_SWITCHING, &stAbortInfo, pastAbort[u32W].pvUser);
+  }
+  if (NULL != pastAbort)
+  {
+    dm_free_tag(pastAbort);
   }
 }
 
@@ -156,38 +222,21 @@ void usage_quota_set_proxy_provider(dm_in bf_usage_proxy_get_fn pfGetProxy, dm_i
   g_pvQuotaProxyUser = pvUser;
 }
 
-void usage_quota_mark_dirty(dm_in const char *pcVendor)
-{
-  uint32 u32I = 0u;
-  if ((NULL == pcVendor) || ('\0' == pcVendor[0]))
-  {
-    for (u32I = 0u; u32I < BF_QUOTA_SLOT_MAX; u32I++)
-    {
-      if (DM_TRUE == g_astQuotaCache[u32I].bUsed)
-      {
-        g_astQuotaCache[u32I].bDirty = DM_TRUE;
-      }
-    }
-    return;
-  }
-  {
-    bf_quota_cache_slot_st *pstS = quota__slot_find(pcVendor, DM_FALSE);
-    if (NULL != pstS)
-    {
-      pstS->bDirty = DM_TRUE;
-    }
-  }
-}
-
-char **quota__build_probe_env(dm_in const bf_usage_proxy_cfg_st *pstProxy, dm_in bool_t bAgyExtras)
+static char **quota__build_probe_env_for_exe(dm_in const bf_usage_proxy_cfg_st *pstProxy,
+                                             dm_in bool_t bAgyExtras, dm_in bool_t bCodexExtras,
+                                             dm_in const char *pcExeOpt)
 {
   char acHttpProxy[320];
   char acHttpsProxy[320];
   char acAllProxy[320];
   char acNoProxy[320];
   char acAgyAppData[560];
+  char acCodexHomeVal[512];
+  char acCodexHomeEnv[544];
+  size_t uCodexHomeLen = sizeof(acCodexHomeVal);
   const char *apcEnvAdd[16];
   uint32 u32EnvN = 0u;
+  char *pcPathEnv = NULL;
   char **ppcEnv = NULL;
 
   memset(acHttpProxy, 0, sizeof(acHttpProxy));
@@ -195,21 +244,45 @@ char **quota__build_probe_env(dm_in const bf_usage_proxy_cfg_st *pstProxy, dm_in
   memset(acAllProxy, 0, sizeof(acAllProxy));
   memset(acNoProxy, 0, sizeof(acNoProxy));
   memset(acAgyAppData, 0, sizeof(acAgyAppData));
+  memset(acCodexHomeVal, 0, sizeof(acCodexHomeVal));
+  memset(acCodexHomeEnv, 0, sizeof(acCodexHomeEnv));
   if (DM_TRUE == bAgyExtras)
   {
-    const char *pcAgyDir = getenv("ANTIGRAVITY_APP_DATA_DIR");
+    char acAgyDirVal[512];
+    size_t uAgyDirLen = sizeof(acAgyDirVal);
+    memset(acAgyDirVal, 0, sizeof(acAgyDirVal));
     apcEnvAdd[u32EnvN++] = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
-    if ((NULL != pcAgyDir) && ('\0' != pcAgyDir[0]) && (strlen(pcAgyDir) < 512u) &&
-        (NULL == strchr(pcAgyDir, '\r')) && (NULL == strchr(pcAgyDir, '\n')))
+    if ((DM_OK == dm_os_getenv("ANTIGRAVITY_APP_DATA_DIR", acAgyDirVal, &uAgyDirLen)) &&
+        (uAgyDirLen > 0u) && (uAgyDirLen < sizeof(acAgyDirVal)) && ('\0' != acAgyDirVal[0]) &&
+        (NULL == strchr(acAgyDirVal, '\r')) && (NULL == strchr(acAgyDirVal, '\n')))
     {
-      (void)snprintf(acAgyAppData, sizeof(acAgyAppData), "ANTIGRAVITY_APP_DATA_DIR=%s", pcAgyDir);
+      (void)snprintf(acAgyAppData, sizeof(acAgyAppData), "ANTIGRAVITY_APP_DATA_DIR=%s",
+                     acAgyDirVal);
       apcEnvAdd[u32EnvN++] = acAgyAppData;
     }
+  }
+  if ((DM_TRUE == bCodexExtras) &&
+      (DM_OK == dm_os_getenv("CODEX_HOME", acCodexHomeVal, &uCodexHomeLen)) &&
+      (uCodexHomeLen > 0u) && (uCodexHomeLen < sizeof(acCodexHomeVal)) &&
+      ('\0' != acCodexHomeVal[0]) && (NULL == strchr(acCodexHomeVal, '\r')) &&
+      (NULL == strchr(acCodexHomeVal, '\n')))
+  {
+    (void)snprintf(acCodexHomeEnv, sizeof(acCodexHomeEnv), "CODEX_HOME=%s", acCodexHomeVal);
+    apcEnvAdd[u32EnvN++] = acCodexHomeEnv;
   }
   apcEnvAdd[u32EnvN++] = "BROWSER=/usr/bin/true";
   apcEnvAdd[u32EnvN++] = "NO_BROWSER=1";
   apcEnvAdd[u32EnvN++] = "CI=1";
   apcEnvAdd[u32EnvN++] = "CLICOLOR=0";
+  if ((NULL != pcExeOpt) && ('\0' != pcExeOpt[0]))
+  {
+    pcPathEnv = (char *)dm_calloc_tag(1u, 32768u, DM_MEM_TAG_SCENARIO);
+    if ((NULL != pcPathEnv) &&
+        (DM_TRUE == cat__build_probe_path_for_exe(pcExeOpt, pcPathEnv, 32768u)))
+    {
+      apcEnvAdd[u32EnvN++] = pcPathEnv;
+    }
+  }
   if ((NULL != pstProxy) && (DM_TRUE == pstProxy->bEnabled) && ('\0' != pstProxy->acUrl[0]))
   {
     (void)snprintf(acHttpProxy, sizeof(acHttpProxy), "HTTP_PROXY=%s", pstProxy->acUrl);
@@ -229,21 +302,34 @@ char **quota__build_probe_env(dm_in const bf_usage_proxy_cfg_st *pstProxy, dm_in
   {
     ppcEnv = NULL;
   }
+  if (NULL != pcPathEnv)
+  {
+    dm_free_tag(pcPathEnv);
+  }
   dm_crypto_zero(acHttpProxy, sizeof(acHttpProxy));
   dm_crypto_zero(acHttpsProxy, sizeof(acHttpsProxy));
   dm_crypto_zero(acAllProxy, sizeof(acAllProxy));
   dm_crypto_zero(acNoProxy, sizeof(acNoProxy));
   dm_crypto_zero(acAgyAppData, sizeof(acAgyAppData));
+  dm_crypto_zero(acCodexHomeVal, sizeof(acCodexHomeVal));
+  dm_crypto_zero(acCodexHomeEnv, sizeof(acCodexHomeEnv));
   return ppcEnv;
 }
 
-static void quota__finish_slot(dm_in uint32 u32Epoch, dm_in const char *pcVendor, dm_in int iErr,
+char **quota__build_probe_env(dm_in const bf_usage_proxy_cfg_st *pstProxy, dm_in bool_t bAgyExtras)
+{
+  return quota__build_probe_env_for_exe(pstProxy, bAgyExtras, DM_FALSE, NULL);
+}
+
+static void quota__finish_slot(dm_in uint32 u32Epoch, dm_in uint64 u64Gen,
+                               dm_in const char *pcVendor, dm_in int iErr,
                                dm_in const bf_quota_info_st *pstResult)
 {
   bf_quota_cache_slot_st *pstSlot = NULL;
   bf_quota_waiter_st astWaiters[BF_QUOTA_WAITERS_MAX];
   uint32 u32Waiters = 0u;
   uint32 u32I = 0u;
+  bool_t bKickRefresh = DM_FALSE;
   bf_quota_info_st stOut;
 
   memset(&stOut, 0, sizeof(stOut));
@@ -271,23 +357,41 @@ static void quota__finish_slot(dm_in uint32 u32Epoch, dm_in const char *pcVendor
       pstSlot->u32WaiterCount = 0u;
       memset(pstSlot->astWaiters, 0, sizeof(pstSlot->astWaiters));
     }
-    if ((DM_OK == iErr) && (NULL != pstResult))
+    if (u64Gen != pstSlot->u64Gen)
+    {
+      /* BF-766: 丢弃耗尽前启动的陈旧在途回包，严禁把已耗尽 0.0 覆写回满额 */
+      stOut = pstSlot->stInfo;
+    }
+    else if ((DM_OK == iErr) && (NULL != pstResult))
     {
       pstSlot->stInfo = *pstResult;
-      pstSlot->bDirty = DM_FALSE;
+      pstSlot->stInfo.bInFlight = DM_FALSE;
+      pstSlot->stInfo.i64NextPatrolMs = usage_quota_patrol_next_ms();
       stOut = pstSlot->stInfo;
+      quota_patrol__on_slot_updated(&pstSlot->stInfo, pstSlot->stInfo.bValid);
     }
     else
     {
       pstSlot->stInfo.iLastErr = iErr;
+      pstSlot->stInfo.bInFlight = DM_FALSE;
+      pstSlot->stInfo.i64NextPatrolMs = usage_quota_patrol_next_ms();
       if (DM_TRUE == pstSlot->stInfo.bValid)
       {
-        /* 失败/超时保留上次成功快照并置 stale=true，绝不归零 */
+        /* 失败/超时保留上次成功快照并置 stale=true，绝不归零；若已标 exhausted 则保留 exhausted */
         pstSlot->stInfo.bStale = DM_TRUE;
-        bf_str_copy(pstSlot->stInfo.acDataSource, sizeof(pstSlot->stInfo.acDataSource),
-                    "estimated");
+        if (0 != strcmp(pstSlot->stInfo.acDataSource, "exhausted"))
+        {
+          bf_str_copy(pstSlot->stInfo.acDataSource, sizeof(pstSlot->stInfo.acDataSource),
+                      "estimated");
+        }
+        quota_patrol__on_slot_updated(&pstSlot->stInfo, DM_FALSE);
       }
       stOut = pstSlot->stInfo;
+    }
+    if (DM_TRUE == pstSlot->bNeedRefreshAfterInFlight)
+    {
+      pstSlot->bNeedRefreshAfterInFlight = DM_FALSE;
+      bKickRefresh = DM_TRUE;
     }
   }
   else if ((DM_OK == iErr) && (NULL != pstResult))
@@ -300,6 +404,16 @@ static void quota__finish_slot(dm_in uint32 u32Epoch, dm_in const char *pcVendor
     if (NULL != astWaiters[u32I].pfDone)
     {
       astWaiters[u32I].pfDone(DM_OK, &stOut, astWaiters[u32I].pvUser);
+    }
+  }
+  if ((DM_TRUE == bKickRefresh) && (NULL != pstSlot) && (DM_TRUE == usage__is_inited()) &&
+      (DM_TRUE == quota__vendor_supported(pcVendor)))
+  {
+    char acExeHint[512];
+    memset(acExeHint, 0, sizeof(acExeHint));
+    if (DM_TRUE == quota__vendor_is_ready(pcVendor, acExeHint, sizeof(acExeHint)))
+    {
+      (void)quota__schedule_refresh(pstSlot, pcVendor, acExeHint, NULL, NULL);
     }
   }
 }
@@ -382,8 +496,8 @@ static void quota__proc_async_finish(dm_io bf_quota_proc_async_st *pstC, dm_in i
     pstC->uRxCap = 0u;
   }
 
-  quota__finish_slot(pstC->u32Epoch, (DM_TRUE == pstC->bIsAgy) ? "agy" : "codex", iErr,
-                     &pstC->stResult);
+  quota__finish_slot(pstC->u32Epoch, pstC->u64Gen, (DM_TRUE == pstC->bIsAgy) ? "agy" : "codex",
+                     iErr, &pstC->stResult);
   dm_free_tag(pstC);
 }
 
@@ -544,7 +658,7 @@ static int quota__start_codex_async(dm_io bf_quota_cache_slot_st *pstSlot,
   static const char *const s_apcArgs[] = {"app-server", NULL};
   static const char s_acInit[] =
       "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
-      "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.0.0\"},"
+      "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.1.0\"},"
       "\"capabilities\":{\"experimentalApi\":true}}}\n";
   char acExe[512];
   bf_usage_proxy_cfg_st stProxy;
@@ -567,7 +681,7 @@ static int quota__start_codex_async(dm_io bf_quota_cache_slot_st *pstSlot,
   {
     (void)g_pfQuotaProxyGet(&stProxy, g_pvQuotaProxyUser);
   }
-  ppcEnv = quota__build_probe_env(&stProxy, DM_FALSE);
+  ppcEnv = quota__build_probe_env_for_exe(&stProxy, DM_FALSE, DM_TRUE, acExe);
   dm_crypto_zero(&stProxy, sizeof(stProxy));
 
   pstC = (bf_quota_proc_async_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
@@ -577,6 +691,7 @@ static int quota__start_codex_async(dm_io bf_quota_cache_slot_st *pstSlot,
     return DM_ALLOC;
   }
   pstC->u32Epoch = g_u32QuotaEpoch;
+  pstC->u64Gen = pstSlot->u64Gen;
 
   memset(&stOpt, 0, sizeof(stOpt));
   stOpt.pcExe = acExe;
@@ -709,9 +824,10 @@ static int quota__start_agy_async(dm_io bf_quota_cache_slot_st *pstSlot,
     return DM_ALLOC;
   }
   pstC->u32Epoch = g_u32QuotaEpoch;
+  pstC->u64Gen = pstSlot->u64Gen;
   pstC->bIsAgy = DM_TRUE;
   bf_str_copy(pstC->acExe, sizeof(pstC->acExe), acExe);
-  pstC->ppcEnv = quota__build_probe_env(&stProxy, DM_TRUE);
+  pstC->ppcEnv = quota__build_probe_env_for_exe(&stProxy, DM_TRUE, DM_FALSE, acExe);
   dm_crypto_zero(&stProxy, sizeof(stProxy));
 
   iRc = quota__agy_spawn_stage(pstC, 0u);
@@ -755,18 +871,77 @@ static void quota__probe_after(dm_io dm_work_st *pstWork, dm_in int iStatus)
   {
     g_u32QuotaWorkInFlight--;
   }
-  quota__finish_slot(pstW->u32Epoch, pstW->acVendor, iErr, &pstW->stResult);
+  quota__finish_slot(pstW->u32Epoch, pstW->u64Gen, pstW->acVendor, iErr, &pstW->stResult);
   dm_crypto_zero(&pstW->stProxy, sizeof(pstW->stProxy));
   dm_free_tag(pstW);
 }
 
-static bool_t quota__vendor_supported(dm_in const char *pcVendor)
+bool_t quota__vendor_supported(dm_in const char *pcVendor)
 {
   return ((NULL != pcVendor) &&
           ((0 == strcmp(pcVendor, "agy")) || (0 == strcmp(pcVendor, "codex")) ||
            (0 == strcmp(pcVendor, "claude"))))
              ? DM_TRUE
              : DM_FALSE;
+}
+
+uint32 quota__slot_snapshot_valid(dm_out bf_quota_info_st *pastOut, dm_in uint32 u32Cap)
+{
+  uint32 u32I = 0u;
+  uint32 u32Cnt = 0u;
+  for (u32I = 0u; (u32I < BF_QUOTA_SLOT_MAX) && (u32Cnt < u32Cap); u32I++)
+  {
+    if ((DM_TRUE == g_astQuotaCache[u32I].bUsed) &&
+        (DM_TRUE == g_astQuotaCache[u32I].stInfo.bValid))
+    {
+      pastOut[u32Cnt++] = g_astQuotaCache[u32I].stInfo;
+    }
+  }
+  return u32Cnt;
+}
+
+void quota__slot_hydrate(dm_in const bf_quota_info_st *pstInfo)
+{
+  bf_quota_cache_slot_st *pstSlot = NULL;
+  if ((NULL == pstInfo) || (DM_FALSE == quota__vendor_supported(pstInfo->acVendor)))
+    return;
+  pstSlot = quota__slot_find(pstInfo->acVendor, DM_TRUE);
+  if (NULL == pstSlot)
+    return;
+  pstSlot->stInfo = *pstInfo;
+  pstSlot->stInfo.bInFlight = DM_FALSE;
+  pstSlot->stInfo.bThrottled = DM_FALSE;
+  pstSlot->stInfo.u32RetryAfterMs = 0u;
+}
+
+int quota__patrol_trigger_vendor(dm_in const char *pcVendor, dm_in int64 i64NowMs,
+                                 dm_out bool_t *pbReadyOut, dm_out bool_t *pbSkippedOut)
+{
+  char acExeHint[512];
+  bf_quota_cache_slot_st *pstSlot = NULL;
+
+  *pbReadyOut = DM_FALSE;
+  *pbSkippedOut = DM_FALSE;
+  memset(acExeHint, 0, sizeof(acExeHint));
+  if (DM_FALSE == quota__vendor_is_ready(pcVendor, acExeHint, sizeof(acExeHint)))
+    return DM_NOT_FOUND;
+  *pbReadyOut = DM_TRUE;
+  pstSlot = quota__slot_find(pcVendor, DM_TRUE);
+  if (NULL == pstSlot)
+    return DM_ALLOC;
+  if (DM_TRUE == pstSlot->bInFlight)
+  {
+    *pbSkippedOut = DM_TRUE;
+    return DM_OK;
+  }
+  if ((DM_TRUE == pstSlot->stInfo.bValid) && (pstSlot->stInfo.i64UpdatedMs > 0) &&
+      ((i64NowMs - pstSlot->stInfo.i64UpdatedMs) < BF_QUOTA_PATROL_FRESH_SKIP_MS) &&
+      (0 != strcmp(pstSlot->stInfo.acDataSource, "exhausted")))
+  {
+    *pbSkippedOut = DM_TRUE;
+    return DM_OK;
+  }
+  return quota__schedule_refresh(pstSlot, pcVendor, acExeHint, NULL, NULL);
 }
 
 static bool_t quota__vendor_is_ready(dm_in const char *pcVen, dm_out char *pcExeOut,
@@ -906,6 +1081,7 @@ static int quota__schedule_refresh(dm_io bf_quota_cache_slot_st *pstSlot, dm_in 
     return DM_ALLOC;
   }
   pstW->u32Epoch = g_u32QuotaEpoch;
+  pstW->u64Gen = pstSlot->u64Gen;
   bf_str_copy(pstW->acVendor, sizeof(pstW->acVendor), pcVen);
   if ((NULL != pcExeHint) && ('\0' != pcExeHint[0]))
   {
@@ -964,8 +1140,9 @@ int usage_quota_prewarm_available(void)
       continue;
     }
     if ((DM_TRUE == pstSlot->bInFlight) ||
-        ((DM_TRUE == pstSlot->stInfo.bValid) && (DM_FALSE == pstSlot->bDirty) &&
-         ((i64Now - pstSlot->stInfo.i64UpdatedMs) < BF_QUOTA_TTL_MS)))
+        ((DM_TRUE == pstSlot->stInfo.bValid) && (pstSlot->stInfo.i64UpdatedMs > 0) &&
+         ((i64Now - pstSlot->stInfo.i64UpdatedMs) < BF_QUOTA_PATROL_FRESH_SKIP_MS) &&
+         (0 != strcmp(pstSlot->stInfo.acDataSource, "exhausted"))))
     {
       continue;
     }
@@ -977,6 +1154,58 @@ int usage_quota_prewarm_available(void)
   return iScheduled;
 }
 
+int usage_quota_peek_cache(dm_in const char *pcVendor, dm_out bf_quota_info_st *pstOut)
+{
+  const char *pcVen = ((NULL != pcVendor) && ('\0' != pcVendor[0])) ? pcVendor : "agy";
+  bf_quota_cache_slot_st *pstSlot = NULL;
+  int64 i64Now = bf_now_utc_ms();
+  int64 i64Next = usage_quota_patrol_next_ms();
+  char acExeHint[512];
+
+  if (NULL == pstOut)
+    return DM_INVALID;
+  memset(pstOut, 0, sizeof(*pstOut));
+  pstOut->i64NextPatrolMs = i64Next;
+
+  if (DM_FALSE == quota__vendor_supported(pcVen))
+  {
+    bf_str_copy(pstOut->acVendor, sizeof(pstOut->acVendor), pcVen);
+    pstOut->dRemainingRatio = -1.0;
+    pstOut->iLastErr = BF_ACCT_E_QUOTA_UNSUPPORTED;
+    return DM_OK;
+  }
+
+  pstSlot = quota__slot_find(pcVen, DM_FALSE);
+  if ((NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid))
+  {
+    *pstOut = pstSlot->stInfo;
+    pstOut->bInFlight = pstSlot->bInFlight;
+    pstOut->bThrottled = DM_FALSE;
+    pstOut->u32RetryAfterMs = 0u;
+    pstOut->i64NextPatrolMs = i64Next;
+    if ((0 == strcmp(pstOut->acDataSource, "exhausted")) || (pstOut->i64UpdatedMs <= 0) ||
+        ((i64Now - pstOut->i64UpdatedMs) >= BF_QUOTA_TTL_MS))
+      pstOut->bStale = DM_TRUE;
+    return DM_OK;
+  }
+
+  bf_str_copy(pstOut->acVendor, sizeof(pstOut->acVendor), pcVen);
+  pstOut->bValid = DM_FALSE;
+  pstOut->bStale = DM_TRUE;
+  pstOut->bInFlight = (NULL != pstSlot) ? pstSlot->bInFlight : DM_FALSE;
+  pstOut->dRemainingRatio = -1.0;
+  memset(acExeHint, 0, sizeof(acExeHint));
+  if (DM_FALSE == quota__vendor_is_ready(pcVen, acExeHint, sizeof(acExeHint)))
+  {
+    pstOut->acDataSource[0] = '\0';
+    pstOut->iLastErr = (0 == strcmp(pcVen, "claude")) ? BF_ACCT_E_QUOTA_UNSUPPORTED : DM_NOT_FOUND;
+    return DM_OK;
+  }
+  bf_str_copy(pstOut->acDataSource, sizeof(pstOut->acDataSource), "pending");
+  pstOut->iLastErr = DM_OK;
+  return DM_OK;
+}
+
 int usage_quota_get(dm_in const char *pcVendor, dm_in bool_t bForce, dm_in bf_usage_quota_cb pfDone,
                     dm_io void *pvUser)
 {
@@ -984,89 +1213,65 @@ int usage_quota_get(dm_in const char *pcVendor, dm_in bool_t bForce, dm_in bf_us
   bf_quota_cache_slot_st *pstSlot = NULL;
   int64 i64Now = bf_now_utc_ms();
   char acExeHint[512];
-  bool_t bFresh = DM_FALSE;
 
   if (NULL == pfDone)
-  {
     return DM_INVALID;
+
+  /* BF-866: 非强制查询严格走 0ms 纯缓存只读，绝不自动发起外部探测 */
+  if (DM_FALSE == bForce)
+  {
+    bf_quota_info_st stPeek;
+    (void)usage_quota_peek_cache(pcVen, &stPeek);
+    pfDone(DM_OK, &stPeek, pvUser);
+    return DM_OK;
   }
 
-  /* 仅 agy / codex / claude 具备实时额度探测；其余厂商无须启动后台线程，直接返 unavailable */
   if (DM_FALSE == quota__vendor_supported(pcVen))
   {
     bf_quota_info_st stEmpty;
-    memset(&stEmpty, 0, sizeof(stEmpty));
-    bf_str_copy(stEmpty.acVendor, sizeof(stEmpty.acVendor), pcVen);
-    stEmpty.dRemainingRatio = -1.0;
-    stEmpty.acDataSource[0] = '\0';
-    stEmpty.iLastErr = BF_ACCT_E_QUOTA_UNSUPPORTED;
+    (void)usage_quota_peek_cache(pcVen, &stEmpty);
     pfDone(DM_OK, &stEmpty, pvUser);
     return DM_OK;
   }
 
   pstSlot = quota__slot_find(pcVen, DM_TRUE);
   memset(acExeHint, 0, sizeof(acExeHint));
-
-  /* 未登录或未安装的通道直接跳过，绝不启动无效子进程探测 */
-  if (DM_FALSE == quota__vendor_is_ready(pcVen, acExeHint, sizeof(acExeHint)))
+  if ((NULL == pstSlot) ||
+      (DM_FALSE == quota__vendor_is_ready(pcVen, acExeHint, sizeof(acExeHint))))
   {
     bf_quota_info_st stSkip;
-    if ((NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid))
-    {
-      stSkip = pstSlot->stInfo;
-      stSkip.bStale = DM_TRUE;
-      bf_str_copy(stSkip.acDataSource, sizeof(stSkip.acDataSource), "estimated");
-    }
-    else
-    {
-      memset(&stSkip, 0, sizeof(stSkip));
-      bf_str_copy(stSkip.acVendor, sizeof(stSkip.acVendor), pcVen);
-      stSkip.dRemainingRatio = -1.0;
-      stSkip.acDataSource[0] = '\0';
-      stSkip.iLastErr = (0 == strcmp(pcVen, "claude")) ? BF_ACCT_E_QUOTA_UNSUPPORTED : DM_NOT_FOUND;
-    }
+    (void)usage_quota_peek_cache(pcVen, &stSkip);
     pfDone(DM_OK, &stSkip, pvUser);
     return DM_OK;
   }
 
-  bFresh =
-      ((NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid) && (DM_FALSE == pstSlot->bDirty) &&
-       ((i64Now - pstSlot->stInfo.i64UpdatedMs) < BF_QUOTA_TTL_MS))
-          ? DM_TRUE
-          : DM_FALSE;
+  /* 单飞合并：已有在途探针时直接挂入等待队列 */
+  if (DM_TRUE == pstSlot->bInFlight)
+    return quota__schedule_refresh(pstSlot, pcVen, acExeHint, pfDone, pvUser);
 
-  /* 1. 新鲜缓存命中：0ms 直接返回 */
-  if ((DM_FALSE == bForce) && (DM_TRUE == bFresh))
+  /* BF-866: 单厂商 10s 手动刷新冷却防连点风暴 */
+  if ((pstSlot->i64LastManualMs > 0) &&
+      ((i64Now - pstSlot->i64LastManualMs) < BF_QUOTA_MANUAL_COOLDOWN_MS))
   {
-    pfDone(DM_OK, &pstSlot->stInfo, pvUser);
+    bf_quota_info_st stThrot;
+    (void)usage_quota_peek_cache(pcVen, &stThrot);
+    stThrot.bThrottled = DM_TRUE;
+    stThrot.u32RetryAfterMs =
+        (uint32)(BF_QUOTA_MANUAL_COOLDOWN_MS - (i64Now - pstSlot->i64LastManualMs));
+    pfDone(DM_OK, &stThrot, pvUser);
     return DM_OK;
   }
 
-  /* 2. SWR（仅非强制查询）：已有缓存但超 TTL / dirty -> 立即返回缓存，后台静默刷新 */
-  if ((DM_FALSE == bForce) && (NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid))
-  {
-    bf_quota_info_st stCached = pstSlot->stInfo;
-    if (DM_FALSE == bFresh)
-    {
-      stCached.bStale = DM_TRUE;
-      if (0 == strcmp(pcVen, "agy"))
-      {
-        bf_str_copy(stCached.acDataSource, sizeof(stCached.acDataSource), "estimated");
-      }
-    }
-    (void)quota__schedule_refresh(pstSlot, pcVen, acExeHint, NULL, NULL);
-    pfDone(DM_OK, &stCached, pvUser);
-    return DM_OK;
-  }
-
-  /* 3. 冷未命中或 force=true：提交或复用 in-flight 后台探测并在完成后回调 */
+  pstSlot->i64LastManualMs = i64Now;
   {
     int iSchedRc = quota__schedule_refresh(pstSlot, pcVen, acExeHint, pfDone, pvUser);
-    if ((DM_OK != iSchedRc) && (NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid))
+    if ((DM_OK != iSchedRc) && (DM_TRUE == pstSlot->stInfo.bValid))
     {
-      bf_quota_info_st stFallback = pstSlot->stInfo;
+      bf_quota_info_st stFallback;
+      (void)usage_quota_peek_cache(pcVen, &stFallback);
       stFallback.bStale = DM_TRUE;
-      bf_str_copy(stFallback.acDataSource, sizeof(stFallback.acDataSource), "estimated");
+      if (0 != strcmp(stFallback.acDataSource, "exhausted"))
+        bf_str_copy(stFallback.acDataSource, sizeof(stFallback.acDataSource), "estimated");
       pfDone(DM_OK, &stFallback, pvUser);
       return DM_OK;
     }
@@ -1074,83 +1279,48 @@ int usage_quota_get(dm_in const char *pcVendor, dm_in bool_t bForce, dm_in bf_us
   }
 }
 
-int usage_quota_peek_or_kick(dm_in const char *pcVendor, dm_out bf_quota_info_st *pstOut)
+void usage_quota_on_exhausted(dm_in const char *pcVendor)
 {
-  const char *pcVen = ((NULL != pcVendor) && ('\0' != pcVendor[0])) ? pcVendor : "agy";
   bf_quota_cache_slot_st *pstSlot = NULL;
-  int64 i64Now = bf_now_utc_ms();
   char acExeHint[512];
-  bool_t bFresh = DM_FALSE;
+  uint32 u32I = 0u;
 
-  if (NULL == pstOut)
+  if ((NULL == pcVendor) || ('\0' == pcVendor[0]))
   {
-    return DM_INVALID;
+    return;
   }
-  memset(pstOut, 0, sizeof(*pstOut));
-
-  if (DM_FALSE == quota__vendor_supported(pcVen))
+  pstSlot = quota__slot_find(pcVendor, DM_TRUE);
+  if (NULL == pstSlot)
   {
-    bf_str_copy(pstOut->acVendor, sizeof(pstOut->acVendor), pcVen);
-    pstOut->dRemainingRatio = -1.0;
-    pstOut->acDataSource[0] = '\0';
-    pstOut->iLastErr = BF_ACCT_E_QUOTA_UNSUPPORTED;
-    return DM_OK;
+    return;
   }
+  pstSlot->u64Gen++;
+  pstSlot->stInfo.bValid = DM_TRUE;
+  pstSlot->stInfo.bStale = DM_TRUE;
+  pstSlot->stInfo.dRemainingRatio = 0.0;
+  pstSlot->stInfo.i64UpdatedMs = 0;
+  pstSlot->stInfo.i64NextPatrolMs = usage_quota_patrol_next_ms();
+  pstSlot->stInfo.iLastErr = DM_OK;
+  bf_str_copy(pstSlot->stInfo.acDataSource, sizeof(pstSlot->stInfo.acDataSource), "exhausted");
+  for (u32I = 0u; (u32I < pstSlot->stInfo.u32BucketCount) && (u32I < BF_QUOTA_BUCKET_MAX); u32I++)
+  {
+    pstSlot->stInfo.astBuckets[u32I].dRemainingRatio = 0.0;
+  }
+  quota_patrol__on_slot_updated(&pstSlot->stInfo, DM_TRUE);
 
-  pstSlot = quota__slot_find(pcVen, DM_TRUE);
+  if ((DM_TRUE != usage__is_inited()) || (DM_FALSE == quota__vendor_supported(pcVendor)))
+  {
+    return;
+  }
+  if (DM_TRUE == pstSlot->bInFlight)
+  {
+    pstSlot->bNeedRefreshAfterInFlight = DM_TRUE;
+    return;
+  }
+  pstSlot->bNeedRefreshAfterInFlight = DM_FALSE;
   memset(acExeHint, 0, sizeof(acExeHint));
-
-  if (DM_FALSE == quota__vendor_is_ready(pcVen, acExeHint, sizeof(acExeHint)))
+  if (DM_TRUE == quota__vendor_is_ready(pcVendor, acExeHint, sizeof(acExeHint)))
   {
-    if ((NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid))
-    {
-      *pstOut = pstSlot->stInfo;
-      pstOut->bStale = DM_TRUE;
-      bf_str_copy(pstOut->acDataSource, sizeof(pstOut->acDataSource), "estimated");
-    }
-    else
-    {
-      bf_str_copy(pstOut->acVendor, sizeof(pstOut->acVendor), pcVen);
-      pstOut->bValid = DM_FALSE;
-      pstOut->dRemainingRatio = -1.0;
-      pstOut->acDataSource[0] = '\0';
-      pstOut->iLastErr =
-          (0 == strcmp(pcVen, "claude")) ? BF_ACCT_E_QUOTA_UNSUPPORTED : DM_NOT_FOUND;
-    }
-    return DM_OK;
+    (void)quota__schedule_refresh(pstSlot, pcVendor, acExeHint, NULL, NULL);
   }
-
-  bFresh =
-      ((NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid) && (DM_FALSE == pstSlot->bDirty) &&
-       ((i64Now - pstSlot->stInfo.i64UpdatedMs) < BF_QUOTA_TTL_MS))
-          ? DM_TRUE
-          : DM_FALSE;
-  if (DM_TRUE == bFresh)
-  {
-    *pstOut = pstSlot->stInfo;
-    return DM_OK;
-  }
-  if ((NULL != pstSlot) && (DM_TRUE == pstSlot->stInfo.bValid))
-  {
-    *pstOut = pstSlot->stInfo;
-    pstOut->bStale = DM_TRUE;
-    if (0 == strcmp(pcVen, "agy"))
-    {
-      bf_str_copy(pstOut->acDataSource, sizeof(pstOut->acDataSource), "estimated");
-    }
-    (void)quota__schedule_refresh(pstSlot, pcVen, acExeHint, NULL, NULL);
-    return DM_OK;
-  }
-
-  bf_str_copy(pstOut->acVendor, sizeof(pstOut->acVendor), pcVen);
-  pstOut->bValid = DM_FALSE;
-  pstOut->bStale = DM_TRUE;
-  pstOut->dRemainingRatio = -1.0;
-  bf_str_copy(pstOut->acDataSource, sizeof(pstOut->acDataSource), "pending");
-  pstOut->iLastErr = DM_EAGAIN;
-  if (NULL != pstSlot)
-  {
-    (void)quota__schedule_refresh(pstSlot, pcVen, acExeHint, NULL, NULL);
-  }
-  return DM_OK;
 }

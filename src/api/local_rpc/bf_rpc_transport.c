@@ -333,10 +333,8 @@ static void bf__on_link_dispatch_done(dm_in int iRc, dm_in const char *pcRespJso
     }
     else
     {
-      char acCt[512];
-      const char *pcCt =
-          bf__rpc_http_build_cors_ct("application/json", pstC->acCorsOrigin, acCt, sizeof(acCt));
-      (void)dm_http_reply(pstC->u64ConnID, 200, pcCt, pcOut, (uint32)stEnv.uLen);
+      (void)bf__rpc_http_reply_cors(pstC->u64ConnID, pstC->acCorsOrigin, 200, "application/json",
+                                    pcOut, (uint32)stEnv.uLen);
     }
     bf__jbuf_fini(&stEnv);
   }
@@ -407,11 +405,8 @@ static void bf__rpc_http_reply_imm_cors(dm_in dm_conn_id_t u64ConnID,
   }
   else
   {
-    char acCt[512];
-    const char *pcCt =
-        bf__rpc_http_build_cors_ct("application/json", pcCorsOrigin, acCt, sizeof(acCt));
-    (void)dm_http_reply(u64ConnID, iStatus, pcCt, (NULL != stB.pcBuf) ? stB.pcBuf : "{}",
-                        (uint32)stB.uLen);
+    (void)bf__rpc_http_reply_cors(u64ConnID, pcCorsOrigin, iStatus, "application/json",
+                                  (NULL != stB.pcBuf) ? stB.pcBuf : "{}", (uint32)stB.uLen);
   }
   bf__jbuf_fini(&stB);
 }
@@ -426,12 +421,8 @@ void bf__rpc_http_send_cors_json(dm_in dm_conn_id_t u64ConnID, dm_in const char 
     pfTestReply(iStatus, pcUse, uLen, pvTestUser);
     return;
   }
-  {
-    char acCt[512];
-    const char *pcCt =
-        bf__rpc_http_build_cors_ct("application/json", pcCorsOrigin, acCt, sizeof(acCt));
-    (void)dm_http_reply(u64ConnID, iStatus, pcCt, pcUse, (uint32)uLen);
-  }
+  (void)bf__rpc_http_reply_cors(u64ConnID, pcCorsOrigin, iStatus, "application/json", pcUse,
+                                (uint32)uLen);
 }
 
 void bf__rpc_http_reply_err_cors(dm_in dm_conn_id_t u64ConnID, dm_in const char *pcCorsOrigin,
@@ -461,6 +452,15 @@ int bf__rpc_handle_link_msg(dm_io dm_link_msg_st *pstMsg, dm_in bf_api_rpc_done_
   if (NULL == pstMsg)
   {
     return DM_INVALID;
+  }
+  if (DM_FALSE == g_stLocalRpc.bInited)
+  {
+    bool_t bSw = bf__rpc_session_is_switching();
+    bf__rpc_wipe_inbound(pstMsg->pu8Data, (size_t)pstMsg->u32Len);
+    bf__rpc_link_reply_imm(pstMsg, pfTestReply, pvTestUser,
+                           bSw ? BF_SEC_E_ACCOUNT_SWITCHING : DM_LINK_ERR_STATE,
+                           bSw ? "account switch in progress" : "rpc server not initialized");
+    return DM_OK;
   }
   u32LinkID = (uint32)pstMsg->u16ID;
   bSens = bf_rpc_is_sensitive(u32LinkID);
@@ -596,9 +596,7 @@ static bool_t bf__rpc_http_preflight(dm_in const dm_http_req_st *pstReq,
     }
     else
     {
-      char acCt[512];
-      const char *pcCt = bf__rpc_http_build_cors_ct("text/plain", pcCorsOrigin, acCt, sizeof(acCt));
-      (void)dm_http_reply(pstReq->u64ConnID, 204, pcCt, NULL, 0u);
+      (void)bf__rpc_http_reply_cors(pstReq->u64ConnID, pcCorsOrigin, 204, "text/plain", NULL, 0u);
     }
     return DM_FALSE;
   }
@@ -744,8 +742,24 @@ void bf__rpc_handle_http_req(dm_in const dm_http_req_st *pstReq,
   const char *pcCorsOrigin = NULL;
   bf__link_reply_ctx_st *pstC = NULL;
 
-  if ((NULL == pstReq) ||
-      (DM_FALSE == bf__rpc_http_preflight(pstReq, pfTestReply, pvTestUser, &pcCorsOrigin)) ||
+  if (NULL == pstReq)
+  {
+    return;
+  }
+  if (DM_FALSE == g_stLocalRpc.bInited)
+  {
+    bool_t bSw = bf__rpc_session_is_switching();
+    const char *pcOrig = ((NULL != pstReq->pcOrigin) && ('\0' != pstReq->pcOrigin[0]) &&
+                          bf__rpc_http_origin_is_allowed(pstReq->pcOrigin))
+                             ? pstReq->pcOrigin
+                             : NULL;
+    bf__rpc_wipe_inbound(pstReq->pu8Body, (size_t)pstReq->u32BodyLen);
+    bf__rpc_http_reply_imm_cors(pstReq->u64ConnID, pcOrig, pfTestReply, pvTestUser, 503,
+                                bSw ? BF_SEC_E_ACCOUNT_SWITCHING : DM_LINK_ERR_STATE,
+                                bSw ? "account switch in progress" : "rpc server not initialized");
+    return;
+  }
+  if ((DM_FALSE == bf__rpc_http_preflight(pstReq, pfTestReply, pvTestUser, &pcCorsOrigin)) ||
       (DM_FALSE == bf__rpc_http_parse_and_auth(pstReq, pcCorsOrigin, pfTestReply, pvTestUser,
                                                &i64EnvID, &u32LinkID, &u32Role, &u8Flags, &bSens,
                                                &bBindOnOk)))
@@ -818,11 +832,20 @@ void bf__on_http_cluster_peer_info(dm_in const dm_http_req_st *pstReq, dm_io voi
   {
     return;
   }
+  if (DM_FALSE == g_stLocalRpc.bInited)
+  {
+    bool_t bSw = bf__rpc_session_is_switching();
+    bf__rpc_http_reply_imm(pstReq->u64ConnID, NULL, NULL, 503,
+                           bSw ? BF_SEC_E_ACCOUNT_SWITCHING : DM_LINK_ERR_STATE,
+                           bSw ? "account switch in progress" : "rpc server not initialized");
+    return;
+  }
   memset(&stSt, 0, sizeof(stSt));
   memset(acTag, 0, sizeof(acTag));
   memset(acPub, 0, sizeof(acPub));
   (void)bf_cluster_status_get(&stSt);
-  (void)bf_cluster_lan_group_tag_get(acTag, sizeof(acTag));
+  if (DM_FALSE == bf__rpc_session_is_switching())
+    (void)bf_cluster_lan_group_tag_get(acTag, sizeof(acTag));
   (void)bf_cluster_get_local_ed25519_pub_hex(acPub, sizeof(acPub));
 
   bf__jbuf_init(&stB, 256u);
@@ -890,6 +913,7 @@ static bf__rpc_ws_conn_st *bf__ws_conn_register(dm_in dm_conn_id_t u64ConnID, dm
   pstW->u64ConnID = u64ConnID;
   pstW->bAuthed = bAuthed;
   pstW->u32Role = u32Role;
+  pstW->u64AuthEpoch = bf__rpc_session_auth_epoch();
   pstW->pfSend = pfSend;
   pstW->pvSendUser = pvSendUser;
   if (DM_TRUE == bAuthed)
@@ -1029,9 +1053,45 @@ typedef struct bf__ws_reply_ctx
   uint32 u32HelloRole;
   int64 i64EnvID;
   bool_t bIsHello;
+  bool_t bHelloSameBoot;
+  uint64 u64HelloLastPushSeq;
+  char acHelloMobileDev[64];
   bf__rpc_ws_send_cb pfTestSend;
   void *pvTestUser;
 } bf__ws_reply_ctx_st;
+
+static void bf__rpc_ws_post_hello_replay(dm_in const bf__ws_reply_ctx_st *pstC,
+                                         dm_in const char *pcRespJson, dm_in size_t uRespLen)
+{
+  bool_t bNeedSnap = DM_TRUE;
+  uint32 u32Pending = 0u, u32Sent = 0u;
+  dm_json_doc_t *pstD =
+      ((DM_TRUE == pstC->bHelloSameBoot) && (NULL != pcRespJson) && (uRespLen > 0u))
+          ? dm_json_read(pcRespJson, uRespLen, 4096u, NULL)
+          : NULL;
+  if (NULL != pstD)
+  {
+    const dm_json_val_t *pstR = dm_json_doc_root(pstD);
+    bNeedSnap = dm_json_bool(pstR, "/need_snapshot", DM_TRUE);
+    u32Pending = (uint32)dm_json_u64(pstR, "/replayed", 0u);
+    dm_json_doc_free(pstD);
+  }
+  if ((DM_TRUE == pstC->bHelloSameBoot) && (DM_FALSE == bNeedSnap) && (u32Pending > 0u) &&
+      (BF_PUSH_E_REPLAY_GAP ==
+       push_replay_since(pstC->u64ConnID, pstC->u64HelloLastPushSeq, &u32Sent)))
+  {
+    char acGap[256];
+    int iN = snprintf(acGap, sizeof(acGap),
+                      "{\"topic\":%u,\"seq\":0,\"gap\":true,\"event\":\"REPLAY_GAP\","
+                      "\"errorCode\":%d,\"payload\":{\"event\":\"REPLAY_GAP\","
+                      "\"reason\":\"post_ack_replay_gap\",\"need_snapshot\":true,"
+                      "\"server_push_seq\":%llu}}",
+                      (unsigned)BF_TOPIC_BOT, BF_PUSH_E_REPLAY_GAP,
+                      (unsigned long long)push_get_global_seq());
+    if ((iN > 0) && ((size_t)iN < sizeof(acGap)))
+      bf__ws_emit(pstC->u64ConnID, acGap, (size_t)iN, DM_FALSE, pstC->pfTestSend, pstC->pvTestUser);
+  }
+}
 
 static void bf__on_ws_dispatch_done(dm_in int iRc, dm_in const char *pcRespJson,
                                     dm_in size_t uRespLen, dm_io void *pvUser)
@@ -1041,22 +1101,23 @@ static void bf__on_ws_dispatch_done(dm_in int iRc, dm_in const char *pcRespJson,
   bool_t bClose = DM_FALSE;
 
   if (NULL == pstC)
-  {
     return;
-  }
   if (DM_TRUE == pstC->bIsHello)
   {
-    if (DM_OK == iRc)
+    bf__rpc_ws_conn_st *pstReg = NULL;
+    if ((DM_OK == iRc) &&
+        ((DM_FALSE == bf__rpc_role_is_valid_single(pstC->u32HelloRole)) ||
+         (NULL == (pstReg = bf__ws_conn_register(pstC->u64ConnID, DM_TRUE, pstC->u32HelloRole,
+                                                 pstC->pfTestSend, pstC->pvTestUser))) ||
+         (DM_FALSE == bf__rpc_conn_bind(pstC->u64ConnID, pstC->u32HelloRole))))
     {
-      if ((DM_FALSE == bf__rpc_role_is_valid_single(pstC->u32HelloRole)) ||
-          (NULL == bf__ws_conn_register(pstC->u64ConnID, DM_TRUE, pstC->u32HelloRole,
-                                        pstC->pfTestSend, pstC->pvTestUser)) ||
-          (DM_FALSE == bf__rpc_conn_bind(pstC->u64ConnID, pstC->u32HelloRole)))
-      {
-        iRc = DM_PERM;
-        pcRespJson = NULL;
-        uRespLen = 0u;
-      }
+      iRc = DM_PERM;
+      pcRespJson = NULL;
+      uRespLen = 0u;
+    }
+    else if ((DM_OK == iRc) && (NULL != pstReg) && ('\0' != pstC->acHelloMobileDev[0]))
+    {
+      bf__rpc_ws_mobile_track(pstReg, pstC->acHelloMobileDev);
     }
     if (DM_OK != iRc)
     {
@@ -1073,18 +1134,16 @@ static void bf__on_ws_dispatch_done(dm_in int iRc, dm_in const char *pcRespJson,
   bf__jbuf_kv_u64(&stEnv, DM_TRUE, "link_id", (uint64)pstC->u32LinkID);
   bf__jbuf_kv_bool(&stEnv, DM_TRUE, "ok", (DM_OK == iRc) ? DM_TRUE : DM_FALSE);
   if (DM_OK == iRc)
-  {
     bf__jbuf_kv_raw(&stEnv, DM_TRUE, "result",
                     ((NULL != pcRespJson) && (uRespLen > 0u)) ? pcRespJson : "{}");
-  }
   else
-  {
     bf__rpc_append_err_field(&stEnv, iRc, pcRespJson, uRespLen);
-  }
   bf__jbuf_append(&stEnv, "}");
   bf__ws_emit(pstC->u64ConnID, (NULL != stEnv.pcBuf) ? stEnv.pcBuf : "{}", stEnv.uLen, bClose,
               pstC->pfTestSend, pstC->pvTestUser);
   bf__jbuf_fini(&stEnv);
+  if ((DM_TRUE == pstC->bIsHello) && (DM_OK == iRc))
+    bf__rpc_ws_post_hello_replay(pstC, pcRespJson, uRespLen);
   dm_free_tag(pstC);
 }
 
@@ -1093,7 +1152,9 @@ static bool_t bf__ws_resolve_active_role(dm_in dm_conn_id_t u64ConnID, dm_in uin
                                          dm_in bf__rpc_ws_send_cb pfTestSend,
                                          dm_io void *pvTestUser, dm_out uint32 *pu32RoleOut)
 {
-  if ((DM_TRUE == g_stLocalRpc.bHasAuthToken) && ((NULL == pstWs) || (DM_FALSE == pstWs->bAuthed)))
+  if ((DM_TRUE == g_stLocalRpc.bHasAuthToken) &&
+      ((NULL == pstWs) || (DM_FALSE == pstWs->bAuthed) ||
+       (pstWs->u64AuthEpoch != bf__rpc_session_auth_epoch())))
   {
     bf_dfx_ctx_st stDfx = {.pcOp = "WS_UNAUTH_FRAME_KICK", .i32Rc = DM_PERM};
     BF_DFX_WARN_RL(&s_stWsUnauthKickRl, BF_DFX_RL_DEFAULT_WIN_MS, 5u, &stDfx,
@@ -1121,6 +1182,25 @@ static bool_t bf__ws_resolve_active_role(dm_in dm_conn_id_t u64ConnID, dm_in uin
   return DM_TRUE;
 }
 
+static void bf__ws_reject_not_inited(dm_in dm_conn_id_t u64ConnID, dm_io uint8 *pu8Data,
+                                     dm_in uint32 u32Len, dm_in bf__rpc_ws_send_cb pfTestSend,
+                                     dm_io void *pvTestUser)
+{
+  bool_t bSw = bf__rpc_session_is_switching();
+  if ((NULL != pu8Data) && (u32Len > 0u))
+  {
+    bf__rpc_wipe_inbound(pu8Data, (size_t)u32Len);
+  }
+  bf__ws_emit_str(u64ConnID,
+                  bSw ? "{\"ok\":false,\"error\":{\"code\":-202019,"
+                        "\"name\":\"BF_SEC_E_ACCOUNT_SWITCHING\","
+                        "\"message\":\"account switch in progress\"}}"
+                      : "{\"ok\":false,\"error\":{\"code\":-100012,"
+                        "\"name\":\"DM_LINK_ERR_STATE\","
+                        "\"message\":\"rpc server not initialized\"}}",
+                  DM_TRUE, pfTestSend, pvTestUser);
+}
+
 void bf__rpc_handle_ws_msg(dm_in dm_conn_id_t u64ConnID, dm_in bool_t bBinary, dm_io uint8 *pu8Data,
                            dm_in uint32 u32Len, dm_in bf__rpc_ws_send_cb pfTestSend,
                            dm_io void *pvTestUser)
@@ -1134,15 +1214,22 @@ void bf__rpc_handle_ws_msg(dm_in dm_conn_id_t u64ConnID, dm_in bool_t bBinary, d
   uint32 u32DispatchRole = 0u;
   bf__rpc_tok_kind_et eHelloTok = BF_RPC_TOK_NONE;
   int64 i64EnvID = 0;
-  bool_t bIsBridgeReply = DM_FALSE;
+  bool_t bIsBridgeReply = DM_FALSE, bHelloSameBoot = DM_FALSE;
+  uint64 u64HelloLastSeq = 0u;
   const char *pcMethod = NULL;
   const char *pcParams = "{}";
   size_t uParamsLen = 2u;
   bf__rpc_ws_conn_st *pstWs = NULL;
   bf__ws_reply_ctx_st *pstC = NULL;
+  char acHelloMobileDev[64] = "";
   uint8 u8Flags = 0u;
 
   (void)bBinary;
+  if (DM_FALSE == g_stLocalRpc.bInited)
+  {
+    bf__ws_reject_not_inited(u64ConnID, pu8Data, u32Len, pfTestSend, pvTestUser);
+    return;
+  }
   if ((NULL == pu8Data) || (0u == u32Len))
   {
     bf__ws_emit_str(u64ConnID,
@@ -1185,8 +1272,15 @@ void bf__rpc_handle_ws_msg(dm_in dm_conn_id_t u64ConnID, dm_in bool_t bBinary, d
       bf__ws_parse_role(dm_json_str(pstRoot, "/params/role", dm_json_str(pstRoot, "/role", NULL)));
   if (BF_RPC_DM_HELLO == u32LinkID)
   {
-    eHelloTok = bf__rpc_classify_auth_token(
-        dm_json_str(pstRoot, "/params/token", dm_json_str(pstRoot, "/token", "")));
+    const char *pcBoot =
+        dm_json_str(pstRoot, "/params/boot_id", dm_json_str(pstRoot, "/boot_id", ""));
+    eHelloTok = bf__rpc_classify_auth_token_dev(
+        dm_json_str(pstRoot, "/params/token", dm_json_str(pstRoot, "/token", "")), acHelloMobileDev,
+        sizeof(acHelloMobileDev));
+    bHelloSameBoot =
+        (('\0' != pcBoot[0]) && (0 == strcmp(pcBoot, g_stLocalRpc.acBootID))) ? DM_TRUE : DM_FALSE;
+    u64HelloLastSeq =
+        dm_json_u64(pstRoot, "/params/last_push_seq", dm_json_u64(pstRoot, "/last_push_seq", 0u));
   }
   bIsBridgeReply = dm_json_bool(pstRoot, "/params/bridge_reply",
                                 dm_json_bool(pstRoot, "/bridge_reply", DM_FALSE));
@@ -1243,6 +1337,9 @@ void bf__rpc_handle_ws_msg(dm_in dm_conn_id_t u64ConnID, dm_in bool_t bBinary, d
   pstC->u32HelloRole = u32BoundRole;
   pstC->i64EnvID = i64EnvID;
   pstC->bIsHello = (BF_RPC_DM_HELLO == u32LinkID) ? DM_TRUE : DM_FALSE;
+  pstC->bHelloSameBoot = bHelloSameBoot;
+  pstC->u64HelloLastPushSeq = u64HelloLastSeq;
+  bf_str_copy(pstC->acHelloMobileDev, sizeof(pstC->acHelloMobileDev), acHelloMobileDev);
   pstC->pfTestSend = pfTestSend;
   pstC->pvTestUser = pvTestUser;
 
@@ -1265,6 +1362,7 @@ void bf__rpc_handle_ws_close(dm_in dm_conn_id_t u64ConnID)
   bf__rpc_ws_conn_st *pstWs = bf__ws_conn_find(u64ConnID);
   if (NULL != pstWs)
   {
+    bf__rpc_ws_mobile_untrack(pstWs);
     bf_svc_push_sub_remove(u64ConnID);
     memset(pstWs, 0, sizeof(*pstWs));
     bf__rpc_ws_keepalive_sync();
@@ -1350,23 +1448,16 @@ int bf__rpc_ws_send_to_role(dm_in uint32 u32RoleMask, dm_in uint16 u16TopicID,
     for (u32I = 0u; u32I < BF_RPC_WS_CONN_CAP; u32I++)
     {
       bf__rpc_ws_conn_st *pstWs = &g_stLocalRpc.astWsConns[u32I];
-      if ((DM_FALSE == pstWs->bUsed) || (DM_FALSE == pstWs->bAuthed))
-      {
+      if ((DM_FALSE == pstWs->bUsed) || (DM_FALSE == pstWs->bAuthed) ||
+          (0u == (pstWs->u32Role & u32RoleMask)))
         continue;
-      }
-      if (0u == (pstWs->u32Role & u32RoleMask))
-      {
-        continue;
-      }
       if (NULL != pstWs->pfSend)
       {
         pstWs->pfSend(pstWs->u64ConnID, stF.pcBuf, stF.uLen, DM_FALSE, pstWs->pvSendUser);
         iSent++;
       }
       else if (DM_OK == bf__ws_send_checked("send_to_role", pstWs->u64ConnID, stF.pcBuf, stF.uLen))
-      {
         iSent++;
-      }
     }
   }
   if ((DM_TRUE == bZeroBuf) && (NULL != stF.pcBuf) && (stF.uCap > 0u))
@@ -1391,7 +1482,7 @@ int bf__rpc_push_send_ws(dm_in dm_conn_id_t u64ConnID, dm_in uint16 u16TopicID,
   bf__jbuf_init(&stF, (size_t)u32Len + 96u);
   bf__jbuf_append(&stF, "{");
   bf__jbuf_kv_u64(&stF, DM_FALSE, "topic", (uint64)u16TopicID);
-  bf__jbuf_kv_u64(&stF, DM_TRUE, "seq", g_stLocalRpc.u64WsPushSeq);
+  bf__jbuf_kv_u64(&stF, DM_TRUE, "seq", push_get_current_emit_seq());
   bf__jbuf_append(&stF, ",\"payload\":");
   if ((NULL != pvJson) && (u32Len > 0u))
     bf__jbuf_append_n(&stF, (const char *)pvJson, (size_t)u32Len);

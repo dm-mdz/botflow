@@ -380,6 +380,28 @@ typedef struct sess_op_job
   void *pvUser;
 } sess_op_job_st;
 
+static int bf_chat__sess_op_seen_seq_db(dm_in dm_db_st *pstDb, dm_in const sess_op_job_st *pstJ,
+                                        dm_in int64 i64Now)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int iRc = dm_db_prep(pstDb,
+                       "UPDATE chat_session_ref "
+                       "SET last_seen_conv_seq=MAX(last_seen_conv_seq, ?1), updated_ms=?2 "
+                       "WHERE bot_id=?3 AND device_id=?4 AND vendor=?5;",
+                       &pstStmt);
+  if (DM_OK == iRc)
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->stIn.i64LastSeenConvSeq);
+    (void)dm_db_bind_int64(pstStmt, 2, i64Now);
+    (void)dm_db_bind_int64(pstStmt, 3, pstJ->stIn.i64BotID);
+    (void)dm_db_bind_text(pstStmt, 4, bf_chat__norm_sess_device_id(pstJ->stIn.acDeviceID), -1);
+    (void)dm_db_bind_text(pstStmt, 5, pstJ->stIn.acVendor, -1);
+    iRc = dm_db_step(pstStmt);
+    dm_db_finalize(pstStmt);
+  }
+  return iRc;
+}
+
 static int bf_chat__sess_op_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 {
   sess_op_job_st *pstJ = (sess_op_job_st *)pvUser;
@@ -398,10 +420,12 @@ static int bf_chat__sess_op_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
     iRc = dm_db_prep(pstDb,
                      "INSERT INTO chat_session_ref "
                      "(bot_id, device_id, vendor, native_sess_id, cwd_norm, skip_perms, "
-                     " created_ms, updated_ms) "
-                     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7) "
+                     " last_seen_conv_seq, created_ms, updated_ms) "
+                     "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) "
                      "ON CONFLICT(bot_id, device_id, vendor) DO UPDATE SET "
-                     "  native_sess_id=?4, cwd_norm=?5, skip_perms=?6, updated_ms=?7;",
+                     "  native_sess_id=?4, cwd_norm=?5, skip_perms=?6, "
+                     "  last_seen_conv_seq=MAX(chat_session_ref.last_seen_conv_seq, ?7), "
+                     "  updated_ms=?8;",
                      &pstStmt);
     if (DM_OK == iRc)
     {
@@ -411,7 +435,8 @@ static int bf_chat__sess_op_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
       (void)dm_db_bind_text(pstStmt, 4, pstJ->stIn.acNativeSessID, -1);
       (void)dm_db_bind_text(pstStmt, 5, pstJ->stIn.acCwdNorm, -1);
       (void)dm_db_bind_int(pstStmt, 6, pstJ->stIn.bSkipPerms ? 1 : 0);
-      (void)dm_db_bind_int64(pstStmt, 7, i64Now);
+      (void)dm_db_bind_int64(pstStmt, 7, pstJ->stIn.i64LastSeenConvSeq);
+      (void)dm_db_bind_int64(pstStmt, 8, i64Now);
       iRc = dm_db_step(pstStmt);
       dm_db_finalize(pstStmt);
     }
@@ -442,6 +467,10 @@ static int bf_chat__sess_op_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
         dm_db_finalize(pstStmt);
       }
     }
+  }
+  else if (3 == pstJ->iOp)
+  {
+    iRc = bf_chat__sess_op_seen_seq_db(pstDb, pstJ, i64Now);
   }
   else
   {
@@ -577,6 +606,38 @@ int bf_chat_session_upsert(dm_in const bf_chat_session_ref_st *pstIn, dm_in bf_c
   return iRc;
 }
 
+int bf_chat_session_update_seen_seq(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
+                                    dm_in const char *pcVendor, dm_in int64 i64LastSeenConvSeq,
+                                    dm_in bf_chat_rc_cb pfDone, dm_io void *pvUser)
+{
+  sess_op_job_st *pstJ = NULL;
+  int iRc = DM_OK;
+
+  if ((i64BotID <= 0) || bf_chat__str_blank(pcVendor) || (i64LastSeenConvSeq < 0))
+  {
+    return DM_INVALID;
+  }
+  pstJ = (sess_op_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstJ)
+  {
+    return DM_ALLOC;
+  }
+  pstJ->iOp = 3;
+  pstJ->stIn.i64BotID = i64BotID;
+  bf_chat__copy_str(pstJ->stIn.acDeviceID, sizeof(pstJ->stIn.acDeviceID),
+                    (NULL != pcDeviceID) ? pcDeviceID : "");
+  bf_chat__copy_str(pstJ->stIn.acVendor, sizeof(pstJ->stIn.acVendor), pcVendor);
+  pstJ->stIn.i64LastSeenConvSeq = i64LastSeenConvSeq;
+  pstJ->pfDone = pfDone;
+  pstJ->pvUser = pvUser;
+  iRc = dm_db_submit(bf_chat__sess_op_db_job, bf_chat__sess_op_done, pstJ);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstJ);
+  }
+  return iRc;
+}
+
 int bf_chat_session_rebind(dm_in int64 i64BotID, dm_in int64 i64ConvID,
                            dm_in const char *pcNativeSessID, dm_in bf_chat_rc_cb pfDone,
                            dm_io void *pvUser)
@@ -673,7 +734,7 @@ static int bf_chat__sess_list_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   }
   iRc = dm_db_prep(pstDb,
                    "SELECT id, bot_id, device_id, vendor, native_sess_id, cwd_norm, "
-                   "       skip_perms, created_ms, updated_ms "
+                   "       skip_perms, created_ms, updated_ms, last_seen_conv_seq "
                    "FROM chat_session_ref WHERE bot_id=?1 AND native_sess_id != '' "
                    "ORDER BY updated_ms DESC, id DESC;",
                    &pstStmt);
@@ -696,6 +757,7 @@ static int bf_chat__sess_list_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
     pstS->bSkipPerms = (0 != dm_db_col_int(pstStmt, 6)) ? DM_TRUE : DM_FALSE;
     pstS->i64CreatedMs = dm_db_col_int64(pstStmt, 7);
     pstS->i64UpdatedMs = dm_db_col_int64(pstStmt, 8);
+    pstS->i64LastSeenConvSeq = dm_db_col_int64(pstStmt, 9);
   }
   dm_db_finalize(pstStmt);
   return (DM_DB_ROW == iRc) ? DM_OK : iRc;

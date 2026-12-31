@@ -9,7 +9,10 @@
 
 #include "bf_svc_sync_priv.h"
 #include "bf_wire_gen.h"
+#include "common/bf_dfx_log.h"
 #include "svc/sched/bf_svc_sched.h"
+
+#include <dm/codec.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -39,6 +42,7 @@ static bool_t g_bRpcInited = DM_FALSE;
 static uint32 g_u32RpcNextID = 1u;
 static bf_sync_rpc_req_rx_fn g_pfRpcOnReq = NULL;
 static void *g_pvRpcUser = NULL;
+static bf_dfx_rl_bucket_st g_stSyncRpcSendFailRlBkt;
 
 static void sync__rpc_put_u32_be(dm_out uint8 au8Out[4], dm_in uint32 u32V)
 {
@@ -199,11 +203,19 @@ static int sync__rpc_send_raw(dm_in const char *pcHopPeer, dm_in uint16 u16OpID,
   uPayLen = 10u + uSrcLen + uDstLen + uJsonLen;
   if ((DM_FRAME_HEAD + uPayLen) > BF_CHAN_MAX_FRAME_RPC)
   {
+    BF_DFX_WARN_RL(&g_stSyncRpcSendFailRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u,
+                   (&(bf_dfx_ctx_st){.pcOp = "SYNC_RPC_SEND_FAIL", .i32Rc = DM_OVERFLOW}),
+                   "site=send_raw peer=%s op=%u field2=%u pay_len=%llu", pcHopPeer,
+                   (unsigned)u16OpID, (unsigned)u32Field2, (unsigned long long)uPayLen);
     return DM_OVERFLOW;
   }
   pu8Frame = (uint8 *)dm_malloc_tag(DM_FRAME_HEAD + uPayLen, DM_MEM_TAG_LINK_FRAME);
   if (NULL == pu8Frame)
   {
+    BF_DFX_WARN_RL(&g_stSyncRpcSendFailRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u,
+                   (&(bf_dfx_ctx_st){.pcOp = "SYNC_RPC_SEND_FAIL", .i32Rc = DM_ALLOC}),
+                   "site=send_raw peer=%s op=%u field2=%u pay_len=%llu", pcHopPeer,
+                   (unsigned)u16OpID, (unsigned)u32Field2, (unsigned long long)uPayLen);
     return DM_ALLOC;
   }
   memset(&stHead, 0, sizeof(stHead));
@@ -640,14 +652,11 @@ typedef struct bf__sync_stream_wr
 
 void sync__tr_hex_encode(dm_in const uint8 *pu8In, dm_in size_t uLen, dm_out char *pcOut)
 {
-  static const char s_acHex[] = "0123456789abcdef";
-  size_t uI = 0u;
-  for (uI = 0u; uI < uLen; uI++)
+  if ((NULL == pcOut) || ((NULL == pu8In) && (uLen > 0u)))
   {
-    pcOut[uI * 2u] = s_acHex[(pu8In[uI] >> 4u) & 0x0Fu];
-    pcOut[uI * 2u + 1u] = s_acHex[pu8In[uI] & 0x0Fu];
+    return;
   }
-  pcOut[uLen * 2u] = '\0';
+  (void)dm_hex_encode(pu8In, uLen, pcOut, (uLen * 2u) + 1u, DM_HEX_FLAG_LOWER);
 }
 
 static void sync__tr_on_stream_write_done(dm_io dm_write_st *pstReq, dm_in int iStatus)
@@ -677,12 +686,20 @@ int sync__tr_write_stream_chan(dm_io dm_tcp_st *pstTcp, dm_in uint8 u8ChanID,
   pstWr = (bf__sync_stream_wr_st *)dm_calloc_tag(1u, sizeof(*pstWr), DM_MEM_TAG_LINK_FRAME);
   if (NULL == pstWr)
   {
+    BF_DFX_WARN_RL(&g_stSyncRpcSendFailRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u,
+                   (&(bf_dfx_ctx_st){.pcOp = "SYNC_RPC_SEND_FAIL", .i32Rc = DM_ALLOC}),
+                   "site=stream_wr_ctx chan=%u frame_len=%u", (unsigned)u8ChanID,
+                   (unsigned)u32DmFrameLen);
     return DM_ALLOC;
   }
   pstWr->pu8Buf = (uint8 *)dm_malloc_tag((size_t)u32DmFrameLen + 1u, DM_MEM_TAG_LINK_FRAME);
   if (NULL == pstWr->pu8Buf)
   {
     dm_free_tag(pstWr);
+    BF_DFX_WARN_RL(&g_stSyncRpcSendFailRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u,
+                   (&(bf_dfx_ctx_st){.pcOp = "SYNC_RPC_SEND_FAIL", .i32Rc = DM_ALLOC}),
+                   "site=stream_wr_buf chan=%u frame_len=%u", (unsigned)u8ChanID,
+                   (unsigned)u32DmFrameLen);
     return DM_ALLOC;
   }
   pstWr->pu8Buf[0] = u8ChanID;

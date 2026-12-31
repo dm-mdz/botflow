@@ -27,11 +27,13 @@ extern "C"
 #define BF_CHAT_TASK_CHAT_COALESCE_TTL_MS 15000LL
 #define BF_CHAT_TASK_CHAT_EXTRA_LEN_MAX 128u
 #define BF_CHAT_PAYLOAD_DEDUP_TTL_MS 120000LL
+#define BF_CHAT_TASK_STATUS_DEDUP_TTL_MS 60000LL
 #define BF_CHAT_DEDUP_REASON_CAP 40u
 
 #define BF_CHAT_DEDUP_REASON_PENDING "pending_wake_coalesced"
 #define BF_CHAT_DEDUP_REASON_TASK_ID "recent_task_wake_same_id"
 #define BF_CHAT_DEDUP_REASON_DUP_PAYLOAD "dup_payload_ttl"
+#define BF_CHAT_DEDUP_REASON_TASK_STATUS "dup_task_status_wake"
 
 /**
  * @brief 初始化唤醒去重模块状态与叶子锁（由 bf_chat__collab_init_state 调用）。
@@ -73,8 +75,7 @@ void bf_chat_wake_dedup_clear_task(dm_in int64 i64ProjID, dm_in int64 i64TaskID)
  */
 bool_t bf_chat_wake_dedup_match_task_chat(dm_in int64 i64ConvID, dm_in int64 i64SenderBotID,
                                           dm_in int64 i64TargetBotID, dm_in const char *pcBodyText,
-                                          dm_in int64 i64NowMs,
-                                          dm_out int64 *pi64MatchedTaskIDOut);
+                                          dm_in int64 i64NowMs, dm_out int64 *pi64MatchedTaskIDOut);
 
 /**
  * @brief R3-B 阶段一（只读）：校验同会话同收发方 120s 内是否重复发送同一裁剪净载。
@@ -107,6 +108,20 @@ bool_t bf_chat_wake_dedup_consume_reason(dm_in int64 i64MsgID, dm_out char *pcRe
  * @brief 按项目重置去重状态：始终清空 R3 净载环（保障返工重提不被抑制），按需清空 R2 任务环。
  */
 void bf_chat_wake_dedup_reset_proj(dm_in int64 i64ProjID, dm_in bool_t bClearTaskRing);
+
+/**
+ * @brief BF-1105: 校验并登记 (task_id, status, target_bot_id) 60s 窗口内重复任务唤醒信封。
+ * @return DM_TRUE 表示 60s 内已发送过相同任务/状态/目标唤醒（调用方应抑制）；DM_FALSE
+ * 表示首次放行。
+ */
+bool_t bf_chat_wake_dedup_check_mark_task_status(dm_in int64 i64ProjID, dm_in int64 i64TaskID,
+                                                 dm_in const char *pcStatus,
+                                                 dm_in int64 i64TargetBotID, dm_in int64 i64NowMs);
+
+/**
+ * @brief BF-1105: 清理指定任务的 60s 状态信封去重记录（用于 REJECT 返工放行）。
+ */
+void bf_chat_wake_dedup_clear_task_status(dm_in int64 i64ProjID, dm_in int64 i64TaskID);
 
 #ifdef __cplusplus
 }

@@ -42,6 +42,7 @@
 #define BF_SYNC_DIRTY_HARD_MAX 8192u
 #define BF_SYNC_SEEN_FRAME_MAX 256u
 #define BF_SYNC_BF258_GUARD_MS (120LL * 1000LL)
+#define BF_SYNC_CURSOR_SKEW_MS (120LL * 1000LL)
 #define BF_SYNC_OP_DELTA 0x3001u
 #define BF_SYNC_OP_DIGEST 0x3002u
 #define BF_SYNC_OP_OPLOG_REQ 0x3003u
@@ -131,6 +132,7 @@ typedef struct bf__sync_conn
   bool_t bWasAuthed;
   bool_t bTimedOut;
   bool_t bHelloSent;
+  bool_t bReadPaused;
   dm_tcp_st stTcp;
   dm_connect_st stConnReq;
   char acPeerID[BF_SYNC_DEV_CAP];
@@ -154,12 +156,15 @@ typedef struct bf__sync_peer
   bool_t bAuthed;
   bool_t bConnected;
   bool_t bOplogInFlight;
+  bool_t bDeltaOverflowed;
   char acPeerID[BF_SYNC_DEV_CAP];
   uint8 au8Ed25519Pub[DM_CRYPTO_ED25519_PUB_LEN];
   bool_t bHasPub;
   bf_sync_peer_tx_fn pfTx;
   void *pvTxUser;
   uint64 u64LastSeq;
+  uint64 u64OverflowDropCnt;
+  uint64 u64LastOverflowResyncMonoMs;
   int64 i64LastReconcileMs;
   bf_sync_chan_stat_st astChans[BF_SYNC_CHAN_COUNT];
 } bf__sync_peer_st;
@@ -187,6 +192,7 @@ typedef struct sync__digest_rx_job
   uint32 u32Deleted;
   uint32 u32Protected;
   uint64 u64StartMonoMs;
+  int64 i64PrevReconcileMs;
 } sync__digest_rx_job_st;
 
 typedef struct bf__sync_state
@@ -284,6 +290,9 @@ int sync__tombstone_exists_db(dm_in dm_db_st *pstDb, dm_in const char *pcType,
                               dm_in const char *pcUid, dm_out bool_t *pbExists);
 int sync__cursor_upsert_db(dm_in dm_db_st *pstDb, dm_in const char *pcPeerID, dm_in uint64 u64Seq,
                            dm_in int64 i64ReconcileMs, dm_in int64 i64NowMs);
+int sync__cursor_get_db(dm_in dm_db_st *pstDb, dm_in const char *pcPeerID,
+                        dm_out int64 *pi64LastReconcileMsOut, dm_out int64 *pi64UpdatedMsOut);
+int64 sync__cursor_since_ms(dm_in int64 i64CursorMs, dm_in int64 i64NowMs);
 int sync__send_framed_chan3(dm_in const char *pcTargetPeerID, dm_in uint16 u16OpID,
                             dm_in uint32 u32Seq, dm_in const char *pcPayload, dm_in uint32 u32Len);
 int sync__reconcile_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser);
@@ -297,6 +306,8 @@ void sync__tr_submit_oplog_req(dm_in const char *pcPeerID, dm_in const char *pcP
 void sync__tr_handle_sync_op(dm_in const char *pcPeerID, dm_in uint16 u16OpID,
                              dm_in const char *pcPayload, dm_in uint32 u32Len);
 void sync__tr_send_oplog_req(dm_in const char *pcPeerID, dm_in int64 i64SinceMs);
+void sync__tr_send_oplog_req_from_cursor(dm_in const char *pcPeerID);
+void sync__tr_rx_backpressure_set(dm_in const char *pcPeerIDOpt, dm_in bool_t bPause);
 int sync__tr_gc_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser);
 bool_t sync__tr_is_proj_enabled(dm_in const char *pcProjUID);
 bool_t sync__tr_is_running(void);
@@ -333,7 +344,7 @@ void sync__tr_append_live_uid_db(dm_in dm_db_st *pstDb, dm_in const char *pcPeer
                                  dm_io size_t *puItemsCap, dm_io uint32 *pu32ChunkItems,
                                  dm_io bf__sync_tx_frame_st **ppstH,
                                  dm_io bf__sync_tx_frame_st **ppstT);
-void sync__page_catchup_start(dm_in const char *pcPeerID);
+void sync__page_catchup_start(dm_in const char *pcPeerID, dm_in int64 i64SinceMs);
 void sync__page_catchup_cancel_peer(dm_in const char *pcPeerID);
 void sync__page_catchup_reset(void);
 int sync__pace_init(void);

@@ -89,6 +89,19 @@ void bf__tool_term_fini_all(void);
 uint32 bf__tool_term_active_count(void);
 void bf__tool_cua_reset(void);
 
+/* CUA 前台/后台描边与人工抢占退避状态机辅助（bf_biz_tool_cua_sm.c） */
+const char *bf__tool_cua_sm_norm_mode(dm_in const char *pcMode);
+void bf__tool_cua_sm_init_defaults(dm_io bf_cua_lease_st *pstLease);
+int bf__tool_cua_sm_on_preempt_locked(dm_io bf_cua_lease_st *pstLease, dm_in int64 i64NowMs,
+                                      dm_in const char *pcReason, dm_out bool_t *pbEmitOut,
+                                      dm_out uint64 *pu64DelayMsOut);
+void bf__tool_cua_sm_on_active_locked(dm_io bf_cua_lease_st *pstLease, dm_in const char *pcMode,
+                                      dm_out bool_t *pbEmitOut);
+void bf__tool_cua_sm_on_clear_locked(dm_io bf_cua_lease_st *pstLease, dm_in bool_t bKeepPaused,
+                                     dm_out bool_t *pbEmitOut);
+void bf__tool_cua_sm_emit_border(dm_in const bf_cua_lease_st *pstSnap, dm_in uint64 u64DelayMs,
+                                 dm_in const char *pcReason);
+
 /* DOM 脱敏共享缓冲与辅助函数（bf_biz_tool_browser_redact.c） */
 typedef struct bf__tool_buf
 {
@@ -117,5 +130,11 @@ bool_t bf__tool_is_void_tag(dm_in const char *pcTag, dm_in size_t uLen);
 int bf__tool_emit_redacted_values(dm_in const char *pcTag, dm_in size_t uTagLen,
                                   dm_in const bf__tool_tag_attr_st *pastAttrs,
                                   dm_in uint32 u32AttrCnt, dm_io bf__tool_buf_st *pstOut);
+
+/* 插件 dao 运行时根路径与 serve-<port>.json 口令读取（bf_biz_tool_plugin_dao.c） */
+bool_t bf__plug_dao_resolve_root(dm_in const char *pcSlotDaoRoot, dm_out char *pcOut,
+                                 dm_in size_t uCap);
+bool_t bf__plug_dao_read_token(dm_in uint16 u16Port, dm_in const char *pcSlotLocalDir,
+                               dm_out char *pcOut, dm_in size_t uCap);
 
 #endif /* BF_BIZ_TOOL_PRIV_H */

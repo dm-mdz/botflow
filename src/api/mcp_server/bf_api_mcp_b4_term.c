@@ -247,6 +247,51 @@ static void bf_mcp__tool_term_write(dm_in const bf_mcp_call_ctx_st *pstCtx,
   (void)bf_mcp__sse_wait_upgrade(pstCtx->u64ConnID, pstCtx->bAcceptSse);
 }
 
+void bf_mcp__vault_term_secret_exec_now(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                        dm_in uint32 u32TermID, dm_in const char *pcRefID,
+                                        dm_in bool_t bAppendNl)
+{
+  char acSecret[BF_SEC_SECRET_MAX + 2u];
+  size_t uSecLen = 0u;
+  char acNote[64];
+  int iRc = DM_OK;
+
+  memset(acSecret, 0, sizeof(acSecret));
+  iRc = gate_vault_fetch_for_fill(pcRefID, acSecret, BF_SEC_SECRET_MAX, &uSecLen);
+  if (DM_OK != iRc)
+  {
+    dm_crypto_zero(acSecret, sizeof(acSecret));
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
+                          iRc, bf_errno_name(iRc));
+    return;
+  }
+  /* GAP-BE-03: fail-closed arm per-PTY real-time secret scrubber BEFORE writing secret to PTY */
+  iRc = bf_biz_tool_term_register_secret(u32TermID, acSecret, uSecLen);
+  if (DM_OK != iRc)
+  {
+    dm_crypto_zero(acSecret, sizeof(acSecret));
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
+                          iRc, "failed to arm pty secret scrubber");
+    return;
+  }
+  if (DM_TRUE == bAppendNl)
+  {
+    acSecret[uSecLen++] = '\n';
+  }
+  (void)bf_biz_tool_term_set_diff_hint(u32TermID, DM_FALSE);
+  iRc = bf_biz_tool_term_write(u32TermID, acSecret, (uint32)uSecLen);
+  dm_crypto_zero(acSecret, sizeof(acSecret));
+  if (DM_OK != iRc)
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
+                          iRc, bf_errno_name(iRc));
+    return;
+  }
+  (void)snprintf(acNote, sizeof(acNote), "term_id=%u", (unsigned)u32TermID);
+  bf_mcp__audit_vault_fill(pstCtx->i64ProjID, pstCtx->i64BotID, "vault_term_fill", pcRefID, acNote);
+  bf_mcp__reply_filled_ok(pstCtx->u64ConnID, pstCtx->acRpcIDRaw, pcRefID);
+}
+
 static void bf_mcp__tool_term_write_secret(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                            dm_in const dm_json_val_t *pstRoot)
 {
@@ -254,19 +299,11 @@ static void bf_mcp__tool_term_write_secret(dm_in const bf_mcp_call_ctx_st *pstCt
   const char *pcRefID = dm_json_str(pstRoot, "/params/arguments/ref_id", "");
   bool_t bAppendNl = dm_json_bool(pstRoot, "/params/arguments/append_newline", DM_TRUE);
   int64 i64OwnerProj = 0;
-  char acSecret[BF_SEC_SECRET_MAX + 2u];
-  size_t uSecLen = 0u;
-  char acNote[64];
+  bool_t bGranted = DM_FALSE;
   int iRc = DM_OK;
 
-  if (DM_TRUE != bf_mcp__require_vault_fill(pstCtx, BF_VAULT_FILL_TERM, DM_FALSE,
-                                            "botflow_tool_term_write_secret"))
-    return;
-
   if ('\0' == pcRefID[0])
-  {
     pcRefID = dm_json_str(pstRoot, "/params/arguments/vault_ref_id", "");
-  }
   if ((0u == u32TermID) || ('\0' == pcRefID[0]))
   {
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
@@ -287,31 +324,15 @@ static void bf_mcp__tool_term_write_secret(dm_in const bf_mcp_call_ctx_st *pstCt
     return;
   }
 
-  memset(acSecret, 0, sizeof(acSecret));
-  iRc = gate_vault_fetch_for_fill(pcRefID, acSecret, BF_SEC_SECRET_MAX, &uSecLen);
-  if (DM_OK != iRc)
+  /* S1226-200321: 废除按角色/Bot 静态预勾选直通；统一校验 30 分钟活跃租约，过期/未授弹授权卡 */
+  bGranted = gate_vault_grant_check_consume(pcRefID, pstCtx->i64BotID, NULL, NULL, "term_secret",
+                                            "*", bf_now_utc_ms(), NULL, 0u);
+  if (DM_TRUE == bGranted)
   {
-    dm_crypto_zero(acSecret, sizeof(acSecret));
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
-                          iRc, bf_errno_name(iRc));
+    bf_mcp__vault_term_secret_exec_now(pstCtx, u32TermID, pcRefID, bAppendNl);
     return;
   }
-  if (DM_TRUE == bAppendNl)
-  {
-    acSecret[uSecLen++] = '\n';
-  }
-  (void)bf_biz_tool_term_set_diff_hint(u32TermID, DM_FALSE);
-  iRc = bf_biz_tool_term_write(u32TermID, acSecret, (uint32)uSecLen);
-  dm_crypto_zero(acSecret, sizeof(acSecret));
-  if (DM_OK != iRc)
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
-                          iRc, bf_errno_name(iRc));
-    return;
-  }
-  (void)snprintf(acNote, sizeof(acNote), "term_id=%u", (unsigned)u32TermID);
-  bf_mcp__audit_vault_fill(pstCtx->i64ProjID, pstCtx->i64BotID, "vault_term_fill", pcRefID, acNote);
-  bf_mcp__reply_filled_ok(pstCtx->u64ConnID, pstCtx->acRpcIDRaw, pcRefID);
+  bf_mcp__vault_term_secret_request_card(pstCtx, u32TermID, pcRefID, bAppendNl);
 }
 
 static void bf_mcp__term_open_finish(dm_in dm_conn_id_t u64ConnID, dm_in const char *pcRpcIDRaw,

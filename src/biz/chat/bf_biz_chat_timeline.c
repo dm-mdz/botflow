@@ -220,6 +220,25 @@ static int bf_tl__serialize_one_blk(dm_io bf_chat_strbuf_st *pstSb, dm_in uint32
   }
   if ((DM_OK == iRc) && (0 == strcmp(pstBlk->acKind, "tool")))
   {
+    bf_chat_step_class_st stCls;
+    const char *pcProbe = ('\0' != pstBlk->acToolName[0]) ? pstBlk->acToolName : pstBlk->acSummary;
+    (void)bf_chat_classify_step_kind("tool", pcProbe, &stCls);
+    if (DM_OK == iRc)
+      iRc = bf_chat__sb_append_cstr(pstSb, "\",\"step_kind\":\"");
+    if (DM_OK == iRc)
+      iRc = bf_chat__sb_append_json_escaped(pstSb, stCls.acCategory);
+    if ((DM_OK == iRc) && ('\0' != stCls.acMcpServer[0]))
+    {
+      iRc = bf_chat__sb_append_cstr(pstSb, "\",\"mcp_server\":\"");
+      if (DM_OK == iRc)
+        iRc = bf_chat__sb_append_json_escaped(pstSb, stCls.acMcpServer);
+    }
+    if ((DM_OK == iRc) && ('\0' != stCls.acImagePath[0]))
+    {
+      iRc = bf_chat__sb_append_cstr(pstSb, "\",\"image_path\":\"");
+      if (DM_OK == iRc)
+        iRc = bf_chat__sb_append_json_escaped(pstSb, stCls.acImagePath);
+    }
     if (DM_OK == iRc)
       iRc = bf_chat__sb_append_cstr(pstSb, "\",\"tool_id\":\"");
     if (DM_OK == iRc)
@@ -239,6 +258,14 @@ static int bf_tl__serialize_one_blk(dm_io bf_chat_strbuf_st *pstSb, dm_in uint32
     if (DM_OK == iRc)
       iRc = bf_chat__sb_append_cstr(pstSb, "\"}");
     return iRc;
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = bf_chat__sb_append_cstr(pstSb, "\",\"step_kind\":\"");
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = bf_chat__sb_append_json_escaped(pstSb, pstBlk->acKind);
   }
   if (DM_OK == iRc)
   {
@@ -442,32 +469,49 @@ void bf_chat__timeline_parse_finish_usage(dm_in const char *pcUsageJson, dm_in i
   dm_json_doc_free(pstUDoc);
 }
 
+static int bf_tl__append_replaced_id(dm_io bf_chat_strbuf_st *pstSb, dm_in int64 i64RepID)
+{
+  char acRep[48];
+  if (i64RepID <= 0)
+    return DM_OK;
+  (void)snprintf(acRep, sizeof(acRep), ",\"replaced_msg_id\":%lld", (long long)i64RepID);
+  return bf_chat__sb_append_cstr(pstSb, acRep);
+}
+
 void bf_chat__timeline_emit_finish_msg_push(dm_in const bf_chat_finish_push_meta_st *pstMeta)
 {
   bf_chat_strbuf_st stMsgSb;
-  char acHead[448];
+  bf_chat_notice_class_st stNotice;
+  char acHead[512];
   const char *pcBlk = NULL;
   const char *pcCard = NULL;
+  const char *pcEff = NULL;
+  bool_t bCanW = DM_FALSE;
+  bool_t bCanP = DM_FALSE;
 
   if (NULL == pstMeta)
-  {
     return;
-  }
   pcBlk = ((NULL != pstMeta->pcBlocksJson) && ('[' == pstMeta->pcBlocksJson[0]))
               ? pstMeta->pcBlocksJson
               : "[]";
   pcCard = ((NULL != pstMeta->pcCardJson) && ('\0' != pstMeta->pcCardJson[0])) ? pstMeta->pcCardJson
                                                                                : "{}";
+  pcEff =
+      bf_chat_project_effective_qstate(BF_QSTATE_SENT, pstMeta->i64ConvID, pstMeta->i64ReplyMsgID,
+                                       pstMeta->pcStatus, DM_FALSE, &bCanW, &bCanP);
+  (void)bf_chat_classify_notice_kind("bot", "text", pstMeta->pcReplyText, pcCard, &stNotice);
   bf_chat__sb_init(&stMsgSb);
   (void)snprintf(
       acHead, sizeof(acHead),
       "{\"event\":\"msg_created\",\"kind\":\"msg_created\",\"id\":%lld,\"msg_id\":%lld,"
       "\"conv_id\":%lld,\"conv_seq\":%lld,\"sender_type\":\"bot\",\"sender_bot_id\":%lld,"
-      "\"msg_kind\":\"text\",\"queue_state\":\"SENT\",\"reply_to_msg_id\":%lld,"
+      "\"msg_kind\":\"text\",\"queue_state\":\"%s\",\"effective_queue_state\":\"%s\","
+      "\"can_withdraw\":%s,\"can_promote\":%s,\"reply_to_msg_id\":%lld,"
       "\"turn_id\":%lld,\"created_ms\":%lld,\"finished_at_ms\":%lld,\"thinking_ms\":%lld,"
       "\"elapsed_ms\":%lld,\"msg_uid\":\"",
       (long long)pstMeta->i64ReplyMsgID, (long long)pstMeta->i64ReplyMsgID,
       (long long)pstMeta->i64ConvID, (long long)pstMeta->i64ReplySeq, (long long)pstMeta->i64BotID,
+      pcEff, pcEff, bCanW ? "true" : "false", bCanP ? "true" : "false",
       (long long)pstMeta->i64ReplyToMsgID, (long long)pstMeta->i64TurnID,
       (long long)pstMeta->i64CreatedMs, (long long)pstMeta->i64FinishedAtMs,
       (long long)((pstMeta->i64ThinkingMs > 0) ? pstMeta->i64ThinkingMs : 0),
@@ -491,15 +535,16 @@ void bf_chat__timeline_emit_finish_msg_push(dm_in const bf_chat_finish_push_meta
       (DM_OK == bf_chat__sb_append_json_escaped(&stMsgSb, pcBlk)) &&
       (DM_OK == bf_chat__sb_append_cstr(&stMsgSb, "\",\"card_json\":\"")) &&
       (DM_OK == bf_chat__sb_append_json_escaped(&stMsgSb, pcCard)) &&
-      (DM_OK == bf_chat__sb_append_cstr(&stMsgSb, "\",\"attachments_json\":\"[]\"}")))
+      (DM_OK == bf_chat__sb_append_cstr(&stMsgSb, "\",\"attachments_json\":\"[]\"")))
   {
-    bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "turn.finish", stMsgSb.pcBuf);
+    bf_chat_timeline_append_notice_fields(&stMsgSb, &stNotice);
+    if ((DM_OK == bf_tl__append_replaced_id(&stMsgSb, pstMeta->i64ReplacedMsgID)) &&
+        (DM_OK == bf_chat__sb_append_cstr(&stMsgSb, "}")))
+      bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "turn.finish", stMsgSb.pcBuf);
   }
   bf_chat__sb_free(&stMsgSb);
   if ((NULL != pstMeta->pcReplyUid) && ('\0' != pstMeta->pcReplyUid[0]))
-  {
     bf_chat__notify_sync_change("msg", pstMeta->pcReplyUid, NULL);
-  }
 }
 
 void bf_chat__timeline_extract_err(dm_in const char *pcStatus, dm_in const char *pcReplyText,
@@ -528,47 +573,34 @@ void bf_chat__timeline_extract_err(dm_in const char *pcStatus, dm_in const char 
       pcFound = pcNext;
     }
     if ('\0' == pcMsg[0])
-    {
       pcMsg = "unknown error";
-    }
     if ((DM_TRUE == bf_contains_ci(pcMsg, "executable not found")) ||
         (DM_TRUE == bf_contains_ci(pcMsg, "BIN_MISSING")))
-    {
       pcCode = "CLI_NOT_FOUND";
-    }
     else if ((DM_TRUE == bf_contains_ci(pcMsg, "auth")) ||
              (DM_TRUE == bf_contains_ci(pcMsg, "login")) ||
              (DM_TRUE == bf_contains_ci(pcMsg, "401")))
-    {
       pcCode = "AUTH_REQUIRED";
-    }
     else if ((DM_TRUE == bf_contains_ci(pcMsg, "exited")) ||
              (DM_TRUE == bf_contains_ci(pcMsg, "disconnect")) ||
              (DM_TRUE == bf_contains_ci(pcMsg, "pipe")) ||
              (DM_TRUE == bf_contains_ci(pcMsg, "closed")))
-    {
       pcCode = "DISCONNECTED";
-    }
     else
-    {
       pcCode = "ACP_TURN_ERROR";
-    }
   }
   if (NULL != ppcErrCodeOut)
-  {
     *ppcErrCodeOut = pcCode;
-  }
   if (NULL != ppcErrMsgOut)
-  {
     *ppcErrMsgOut = pcMsg;
-  }
 }
 
 void bf_chat__timeline_emit_turn_finish_stream(
     dm_in int64 i64ConvID, dm_in int64 i64BotID, dm_in int64 i64TurnID,
     dm_in const char *pcTurnUidOpt, dm_in int64 i64ReplyMsgID, dm_in int64 i64ReplySeq,
-    dm_in int64 i64FinishedAtMs, dm_in int64 i64ThinkingMs, dm_in const char *pcStatus,
-    dm_in const char *pcReplyText, dm_in const bf_chat_finish_usage_parsed_st *pstU)
+    dm_in int64 i64ReplacedMsgID, dm_in int64 i64FinishedAtMs, dm_in int64 i64ThinkingMs,
+    dm_in const char *pcStatus, dm_in const char *pcReplyText,
+    dm_in const bf_chat_finish_usage_parsed_st *pstU)
 {
   bf_chat_strbuf_st stSb;
   char acHead[640];
@@ -577,13 +609,9 @@ void bf_chat__timeline_emit_turn_finish_stream(
   const char *pcErrMsg = "";
 
   if (NULL == pstU)
-  {
     return;
-  }
   if ((NULL != pcStatus) && (0 == strcmp(pcStatus, "aborted")))
-  {
     pcTermKind = "cancelled";
-  }
   else if ((NULL != pcStatus) && (0 == strcmp(pcStatus, "error")))
   {
     pcTermKind = "error";
@@ -629,10 +657,12 @@ void bf_chat__timeline_emit_turn_finish_stream(
       if (DM_OK == iOk)
         iOk = bf_chat__sb_append_json_escaped(&stSb, pcAr);
     }
-    if ((DM_OK == iOk) && (DM_OK == bf_chat__sb_append_cstr(&stSb, "\"}")))
-    {
+    if (DM_OK == iOk)
+      iOk = bf_chat__sb_append_cstr(&stSb, "\"");
+    if (DM_OK == iOk)
+      iOk = bf_tl__append_replaced_id(&stSb, i64ReplacedMsgID);
+    if ((DM_OK == iOk) && (DM_OK == bf_chat__sb_append_cstr(&stSb, "}")))
       bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn.finish", stSb.pcBuf);
-    }
   }
   bf_chat__sb_free(&stSb);
 }
@@ -974,4 +1004,433 @@ void bf_chat__timeline_emit_turn_cancel_stream(dm_in int64 i64ConvID, dm_in int6
     bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn.cancel", stSb.pcBuf);
   }
   bf_chat__sb_free(&stSb);
+}
+
+/* ======================== BF-869: 16-Enum Step & Notice Classifiers ======================== */
+
+static bool_t bf_tl__is_wch(dm_in char cCh)
+{
+  return (((cCh >= 'a') && (cCh <= 'z')) || ((cCh >= 'A') && (cCh <= 'Z')) ||
+          ((cCh >= '0') && (cCh <= '9')) || ('_' == cCh))
+             ? DM_TRUE
+             : DM_FALSE;
+}
+
+static bool_t bf_tl__has_word_ci(dm_in const char *pcHay, dm_in const char *pcWord)
+{
+  size_t uWLen = strlen(pcWord);
+  const char *pcP = pcHay;
+
+  if ((NULL == pcHay) || (0u == uWLen))
+    return DM_FALSE;
+  while (NULL != (pcP = bf_find_ci(pcP, pcWord)))
+  {
+    bool_t bLeft = (pcP == pcHay) || !bf_tl__is_wch(pcP[-1]);
+    bool_t bRight = ('\0' == pcP[uWLen]) || !bf_tl__is_wch(pcP[uWLen]);
+    if ((DM_TRUE == bLeft) && (DM_TRUE == bRight))
+      return DM_TRUE;
+    pcP++;
+  }
+  return DM_FALSE;
+}
+
+static bool_t bf_tl__has_ext_ci(dm_in const char *pcPath, dm_in const char *const *papcExts,
+                                dm_in size_t uCnt)
+{
+  const char *pcDot = (NULL != pcPath) ? strrchr(pcPath, '.') : NULL;
+  size_t uI = 0u;
+
+  if ((NULL == pcDot) || ('\0' == pcDot[1]))
+    return DM_FALSE;
+  pcDot++;
+  for (uI = 0u; uI < uCnt; uI++)
+  {
+    const char *pcA = pcDot;
+    const char *pcB = papcExts[uI];
+    while (('\0' != *pcA) && ('\0' != *pcB) && (bf_ascii_lower(*pcA) == bf_ascii_lower(*pcB)))
+    {
+      pcA++;
+      pcB++;
+    }
+    if (('\0' == *pcA) && ('\0' == *pcB))
+      return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+static bool_t bf_tl__is_img_path(dm_in const char *pcPath)
+{
+  static const char *const s_apcImg[] = {"png", "jpg", "jpeg", "webp", "gif", "bmp", "svg", "avif"};
+  return bf_tl__has_ext_ci(pcPath, s_apcImg, ARRAY_SIZE(s_apcImg));
+}
+
+static bool_t bf_tl__is_src_path(dm_in const char *pcPath)
+{
+  static const char *const s_apcSrc[] = {
+      "c",   "h",   "cc",   "cpp",  "hpp",  "ts",   "tsx",   "js",    "jsx",  "mjs",   "cjs",
+      "py",  "rs",  "go",   "java", "kt",   "dart", "sh",    "zsh",   "bash", "ps1",   "bat",
+      "md",  "txt", "json", "toml", "yaml", "yml",  "xml",   "html",  "css",  "scss",  "svelte",
+      "sql", "ini", "cfg",  "conf", "lock", "env",  "cmake", "proto", "diff", "patch", "log"};
+  return bf_tl__has_ext_ci(pcPath, s_apcSrc, ARRAY_SIZE(s_apcSrc));
+}
+
+static bool_t bf_tl__extract_path(dm_in const char *pcTitle, dm_out char *pcOut, dm_in size_t uCap,
+                                  dm_out bool_t *pbExplicitOut)
+{
+  static const char *const s_apcPre[] = {"file",
+                                         "read_file",
+                                         "view_file",
+                                         "get-content",
+                                         "\xE8\xAF\xBB\xE5\x8F\x96",
+                                         "\xE6\x9F\xA5\xE7\x9C\x8B\xE6\x96\x87\xE4\xBB\xB6",
+                                         "\xE6\x9F\xA5\xE7\x9C\x8B\xE5\x9B\xBE\xE5\x83\x8F",
+                                         "\xE6\x9F\xA5\xE7\x9C\x8B\xE5\x9B\xBE\xE7\x89\x87"};
+  const char *pcS = pcTitle;
+  size_t uI = 0u;
+  size_t uLen = 0u;
+
+  pcOut[0] = '\0';
+  *pbExplicitOut = DM_FALSE;
+  if (NULL == pcS)
+    return DM_FALSE;
+  while ((' ' == *pcS) || ('\t' == *pcS))
+    pcS++;
+  for (uI = 0u; uI < ARRAY_SIZE(s_apcPre); uI++)
+  {
+    size_t uPL = strlen(s_apcPre[uI]);
+    if (bf_mem_contains_ci(pcS, (strlen(pcS) >= uPL) ? uPL : 0u, s_apcPre[uI]))
+    {
+      const char *pcR = pcS + uPL;
+      if ((' ' == *pcR) || (':' == *pcR) || ((0 == strncmp(pcR, "\xEF\xBC\x9A", 3u))))
+      {
+        pcR += (0 == strncmp(pcR, "\xEF\xBC\x9A", 3u)) ? 3u : 1u;
+        while ((' ' == *pcR) || (':' == *pcR) || ('"' == *pcR) || ('\'' == *pcR) || ('`' == *pcR))
+          pcR++;
+        bf_chat__copy_str(pcOut, uCap, pcR);
+        *pbExplicitOut = DM_TRUE;
+        break;
+      }
+    }
+  }
+  if ((DM_FALSE == *pbExplicitOut) && (NULL == strchr(pcS, ' ')) &&
+      ((NULL != strchr(pcS, '/')) || (NULL != strchr(pcS, '\\'))))
+  {
+    bf_chat__copy_str(pcOut, uCap, pcS);
+  }
+  uLen = strlen(pcOut);
+  while ((uLen > 0u) &&
+         ((' ' == pcOut[uLen - 1u]) || ('"' == pcOut[uLen - 1u]) || ('\'' == pcOut[uLen - 1u]) ||
+          ('`' == pcOut[uLen - 1u]) || (')' == pcOut[uLen - 1u]) || (',' == pcOut[uLen - 1u])))
+    pcOut[--uLen] = '\0';
+  if ((0u == uLen) || bf_contains_ci(pcOut, "http://") || bf_contains_ci(pcOut, "https://"))
+  {
+    pcOut[0] = '\0';
+    *pbExplicitOut = DM_FALSE;
+    return DM_FALSE;
+  }
+  return DM_TRUE;
+}
+
+static bool_t bf_tl__match_git_cmd(dm_in const char *pcTitle)
+{
+  static const char *const s_apcSub[] = {"status", "diff", "commit", "push",  "pull",  "checkout",
+                                         "branch", "log",  "stash",  "merge", "rebase"};
+  const char *pcP = pcTitle;
+  size_t uI = 0u;
+
+  while (NULL != (pcP = bf_find_ci(pcP, "git")))
+  {
+    bool_t bLeft = (pcP == pcTitle) || !bf_tl__is_wch(pcP[-1]);
+    if ((DM_TRUE == bLeft) && ((' ' == pcP[3]) || ('\t' == pcP[3])))
+    {
+      const char *pcQ = pcP + 3;
+      while ((' ' == *pcQ) || ('\t' == *pcQ))
+        pcQ++;
+      for (uI = 0u; uI < ARRAY_SIZE(s_apcSub); uI++)
+      {
+        size_t uSL = strlen(s_apcSub[uI]);
+        if (bf_mem_contains_ci(pcQ, (strlen(pcQ) >= uSL) ? uSL : 0u, s_apcSub[uI]) &&
+            (('\0' == pcQ[uSL]) || !bf_tl__is_wch(pcQ[uSL])))
+          return DM_TRUE;
+      }
+    }
+    pcP++;
+  }
+  return DM_FALSE;
+}
+
+static bool_t bf_tl__any_ci(dm_in const char *pcHay, dm_in const char *const *papcK,
+                            dm_in size_t uCnt)
+{
+  size_t uI = 0u;
+  for (uI = 0u; uI < uCnt; uI++)
+  {
+    if (DM_TRUE == bf_contains_ci(pcHay, papcK[uI]))
+      return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+static bool_t bf_tl__any_word_ci(dm_in const char *pcHay, dm_in const char *const *papcK,
+                                 dm_in size_t uCnt)
+{
+  size_t uI = 0u;
+  for (uI = 0u; uI < uCnt; uI++)
+  {
+    if (DM_TRUE == bf_tl__has_word_ci(pcHay, papcK[uI]))
+      return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+static const char *bf_tl__classify_primary(dm_in const char *pcT, dm_in const char *pcPath,
+                                           dm_io bf_chat_step_class_st *pstC)
+{
+  static const char *const s_apcMcp[] = {
+      "windows-mcp", "search service", "mcp_", "mcp:", "mcp-", "snapshot", "click", "screenshot"};
+  static const char *const s_apcEdit[] = {"edit",
+                                          "write_file",
+                                          "file_change",
+                                          "apply_patch",
+                                          "patch",
+                                          "replace",
+                                          "\xE7\xBC\x96\xE8\xBE\x91",
+                                          "\xE4\xBF\xAE\xE6\x94\xB9\xE6\x96\x87\xE4\xBB\xB6",
+                                          "\xE5\x86\x99\xE5\x85\xA5"};
+  static const char *const s_apcWeb[] = {"search_web", "web_search", "http://",
+                                         "https://",   "fetch",      "\xE7\xBD\x91\xE9\xA1\xB5"};
+  static const char *const s_apcImgExt[] = {".png", ".jpg", ".jpeg", ".webp",
+                                            ".gif", ".bmp", ".svg",  ".avif"};
+  static const char *const s_apcSkill[] = {"skill.md", "\xE6\x8A\x80\xE8\x83\xBD"};
+  static const char *const s_apcBrowser[] = {"browser", "chrome",
+                                             "\xE6\xB5\x8F\xE8\xA7\x88\xE5\x99\xA8"};
+  static const char *const s_apcApproval[] = {"approval", "permission", "\xE6\x89\xB9\xE5\x87\x86"};
+  size_t uI = 0u;
+
+  if (bf_tl__any_ci(pcT, s_apcMcp, ARRAY_SIZE(s_apcMcp)) || bf_tl__has_word_ci(pcT, "mcp"))
+  {
+    const char *pcSrv = bf_contains_ci(pcT, "windows-mcp")
+                            ? "windows-mcp"
+                            : (bf_contains_ci(pcT, "search service") ? "Search Service" : "MCP");
+    bf_chat__copy_str(pstC->acMcpServer, sizeof(pstC->acMcpServer), pcSrv);
+    return "mcp";
+  }
+  if (DM_TRUE == bf_tl__match_git_cmd(pcT))
+    return "git";
+  if (bf_tl__any_ci(pcT, s_apcEdit, ARRAY_SIZE(s_apcEdit)))
+    return "edit_file";
+  if (bf_tl__any_ci(pcT, s_apcWeb, ARRAY_SIZE(s_apcWeb)))
+    return "web";
+  if (('\0' != pcPath[0]) && (DM_TRUE == bf_tl__is_img_path(pcPath)))
+  {
+    bf_chat__copy_str(pstC->acImagePath, sizeof(pstC->acImagePath), pcPath);
+    return "image";
+  }
+  if (bf_contains_ci(pcT, "image") || (NULL != strstr(pcT, "\xE5\x9B\xBE\xE5\x83\x8F")))
+    return "image";
+  for (uI = 0u; uI < ARRAY_SIZE(s_apcImgExt); uI++)
+  {
+    const char *pcE = bf_find_ci(pcT, s_apcImgExt[uI]);
+    if ((NULL != pcE) && !bf_tl__is_wch(pcE[strlen(s_apcImgExt[uI])]))
+      return "image";
+  }
+  if (bf_tl__any_ci(pcT, s_apcSkill, ARRAY_SIZE(s_apcSkill)))
+    return "skill";
+  if (bf_tl__any_ci(pcT, s_apcBrowser, ARRAY_SIZE(s_apcBrowser)))
+    return "browser";
+  if (bf_tl__any_ci(pcT, s_apcApproval, ARRAY_SIZE(s_apcApproval)))
+    return "approval";
+  return NULL;
+}
+
+static const char *bf_tl__classify_secondary(dm_in const char *pcT, dm_in const char *pcPath)
+{
+  static const char *const s_apcSubW[] = {"invoke_subagent", "define_subagent", "manage_subagents",
+                                          "spawn_agent",     "subagent",        "agent_call"};
+  static const char *const s_apcCmp[] = {"compact", "\xE5\x8E\x8B\xE7\xBC\xA9"};
+  static const char *const s_apcSrch[] = {"grep", "select-string", "find_by_name", "search",
+                                          "\xE6\x90\x9C\xE7\xB4\xA2"};
+  static const char *const s_apcLs[] = {"get-childitem", "list_dir", "\xE5\x88\x97\xE5\x87\xBA"};
+  static const char *const s_apcRead[] = {"read_file", "view_file", "get-content",
+                                          "\xE8\xAF\xBB\xE5\x8F\x96",
+                                          "\xE6\x9F\xA5\xE7\x9C\x8B\xE6\x96\x87\xE4\xBB\xB6"};
+  static const char *const s_apcBg[] = {"daemon", "background",
+                                        "\xE5\x90\x8E\xE5\x8F\xB0\xE7\xBB\x88\xE7\xAB\xAF"};
+  static const char *const s_apcCmd[] = {"command_execution",
+                                         "exec_command",
+                                         "cmd",
+                                         "shell",
+                                         "powershell",
+                                         "bash",
+                                         "run_command",
+                                         "get-location",
+                                         "write-output",
+                                         "\xE5\x91\xBD\xE4\xBB\xA4"};
+
+  if (bf_tl__any_word_ci(pcT, s_apcSubW, ARRAY_SIZE(s_apcSubW)) ||
+      (NULL != strstr(pcT, "\xE5\xAD\x90\xE4\xBB\xA3\xE7\x90\x86")))
+    return "subagent";
+  if (bf_tl__any_ci(pcT, s_apcCmp, ARRAY_SIZE(s_apcCmp)))
+    return "compact";
+  if (bf_tl__any_ci(pcT, s_apcSrch, ARRAY_SIZE(s_apcSrch)))
+    return "search_code";
+  if (bf_tl__any_ci(pcT, s_apcLs, ARRAY_SIZE(s_apcLs)) || bf_tl__has_word_ci(pcT, "ls") ||
+      bf_tl__has_word_ci(pcT, "dir"))
+    return "list_dir";
+  if (bf_tl__any_ci(pcT, s_apcRead, ARRAY_SIZE(s_apcRead)) || bf_tl__has_word_ci(pcT, "read"))
+    return "read_file";
+  if (bf_tl__any_ci(pcT, s_apcBg, ARRAY_SIZE(s_apcBg)))
+    return "bg_terminal";
+  if (bf_tl__any_ci(pcT, s_apcCmd, ARRAY_SIZE(s_apcCmd)) || bf_tl__has_word_ci(pcT, "execute") ||
+      bf_tl__has_word_ci(pcT, "exec"))
+    return "command";
+  if (('\0' != pcPath[0]) && (DM_TRUE == bf_tl__is_src_path(pcPath)))
+    return "read_file";
+  return "tool";
+}
+
+const char *bf_chat_classify_step_kind(dm_in const char *pcBlockKind, dm_in const char *pcToolName,
+                                       dm_out bf_chat_step_class_st *pstOutOpt)
+{
+  bf_chat_step_class_st stLocal;
+  char acPath[512];
+  bool_t bExp = DM_FALSE;
+  const char *pcCat = "tool";
+  const char *pcT = (NULL != pcToolName) ? pcToolName : "";
+
+  memset(&stLocal, 0, sizeof(stLocal));
+  if ((NULL != pcBlockKind) &&
+      ((0 == strcmp(pcBlockKind, "text")) || (0 == strcmp(pcBlockKind, "thinking"))))
+  {
+    pcCat = (0 == strcmp(pcBlockKind, "text")) ? "text" : "thinking";
+  }
+  else
+  {
+    (void)bf_tl__extract_path(pcT, acPath, sizeof(acPath), &bExp);
+    if (DM_TRUE == bExp)
+    {
+      size_t uPL = strlen(acPath);
+      if ((uPL >= 8u) && bf_contains_ci(acPath + uPL - 8u, "skill.md") &&
+          ((8u == uPL) || ('/' == acPath[uPL - 9u]) || ('\\' == acPath[uPL - 9u])))
+        pcCat = "skill";
+      else if (DM_TRUE == bf_tl__is_img_path(acPath))
+      {
+        bf_chat__copy_str(stLocal.acImagePath, sizeof(stLocal.acImagePath), acPath);
+        pcCat = "image";
+      }
+      else
+        pcCat = "read_file";
+    }
+    else
+    {
+      pcCat = bf_tl__classify_primary(pcT, acPath, &stLocal);
+      if (NULL == pcCat)
+        pcCat = bf_tl__classify_secondary(pcT, acPath);
+    }
+  }
+  bf_chat__copy_str(stLocal.acCategory, sizeof(stLocal.acCategory), pcCat);
+  if (NULL != pstOutOpt)
+    *pstOutOpt = stLocal;
+  return pcCat;
+}
+
+int bf_chat_timeline_append_blocks_json(dm_io bf_jbuf_st *pstB, dm_in const char *pcBlocksJson)
+{
+  char *pcNorm = NULL;
+  int iRc = DM_OK;
+  if (NULL == pstB)
+    return DM_INVALID;
+  iRc = bf_chat_timeline_normalize_blocks(pcBlocksJson, &pcNorm);
+  if (DM_OK != iRc)
+    return bf_jbuf_append_s(pstB, "[]");
+  iRc = bf_jbuf_append_s(pstB, (NULL != pcNorm) ? pcNorm : "[]");
+  if (NULL != pcNorm)
+    dm_free_tag(pcNorm);
+  return iRc;
+}
+
+void bf_chat_timeline_append_notice_fields(dm_io bf_jbuf_st *pstB,
+                                           dm_in const bf_chat_notice_class_st *pstCls)
+{
+  uint32 u32I = 0u;
+  const bf_chat_batch_review_meta_st *pstR = NULL;
+
+  if ((NULL == pstB) || (NULL == pstCls))
+    return;
+  (void)bf_jbuf_append_s(pstB, ",\"notice_kind\":");
+  (void)bf_jbuf_append_json_str(pstB, pstCls->acNoticeKind);
+  (void)bf_jbuf_append_s(pstB, pstCls->bIsCritical
+                                   ? ",\"is_critical\":true,\"collapsed_summary\":"
+                                   : ",\"is_critical\":false,\"collapsed_summary\":");
+  (void)bf_jbuf_append_json_str(pstB, pstCls->acCollapsedSummary);
+  if (DM_FALSE == pstCls->stBatchReview.bPresent)
+    return;
+  pstR = &pstCls->stBatchReview;
+  (void)bf_jbuf_append_s(pstB, ",\"batch_review\":{\"batch_id\":");
+  (void)bf_jbuf_append_i64(pstB, pstR->i64BatchID);
+  (void)bf_jbuf_append_s(pstB, ",\"done_count\":");
+  (void)bf_jbuf_append_u64(pstB, (uint64)pstR->u32DoneCount);
+  (void)bf_jbuf_append_s(pstB, ",\"total_count\":");
+  (void)bf_jbuf_append_u64(pstB, (uint64)pstR->u32TotalCount);
+  (void)bf_jbuf_append_s(pstB, ",\"status_note\":");
+  (void)bf_jbuf_append_json_str(pstB, pstR->acStatusNote);
+  (void)bf_jbuf_append_s(pstB, pstR->bTruncated ? ",\"truncated\":true,\"items\":["
+                                                : ",\"truncated\":false,\"items\":[");
+  for (u32I = 0u; u32I < pstR->u32ItemCount; u32I++)
+  {
+    if (u32I > 0u)
+      (void)bf_jbuf_append_c(pstB, ',');
+    (void)bf_jbuf_append_s(pstB, "{\"task_id\":");
+    (void)bf_jbuf_append_i64(pstB, pstR->astItems[u32I].i64TaskID);
+    (void)bf_jbuf_append_s(pstB, ",\"bot_id\":");
+    (void)bf_jbuf_append_i64(pstB, pstR->astItems[u32I].i64BotID);
+    (void)bf_jbuf_append_s(pstB, ",\"title\":");
+    (void)bf_jbuf_append_json_str(pstB, pstR->astItems[u32I].acTitle);
+    (void)bf_jbuf_append_s(pstB, ",\"status\":");
+    (void)bf_jbuf_append_json_str(pstB, pstR->astItems[u32I].acStatus);
+    (void)bf_jbuf_append_s(pstB, ",\"detail\":");
+    (void)bf_jbuf_append_json_str(pstB, pstR->astItems[u32I].acDetail);
+    (void)bf_jbuf_append_c(pstB, '}');
+  }
+  (void)bf_jbuf_append_s(pstB, "]}");
+}
+
+int bf_chat_bot_timeline_list_from_json(dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                        dm_in bf_chat_raw_json_cb pfDone, dm_io void *pvUser)
+{
+  dm_json_doc_t *pstDoc = NULL;
+  const dm_json_val_t *pstR = NULL;
+  bf_chat_bot_timeline_in_st stIn;
+  uint32 u32K = 0u;
+  int iErr = DM_OK;
+
+  if ((NULL == pcReqJson) || (0u == uReqLen))
+    return DM_INVALID;
+  pstDoc = dm_json_read(pcReqJson, uReqLen, 4096u, &iErr);
+  if (NULL == pstDoc)
+    return (DM_OK != iErr) ? iErr : DM_JSON_SYNTAX;
+  pstR = dm_json_doc_root(pstDoc);
+  memset(&stIn, 0, sizeof(stIn));
+  stIn.i64ProjID = dm_json_int(pstR, "/proj_id", 0);
+  stIn.i64BotID = dm_json_int(pstR, "/bot_id", 0);
+  stIn.i64BeforeTsMs = dm_json_int(pstR, "/before_ts_ms", 0);
+  stIn.i64BeforeMsgID = dm_json_int(pstR, "/before_msg_id", 0);
+  stIn.u32Limit = (uint32)dm_json_u64(pstR, "/limit", 50u);
+  for (u32K = 0u; u32K < 8u; u32K++)
+  {
+    char acPtr[32];
+    const char *pcKind = NULL;
+    (void)snprintf(acPtr, sizeof(acPtr), "/conv_kinds/%u", (unsigned)u32K);
+    pcKind = dm_json_str(pstR, acPtr, NULL);
+    if (NULL == pcKind)
+      break;
+    if (0 == strcmp(pcKind, "dm_human"))
+      stIn.u32KindMask |= BF_CHAT_TL_KIND_DM_HUMAN;
+    else if (0 == strcmp(pcKind, "dm_bot"))
+      stIn.u32KindMask |= BF_CHAT_TL_KIND_DM_BOT;
+    else if (0 == strcmp(pcKind, "group"))
+      stIn.u32KindMask |= BF_CHAT_TL_KIND_GROUP;
+  }
+  dm_json_doc_free(pstDoc);
+  return bf_chat_bot_timeline_list_json(&stIn, pfDone, pvUser);
 }

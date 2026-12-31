@@ -119,36 +119,6 @@ static void bf__rpc_append_vendor_cooldowns(dm_io bf_jbuf_st *pstB)
   bf__jbuf_append(pstB, "]");
 }
 
-static void bf__rpc_append_cluster_node_json(dm_io bf_jbuf_st *pstB,
-                                             dm_in const bf_bot_managed_dev_view_st *pstN)
-{
-  bf_cluster_node_st stFull;
-  bf__jbuf_append(pstB, "{");
-  bf__jbuf_kv_str(pstB, DM_FALSE, "device_id", pstN->acDeviceID);
-  bf__jbuf_kv_str(pstB, DM_TRUE, "name", pstN->acName);
-  bf__jbuf_kv_str(pstB, DM_TRUE, "os", pstN->acOs);
-  bf__jbuf_kv_str(pstB, DM_TRUE, "device_form_factor", pstN->acFormFactor);
-  bf__jbuf_kv_u64(pstB, DM_TRUE, "role_tier", (uint64)pstN->u32RoleTier);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "can_run_bot", pstN->bCanRunBot);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "online", pstN->bOnline);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "is_local", pstN->bIsLocal);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "is_primary", pstN->bIsPrimary);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "vendor_ready", pstN->bVendorReady);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "is_metered", pstN->bIsMetered);
-  bf__jbuf_kv_u64(pstB, DM_TRUE, "rtt_ms", (uint64)pstN->u32RttMs);
-  bf__jbuf_kv_str(pstB, DM_TRUE, "bot_cap", bf__tc_bot_cap_name(pstN->eBotCap));
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "is_exec_device", pstN->bIsExecDevice);
-  memset(&stFull, 0, sizeof(stFull));
-  (void)bf_cluster_node_get(pstN->acDeviceID, &stFull);
-  bf__jbuf_kv_bool(pstB, DM_TRUE, "is_managed", pstN->bManagedEnabled);
-  bf__jbuf_kv_u64(pstB, DM_TRUE, "scope_mask", (uint64)pstN->u32ScopeMask);
-  bf__jbuf_kv_str(pstB, DM_TRUE, "harnesses_json",
-                  ('\0' != stFull.acHarnessesJson[0]) ? stFull.acHarnessesJson : "[]");
-  bf__jbuf_kv_str(pstB, DM_TRUE, "addr_lan", stFull.acAddrLan);
-  bf__jbuf_kv_i64(pstB, DM_TRUE, "last_seen_ms", stFull.i64LastSeenMs);
-  bf__jbuf_append(pstB, "}");
-}
-
 static int bf__rpc_cluster_nodes_status(dm_in uint32 u32LinkID, dm_in const dm_json_val_t *pstRoot,
                                         dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
 {
@@ -157,46 +127,15 @@ static int bf__rpc_cluster_nodes_status(dm_in uint32 u32LinkID, dm_in const dm_j
 
   if (BF_RPC_DEV_NODE_LIST == u32LinkID)
   {
-    bf_bot_managed_dev_view_st astNodes[BF_CLUSTER_NODE_MAX];
-    bf_cluster_status_st stCl;
-    char acExecDev[BF_CLUSTER_DEV_ID_CAP];
     int64 i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
-    uint32 u32Cnt = 0u;
-    uint32 u32I = 0u;
-
-    memset(&stCl, 0, sizeof(stCl));
-    memset(acExecDev, 0, sizeof(acExecDev));
-    if (i64BotID > 0)
-    {
-      iRc = bf_cluster_bot_managed_devices_list(i64BotID, acExecDev, sizeof(acExecDev), astNodes,
-                                                BF_CLUSTER_NODE_MAX, &u32Cnt);
-    }
-    else
-    {
-      iRc = bf_cluster_node_list(0, astNodes, BF_CLUSTER_NODE_MAX, &u32Cnt);
-    }
+    bf__jbuf_init(&stB, 512u);
+    iRc = bf_cluster_node_list_json_append(i64BotID, DM_TRUE, &stB);
     if (DM_OK != iRc)
     {
+      bf__jbuf_fini(&stB);
       bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
       return iRc;
     }
-    (void)bf_cluster_status_get(&stCl);
-    bf__jbuf_init(&stB, 512u);
-    bf__jbuf_append(&stB, "{\"nodes\":[");
-    for (u32I = 0u; u32I < u32Cnt; u32I++)
-    {
-      if (u32I > 0u)
-      {
-        bf__jbuf_append_n(&stB, ",", 1u);
-      }
-      bf__rpc_append_cluster_node_json(&stB, &astNodes[u32I]);
-    }
-    bf__jbuf_append(&stB, "]");
-    bf__jbuf_kv_str(&stB, DM_TRUE, "primary_device_id", stCl.acPrimaryDeviceID);
-    bf__jbuf_kv_str(&stB, DM_TRUE, "local_device_id", stCl.acLocalDeviceID);
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", i64BotID);
-    bf__jbuf_kv_str(&stB, DM_TRUE, "exec_device_id", acExecDev);
-    bf__jbuf_append(&stB, "}");
     bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
     return DM_OK;
   }
@@ -230,6 +169,7 @@ static int bf__rpc_cluster_nodes_status(dm_in uint32 u32LinkID, dm_in const dm_j
     bf__jbuf_kv_bool(&stB, DM_TRUE, "enrolled", stAcct.bEnrolled);
     bf__jbuf_kv_str(&stB, DM_TRUE, "avatar_json", (NULL != pcAvatar) ? pcAvatar : "");
     bf__rpc_append_vendor_cooldowns(&stB);
+    bf__rpc_append_acct_fields(&stB, DM_TRUE);
     bf__jbuf_append(&stB, "}");
     bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
     return DM_OK;
@@ -839,10 +779,8 @@ static void bf__tc_build_bot_dev_fwd_json(dm_in uint32 u32LinkID, dm_in const ch
     bf__jbuf_kv_str(pstB, DM_TRUE, "target_device_id",
                     dm_json_str(pstRoot, "/target_device_id", ""));
     if (DM_TRUE == bf__json_has_int(pstRoot, "/expected_bind_epoch"))
-    {
       bf__jbuf_kv_i64(pstB, DM_TRUE, "expected_bind_epoch",
                       dm_json_int(pstRoot, "/expected_bind_epoch", 0));
-    }
     bf__jbuf_kv_str(pstB, DM_TRUE, "mode", dm_json_str(pstRoot, "/mode", "reject"));
     bf__jbuf_append(pstB, "}");
     return;
@@ -859,17 +797,13 @@ static void bf__tc_build_bot_dev_fwd_json(dm_in uint32 u32LinkID, dm_in const ch
       (void)snprintf(acPtr, sizeof(acPtr), "/items/%u/target_device_id", (unsigned)u32I);
       pcDev = dm_json_str(pstRoot, acPtr, NULL);
       if (NULL == pcDev)
-      {
         break;
-      }
       (void)snprintf(acPtr, sizeof(acPtr), "/items/%u/enabled", (unsigned)u32I);
       bEn = dm_json_bool(pstRoot, acPtr, DM_TRUE);
       (void)snprintf(acPtr, sizeof(acPtr), "/items/%u/scope_mask", (unsigned)u32I);
       u32Mask = (uint32)dm_json_u64(pstRoot, acPtr, BF_MANAGED_SCOPE_ALL);
       if (u32I > 0u)
-      {
         bf__jbuf_append_n(pstB, ",", 1u);
-      }
       bf__jbuf_append(pstB, "{");
       bf__jbuf_kv_str(pstB, DM_FALSE, "target_device_id", pcDev);
       bf__jbuf_kv_bool(pstB, DM_TRUE, "enabled", bEn);
@@ -890,6 +824,21 @@ typedef struct bf__tc_uid_fwd_ctx
   void *pvUser;
 } bf__tc_uid_fwd_ctx_st;
 
+static int bf__tc_emit_bot_dev_fwd(dm_in const char *pcPrimaryDev, dm_in uint32 u32LinkID,
+                                   dm_in const bf_jbuf_st *pstReq, dm_in bf_api_rpc_done_cb pfDone,
+                                   dm_io void *pvUser)
+{
+  bf_rpc_fwd_opt_st stOpt = {.pcTargetDevOpt = pcPrimaryDev,
+                             .u32LinkID = u32LinkID,
+                             .pcReqJson = (NULL != pstReq->pcBuf) ? pstReq->pcBuf : "{}",
+                             .uReqLen = pstReq->uLen,
+                             .u32TimeoutMs = BF_RPC_CLUSTER_PEER_TMO_MS,
+                             .iOfflineErrOpt = BF_CLUSTER_E_DEVICE_OFFLINE,
+                             .pcOfflineMsgOpt = "primary device offline",
+                             .pcErrMsgOpt = "forward bot device rpc to primary failed"};
+  return bf__rpc_proxy_forward(&stOpt, pfDone, pvUser);
+}
+
 static void bf__tc_on_uid_db_for_fwd(dm_in int iRc, dm_in const char *pcBotUID, dm_io void *pvUser)
 {
   bf__tc_uid_fwd_ctx_st *pstC = (bf__tc_uid_fwd_ctx_st *)pvUser;
@@ -898,9 +847,7 @@ static void bf__tc_on_uid_db_for_fwd(dm_in int iRc, dm_in const char *pcBotUID, 
   int iErr = DM_OK;
 
   if (NULL == pstC)
-  {
     return;
-  }
   if ((DM_OK != iRc) || (NULL == pcBotUID) || ('\0' == pcBotUID[0]))
   {
     bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, DM_NOT_FOUND, "bot uid not found");
@@ -926,19 +873,8 @@ static void bf__tc_on_uid_db_for_fwd(dm_in int iRc, dm_in const char *pcBotUID, 
   }
   bf__tc_build_bot_dev_fwd_json(pstC->u32LinkID, pcBotUID, dm_json_doc_root(pstD), &stReq);
   dm_json_doc_free(pstD);
-  {
-    bf_rpc_fwd_opt_st stOpt;
-    memset(&stOpt, 0, sizeof(stOpt));
-    stOpt.pcTargetDevOpt = pstC->acPrimaryDev;
-    stOpt.u32LinkID = pstC->u32LinkID;
-    stOpt.pcReqJson = (NULL != stReq.pcBuf) ? stReq.pcBuf : "{}";
-    stOpt.uReqLen = stReq.uLen;
-    stOpt.u32TimeoutMs = BF_RPC_CLUSTER_PEER_TMO_MS;
-    stOpt.iOfflineErrOpt = BF_CLUSTER_E_DEVICE_OFFLINE;
-    stOpt.pcOfflineMsgOpt = "primary device offline";
-    stOpt.pcErrMsgOpt = "forward bot device rpc to primary failed";
-    (void)bf__rpc_proxy_forward(&stOpt, pstC->pfDone, pstC->pvUser);
-  }
+  (void)bf__tc_emit_bot_dev_fwd(pstC->acPrimaryDev, pstC->u32LinkID, &stReq, pstC->pfDone,
+                                pstC->pvUser);
   bf__jbuf_fini(&stReq);
   dm_free_tag(pstC);
 }
@@ -1004,19 +940,7 @@ static int bf__tc_fwd_bot_dev_to_primary(dm_in const char *pcPrimaryDev, dm_in u
     }
   }
   bf__tc_build_bot_dev_fwd_json(u32LinkID, acBotUid, pstRoot, &stReq);
-  {
-    bf_rpc_fwd_opt_st stOpt;
-    memset(&stOpt, 0, sizeof(stOpt));
-    stOpt.pcTargetDevOpt = pcPrimaryDev;
-    stOpt.u32LinkID = u32LinkID;
-    stOpt.pcReqJson = (NULL != stReq.pcBuf) ? stReq.pcBuf : "{}";
-    stOpt.uReqLen = stReq.uLen;
-    stOpt.u32TimeoutMs = BF_RPC_CLUSTER_PEER_TMO_MS;
-    stOpt.iOfflineErrOpt = BF_CLUSTER_E_DEVICE_OFFLINE;
-    stOpt.pcOfflineMsgOpt = "primary device offline";
-    stOpt.pcErrMsgOpt = "forward bot device rpc to primary failed";
-    iRc = bf__rpc_proxy_forward(&stOpt, pfDone, pvUser);
-  }
+  iRc = bf__tc_emit_bot_dev_fwd(pcPrimaryDev, u32LinkID, &stReq, pfDone, pvUser);
   bf__jbuf_fini(&stReq);
   return iRc;
 }
@@ -1026,25 +950,123 @@ static int bf__tc_resolve_local_bot_id(dm_in uint32 u32Role, dm_in const dm_json
 {
   int64 i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
   const char *pcBotUid = dm_json_str(pstRoot, "/bot_uid", "");
-
   if (NULL == pi64BotIDOut)
-  {
     return DM_INVALID;
-  }
   if (('\0' != pcBotUid[0]) && ((i64BotID <= 0) || (0u != (u32Role & DM_ROLE_PEER))))
   {
     i64BotID = bf_chat_bot_find_id_by_uid_cached(pcBotUid);
     if (i64BotID <= 0)
-    {
       return DM_NOT_FOUND;
-    }
   }
   else if (0u != (u32Role & DM_ROLE_PEER))
-  {
     return DM_NOT_FOUND;
-  }
   *pi64BotIDOut = i64BotID;
   return DM_OK;
+}
+
+typedef struct bf__tc_exec_sw_fwd_ctx
+{
+  int64 i64LocalBotID;
+  char acBotUid[BF_CHAT_UID_CAP];
+  char *pcRespJson;
+  size_t uRespLen;
+  bf_api_rpc_done_cb pfDone;
+  void *pvUser;
+} bf__tc_exec_sw_fwd_ctx_st;
+
+static void bf__tc_on_exec_sw_mirror_done(dm_in int iRc, dm_in int64 i64NewEpoch,
+                                          dm_io void *pvUser)
+{
+  bf__tc_exec_sw_fwd_ctx_st *pstF = (bf__tc_exec_sw_fwd_ctx_st *)pvUser;
+  (void)i64NewEpoch;
+  if (NULL == pstF)
+    return;
+  if (DM_OK == iRc)
+    bf__rpc_emit_done(pstF->pfDone, pstF->pvUser, DM_OK, pstF->pcRespJson, pstF->uRespLen);
+  else
+    bf__rpc_emit_err(pstF->pfDone, pstF->pvUser, iRc, "follower mirror persist failed");
+  dm_free_tag(pstF->pcRespJson);
+  dm_free_tag(pstF);
+}
+
+static void bf__tc_on_exec_sw_fwd_done(dm_in int iRc, dm_in const char *pcRespJson,
+                                       dm_in size_t uRespLen, dm_io void *pvUser)
+{
+  bf__tc_exec_sw_fwd_ctx_st *pstF = (bf__tc_exec_sw_fwd_ctx_st *)pvUser;
+  dm_json_doc_t *pstD = NULL;
+  const dm_json_val_t *pstR = NULL;
+  const char *pcExec = NULL;
+  int64 i64Ep = 0;
+  int64 i64Bid = 0;
+  int iErr = DM_OK;
+  int iMirRc = DM_OK;
+
+  if (NULL == pstF)
+    return;
+  if ((DM_OK == iRc) && (NULL != pcRespJson) && (uRespLen > 0u))
+    pstD = dm_json_read(pcRespJson, uRespLen, 8192u, &iErr);
+  if (NULL == pstD)
+  {
+    bf__rpc_emit_done(pstF->pfDone, pstF->pvUser, iRc, pcRespJson, uRespLen);
+    dm_free_tag(pstF);
+    return;
+  }
+  pstR = dm_json_doc_root(pstD);
+  pcExec = dm_json_str(pstR, "/exec_device_id", "");
+  i64Ep = dm_json_int(pstR, "/bind_epoch", 0);
+  if ((0 != strcmp(dm_json_str(pstR, "/state", ""), "committed")) || ('\0' == pcExec[0]) ||
+      (i64Ep <= 0))
+  {
+    dm_json_doc_free(pstD);
+    bf__rpc_emit_done(pstF->pfDone, pstF->pvUser, iRc, pcRespJson, uRespLen);
+    dm_free_tag(pstF);
+    return;
+  }
+  i64Bid = (pstF->i64LocalBotID > 0) ? pstF->i64LocalBotID
+                                     : bf_chat_bot_find_id_by_uid_cached(pstF->acBotUid);
+  pstF->pcRespJson = (i64Bid > 0) ? (char *)dm_malloc_tag(uRespLen + 1u, BF_RPC_MEM_TAG) : NULL;
+  if (i64Bid <= 0)
+    iMirRc = DM_NOT_FOUND;
+  else if (NULL == pstF->pcRespJson)
+    iMirRc = DM_ALLOC;
+  else
+  {
+    memcpy(pstF->pcRespJson, pcRespJson, uRespLen);
+    pstF->pcRespJson[uRespLen] = '\0';
+    pstF->uRespLen = uRespLen;
+    iMirRc = bf_cluster_bot_apply_remote_commit(i64Bid, pcExec, i64Ep,
+                                                bf__tc_on_exec_sw_mirror_done, pstF);
+  }
+  dm_json_doc_free(pstD);
+  if (DM_OK != iMirRc)
+    bf__tc_on_exec_sw_mirror_done(iMirRc, 0, pstF);
+}
+
+static void bf__tc_on_exec_sw_async_done(dm_in int iRc,
+                                         dm_in const bf_bot_exec_switch_resp_st *pstResp,
+                                         dm_io void *pvUser)
+{
+  bf__rpc_async_wrap_st *pstA = (bf__rpc_async_wrap_st *)pvUser;
+  bf_jbuf_st stB;
+  if (NULL == pstA)
+    return;
+  if ((DM_OK != iRc) || (NULL == pstResp))
+  {
+    bf__rpc_emit_err(pstA->pfDone, pstA->pvUser, (DM_OK != iRc) ? iRc : DM_FAILD, NULL);
+    dm_free_tag(pstA);
+    return;
+  }
+  bf__jbuf_init(&stB, 256u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", pstResp->bOk);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", pstResp->i64BotID);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "exec_device_id", pstResp->acExecDeviceID);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "bind_epoch", pstResp->i64BindEpoch);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "state", pstResp->acState);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "dispatched_queued", (uint64)pstResp->u32DispatchedQueued);
+  bf__jbuf_append(&stB, "}");
+  bf__rpc_emit_jbuf(pstA->pfDone, pstA->pvUser, DM_OK, &stB);
+  dm_free_tag(pstA);
 }
 
 static int bf__rpc_cluster_bot_exec_switch(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
@@ -1052,18 +1074,27 @@ static int bf__rpc_cluster_bot_exec_switch(dm_in uint32 u32Role, dm_in const dm_
 {
   char acPrimary[BF_CLUSTER_DEV_ID_CAP];
   bf_bot_exec_switch_req_st stReq;
-  bf_bot_exec_switch_resp_st stResp;
+  bf__rpc_async_wrap_st *pstA = NULL;
   const char *pcMode = dm_json_str(pstRoot, "/mode", "reject");
-  bf_jbuf_st stB;
   int iRc = DM_OK;
 
   if (DM_TRUE == bf__tc_should_fwd_primary(u32Role, acPrimary, sizeof(acPrimary)))
   {
-    return bf__tc_fwd_bot_dev_to_primary(acPrimary, BF_RPC_BOT_EXEC_DEVICE_SWITCH, pstRoot, pfDone,
-                                         pvUser);
+    bf__tc_exec_sw_fwd_ctx_st *pstF =
+        (bf__tc_exec_sw_fwd_ctx_st *)dm_calloc_tag(1u, sizeof(*pstF), BF_RPC_MEM_TAG);
+    if (NULL == pstF)
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "out of memory");
+      return DM_ALLOC;
+    }
+    pstF->i64LocalBotID = dm_json_int(pstRoot, "/bot_id", 0);
+    bf_str_copy(pstF->acBotUid, sizeof(pstF->acBotUid), dm_json_str(pstRoot, "/bot_uid", ""));
+    pstF->pfDone = pfDone;
+    pstF->pvUser = pvUser;
+    return bf__tc_fwd_bot_dev_to_primary(acPrimary, BF_RPC_BOT_EXEC_DEVICE_SWITCH, pstRoot,
+                                         bf__tc_on_exec_sw_fwd_done, pstF);
   }
   memset(&stReq, 0, sizeof(stReq));
-  memset(&stResp, 0, sizeof(stResp));
   iRc = bf__tc_resolve_local_bot_id(u32Role, pstRoot, &stReq.i64BotID);
   if (DM_OK != iRc)
   {
@@ -1078,39 +1109,31 @@ static int bf__rpc_cluster_bot_exec_switch(dm_in uint32 u32Role, dm_in const dm_
     stReq.i64ExpectedBindEpoch = dm_json_int(pstRoot, "/expected_bind_epoch", 0);
   }
   if (0 == strcmp(pcMode, "wait_idle"))
-  {
     stReq.eMode = BF_SWITCH_MODE_WAIT_IDLE;
-  }
   else if (0 == strcmp(pcMode, "stop_now"))
-  {
     stReq.eMode = BF_SWITCH_MODE_STOP_NOW;
-  }
   else if (0 == strcmp(pcMode, "reject"))
-  {
     stReq.eMode = BF_SWITCH_MODE_REJECT;
-  }
   else
   {
     bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "invalid switch mode");
     return DM_INVALID;
   }
-  iRc = bf_cluster_bot_exec_device_switch(&stReq, &stResp);
+  pstA = (bf__rpc_async_wrap_st *)dm_calloc_tag(1u, sizeof(*pstA), BF_RPC_MEM_TAG);
+  if (NULL == pstA)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "out of memory");
+    return DM_ALLOC;
+  }
+  pstA->pfDone = pfDone;
+  pstA->pvUser = pvUser;
+  iRc = bf_cluster_bot_exec_device_switch_async(&stReq, bf__tc_on_exec_sw_async_done, pstA);
   if (DM_OK != iRc)
   {
+    dm_free_tag(pstA);
     bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
-    return iRc;
   }
-  bf__jbuf_init(&stB, 256u);
-  bf__jbuf_append(&stB, "{");
-  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", stResp.bOk);
-  bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", stResp.i64BotID);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "exec_device_id", stResp.acExecDeviceID);
-  bf__jbuf_kv_i64(&stB, DM_TRUE, "bind_epoch", stResp.i64BindEpoch);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "state", stResp.acState);
-  bf__jbuf_kv_u64(&stB, DM_TRUE, "dispatched_queued", (uint64)stResp.u32DispatchedQueued);
-  bf__jbuf_append(&stB, "}");
-  bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
-  return DM_OK;
+  return iRc;
 }
 
 static int bf__rpc_cluster_bot_managed_set(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
@@ -1127,10 +1150,8 @@ static int bf__rpc_cluster_bot_managed_set(dm_in uint32 u32Role, dm_in const dm_
   int iRc = DM_OK;
 
   if (DM_TRUE == bf__tc_should_fwd_primary(u32Role, acPrimary, sizeof(acPrimary)))
-  {
     return bf__tc_fwd_bot_dev_to_primary(acPrimary, BF_RPC_BOT_MANAGED_DEVICES_SET, pstRoot, pfDone,
                                          pvUser);
-  }
   iRc = bf__tc_resolve_local_bot_id(u32Role, pstRoot, &i64BotID);
   if (DM_OK != iRc)
   {
@@ -1144,9 +1165,7 @@ static int bf__rpc_cluster_bot_managed_set(dm_in uint32 u32Role, dm_in const dm_
     (void)snprintf(acPtr, sizeof(acPtr), "/items/%u/target_device_id", (unsigned)u32I);
     pcDev = dm_json_str(pstRoot, acPtr, NULL);
     if (NULL == pcDev)
-    {
       break;
-    }
     bf_str_copy(astItems[u32Cnt].acTargetDeviceID, sizeof(astItems[u32Cnt].acTargetDeviceID),
                 pcDev);
     (void)snprintf(acPtr, sizeof(acPtr), "/items/%u/enabled", (unsigned)u32I);
@@ -1178,9 +1197,7 @@ static int bf__rpc_cluster_bot_devices(dm_in uint32 u32Role, dm_in uint32 u32Lin
   int iRc = DM_OK;
 
   if (BF_RPC_BOT_EXEC_DEVICE_SWITCH == u32LinkID)
-  {
     return bf__rpc_cluster_bot_exec_switch(u32Role, pstRoot, pfDone, pvUser);
-  }
   if (BF_RPC_BOT_MANAGED_DEVICES_LIST == u32LinkID)
   {
     char acExecDev[BF_CLUSTER_DEV_ID_CAP];
@@ -1204,9 +1221,7 @@ static int bf__rpc_cluster_bot_devices(dm_in uint32 u32Role, dm_in uint32 u32Lin
     {
       bf_cluster_node_st stFull;
       if (u32I > 0u)
-      {
         bf__jbuf_append_n(&stB, ",", 1u);
-      }
       bf__jbuf_append(&stB, "{");
       bf__jbuf_kv_str(&stB, DM_FALSE, "device_id", astDevs[u32I].acDeviceID);
       bf__jbuf_kv_str(&stB, DM_TRUE, "name", astDevs[u32I].acName);
@@ -1235,6 +1250,85 @@ static int bf__rpc_cluster_bot_devices(dm_in uint32 u32Role, dm_in uint32 u32Lin
   return bf__rpc_cluster_bot_managed_set(u32Role, pstRoot, pfDone, pvUser);
 }
 
+static void bf__rpc_on_exec_audit_list(dm_in int iRc, dm_in const bf_exec_audit_list_res_st *pstRes,
+                                       dm_io void *pvUser)
+{
+  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
+  bf_jbuf_st stB;
+  uint32 u32I = 0u;
+
+  if (NULL == pstW)
+    return;
+  if ((DM_OK != iRc) || (NULL == pstRes))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, (DM_OK != iRc) ? iRc : DM_FAILD, NULL);
+    dm_free_tag(pstW);
+    return;
+  }
+  bf__jbuf_init(&stB, 512u);
+  bf__jbuf_append(&stB, "{\"ok\":true,\"items\":[");
+  for (u32I = 0u; u32I < pstRes->u32Count; u32I++)
+  {
+    const bf_exec_audit_item_st *pstIt = &pstRes->pstItems[u32I];
+    if (u32I > 0u)
+      bf__jbuf_append_n(&stB, ",", 1u);
+    bf__jbuf_append(&stB, "{");
+    bf__jbuf_kv_i64(&stB, DM_FALSE, "audit_id", pstIt->i64AuditID);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "ts_ms", pstIt->i64TsMs);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", pstIt->i64BotID);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "proj_id", pstIt->i64ProjID);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "caller_device_id", pstIt->acCallerDeviceID);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "target_device_id", pstIt->acTargetDeviceID);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "op", pstIt->acOp);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "cmd_summary", pstIt->acCmdSummary);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "exit_code", (int64)pstIt->i32ExitCode);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "duration_ms", pstIt->i64DurationMs);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "status", pstIt->acStatus);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "error_code", (int64)pstIt->i32ErrorCode);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "todo_id", pstIt->acTodoID);
+    bf__jbuf_append(&stB, "}");
+  }
+  bf__jbuf_append(&stB, "]");
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "next_before_audit_id", pstRes->i64NextBeforeAuditID);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "has_more", pstRes->bHasMore);
+  bf__jbuf_append(&stB, "}");
+  bf__rpc_emit_jbuf(pstW->pfDone, pstW->pvUser, DM_OK, &stB);
+  dm_free_tag(pstW);
+}
+
+static int bf__rpc_handle_dev_tool_exec_audit_list(dm_in const dm_json_val_t *pstRoot,
+                                                   dm_in bf_api_rpc_done_cb pfDone,
+                                                   dm_io void *pvUser)
+{
+  bf_exec_audit_filter_st stF;
+  bf__rpc_async_wrap_st *pstW =
+      (bf__rpc_async_wrap_st *)dm_calloc_tag(1u, sizeof(*pstW), BF_RPC_MEM_TAG);
+  int iRc = DM_OK;
+
+  if (NULL == pstW)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+    return DM_ALLOC;
+  }
+  pstW->pfDone = pfDone;
+  pstW->pvUser = pvUser;
+  memset(&stF, 0, sizeof(stF));
+  stF.i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
+  bf_str_copy(stF.acTargetDeviceID, sizeof(stF.acTargetDeviceID),
+              dm_json_str(pstRoot, "/target_device_id", ""));
+  bf_str_copy(stF.acStatus, sizeof(stF.acStatus), dm_json_str(pstRoot, "/status", ""));
+  stF.i64SinceMs = dm_json_int(pstRoot, "/since_ms", 0);
+  stF.i64BeforeAuditID = dm_json_int(pstRoot, "/before_audit_id", 0);
+  stF.u32Limit = (uint32)dm_json_u64(pstRoot, "/limit", 50u);
+  iRc = bf_cluster_exec_audit_list(&stF, bf__rpc_on_exec_audit_list, pstW);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstW);
+    bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+  }
+  return iRc;
+}
+
 int bf__rpc_handle_cluster(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32 u32LinkID,
                            dm_in const char *pcReqJson, dm_in size_t uReqLen,
                            dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
@@ -1260,6 +1354,8 @@ int bf__rpc_handle_cluster(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint
     return bf__rpc_handle_dev_sync_oplog_pull(pstRoot, pfDone, pvUser);
   case BF_RPC_DEV_TOOL_EXEC:
     return bf__rpc_cluster_tool_exec(pstRoot, pfDone, pvUser);
+  case BF_RPC_DEV_TOOL_EXEC_AUDIT_LIST:
+    return bf__rpc_handle_dev_tool_exec_audit_list(pstRoot, pfDone, pvUser);
   case BF_RPC_BOT_EXEC_DEVICE_SWITCH:
   case BF_RPC_BOT_MANAGED_DEVICES_LIST:
   case BF_RPC_BOT_MANAGED_DEVICES_SET:
@@ -1280,6 +1376,8 @@ int bf__rpc_handle_cluster(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint
     return bf__rpc_handle_dev_sec_todo_proxy_open(pstRoot, pfDone, pvUser);
   case BF_RPC_DEV_SEC_TODO_PROXY_ANSWER:
     return bf__rpc_handle_dev_sec_todo_proxy_answer(pstRoot, pfDone, pvUser);
+  case BF_RPC_DEV_ACCOUNT_LIST:
+    return bf__rpc_iso_account_list(u32Role, pfDone, pvUser);
   case BF_RPC_DEV_CLUSTER_CONSENSUS:
     /* Reserved PEER-only compat ACK; real election uses bf_cluster_elect_winner()+accept_promote */
     bf__rpc_emit_ok(pfDone, pvUser);

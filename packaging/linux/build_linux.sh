@@ -4,6 +4,7 @@
 # detection in AppRun, app.asar self-check, headless smoke checks, and BF-261 dual-stage manifest verification.
 
 set -euo pipefail
+export COPYFILE_DISABLE=1
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
@@ -11,9 +12,16 @@ SPEC_PATH="${SCRIPT_DIR}/manifest.spec.json"
 HEADLESS_SPEC_PATH="${SCRIPT_DIR}/manifest.headless.spec.json"
 SERVICE_TEMPLATE="${SCRIPT_DIR}/botflow-core.service"
 CACERT_SRC="${REPO_ROOT}/packaging/common/cacert.pem"
-ICON_SRC="${REPO_ROOT}/clients/desktop/ui/src/assets/app-icon.png"
+ICON_SRC="${REPO_ROOT}/packages/ui/src/assets/app-icon.png"
 
-VERSION="3.0.0"
+VERSION=""
+PACKAGE_LABEL=""
+BRANCH_REF=""
+BRANCH_TIER=""
+BUILD_MODE=""
+RC_NUM="${BOTFLOW_RC_NUM:-1}"
+SHORT_SHA=0
+VERSION_LABEL_TOOL="${REPO_ROOT}/packaging/common/version_label.py"
 STAGE_ONLY=0
 HEADLESS_ONLY=0
 APPIMAGE_ONLY=0
@@ -25,6 +33,9 @@ CORE_BUILD_DIR_EXPLICIT=0
 UI_DIST_DIR=""
 SHELL_DIST_DIR=""
 APP_ASAR_SRC=""
+AFAR_HOST_SRC="${BOTFLOW_AFAR_HOST_BIN:-}"
+AFAR_VIEWER_SRC="${BOTFLOW_AFAR_VIEWER_BIN:-}"
+ALLOW_MISSING_AFAR_VIEWER=0
 ELECTRON_DIST_DIR="${BOTFLOW_ELECTRON_DIST_DIR:-}"
 FINGERPRINT_CACHE_DIR=""
 FP_TOOL="${REPO_ROOT}/tools/layer_fingerprint.py"
@@ -32,7 +43,13 @@ CORE_CACHE_DIR=""
 UI_CACHE_DIR=""
 CORE_CACHE_HIT=0
 INSTALL_DIR=""
-EXTRACT_TMP=""
+FAST_PACK="${BOTFLOW_FAST_PACK:-0}"
+CLEAN_BUILD=0
+SECONDS=0
+T_CORE=0
+T_UI=0
+T_PACK=0
+T_VERIFY=0
 
 usage() {
   cat <<'EOF'
@@ -51,10 +68,21 @@ Options:
   --ui-dist-dir <dir>     Prebuilt Desktop UI dist directory (skip npm/pnpm UI build)
   --shell-dist-dir <dir>  Prebuilt Desktop Shell dist directory (skip npm/pnpm Shell build)
   --app-asar <path>       Prebuilt resources/app.asar file
+  --afar-host <path>      Prebuilt linux-x64 afar-host v0.6.4 binary (or env BOTFLOW_AFAR_HOST_BIN)
+  --afar-viewer <path>    Prebuilt linux-x64 afar-viewer binary -> resources/bin/afar-viewer (or env BOTFLOW_AFAR_VIEWER_BIN)
+  --allow-missing-afar-viewer  Dev-only opt-out allowing missing afar-viewer when source-lock.json exists
   --electron-dist <dir>   Linux x64 Electron runtime dir or zip (or env BOTFLOW_ELECTRON_DIST_DIR)
   --fingerprint-cache <d> BF-709 layer fingerprint cache directory
   --install-dir <dir>     Install verified AppDir to <dir> and register ~/.local/bin/botflow & .desktop
-  --version <ver>         Package version (default: 3.0.0)
+  --fast                  Fast local/hotfix pack (fast AppImage/gzip compression; or env BOTFLOW_FAST_PACK=1)
+  --no-fast               Disable fast compression even if BOTFLOW_FAST_PACK=1
+  --clean                 Wipe BUILD_DIR before compiling (default: keep incremental)
+  --version <ver>         Frozen base semver (default: auto from CMakeLists.txt/package.json)
+  --package-label <label> Explicit DAO-148 tier package label (alias: --label)
+  --branch-ref <ref>      Optional branch/ref hint for DAO-148 tier resolution (alias: --branch)
+  --mode <mode>           Optional build mode (dev|rc|release), validated against branch tier
+  --rc-num <N>            Trunk RC number N >= 1 (default: 1)
+  --short-sha             Use 7-char HEAD short SHA label on proj/* tier
   -h, --help              Show this help
 EOF
 }
@@ -75,14 +103,40 @@ while [[ $# -gt 0 ]]; do
     --ui-dist-dir) UI_DIST_DIR="$2"; shift 2 ;;
     --shell-dist-dir) SHELL_DIST_DIR="$2"; shift 2 ;;
     --app-asar) APP_ASAR_SRC="$2"; shift 2 ;;
+    --afar-host) AFAR_HOST_SRC="$2"; shift 2 ;;
+    --afar-viewer) AFAR_VIEWER_SRC="$2"; shift 2 ;;
+    --allow-missing-afar-viewer) ALLOW_MISSING_AFAR_VIEWER=1; shift ;;
     --electron-dist) ELECTRON_DIST_DIR="$2"; shift 2 ;;
     --fingerprint-cache) FINGERPRINT_CACHE_DIR="$2"; shift 2 ;;
     --install-dir) INSTALL_DIR="$2"; shift 2 ;;
+    --fast) FAST_PACK=1; shift ;;
+    --no-fast) FAST_PACK=0; shift ;;
+    --clean) CLEAN_BUILD=1; shift ;;
     --version) VERSION="$2"; shift 2 ;;
+    --package-label|--label) PACKAGE_LABEL="$2"; shift 2 ;;
+    --branch-ref|--branch) BRANCH_REF="$2"; shift 2 ;;
+    --mode) BUILD_MODE="$2"; shift 2 ;;
+    --rc-num) RC_NUM="$2"; shift 2 ;;
+    --short-sha) SHORT_SHA=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[linux-pkg] ERROR: unknown argument '$1'" >&2; usage; exit 2 ;;
   esac
 done
+
+if [[ ! -f "${VERSION_LABEL_TOOL}" ]]; then
+  echo "[linux-pkg] ERROR: [DAO-148] missing version SSOT resolver: ${VERSION_LABEL_TOOL}" >&2
+  exit 1
+fi
+vl_args=(--repo "${REPO_ROOT}" --check-no-semver-bump --format shell --rc-num "${RC_NUM}")
+[[ -n "${VERSION}" ]] && vl_args+=(--base-version-arg "${VERSION}")
+[[ -n "${PACKAGE_LABEL}" ]] && vl_args+=(--label "${PACKAGE_LABEL}")
+[[ -n "${BRANCH_REF}" ]] && vl_args+=(--ref "${BRANCH_REF}")
+[[ -n "${BUILD_MODE}" ]] && vl_args+=(--mode "${BUILD_MODE}")
+[[ "${SHORT_SHA}" -eq 1 ]] && vl_args+=(--short-sha)
+VL_SHELL_OUT="$(python3 "${VERSION_LABEL_TOOL}" "${vl_args[@]}")"
+eval "${VL_SHELL_OUT}"
+VERSION="${BASE_VERSION}"
+echo "[linux-pkg] DAO-148 version resolved: tier=${BRANCH_TIER} branch=${BRANCH_REF} base=${VERSION} package_label=${PACKAGE_LABEL} mode=${BUILD_MODE}"
 
 bash "${REPO_ROOT}/packaging/common/check_fresh_baseline.sh" "${REPO_ROOT}"
 GIT_HEAD_SHA="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo "")"
@@ -101,6 +155,8 @@ BUILD_DIR="$(abs_path "${BUILD_DIR}")"
 [[ -n "${UI_DIST_DIR}" ]] && UI_DIST_DIR="$(abs_path "${UI_DIST_DIR}")"
 [[ -n "${SHELL_DIST_DIR}" ]] && SHELL_DIST_DIR="$(abs_path "${SHELL_DIST_DIR}")"
 [[ -n "${APP_ASAR_SRC}" ]] && APP_ASAR_SRC="$(abs_path "${APP_ASAR_SRC}")"
+[[ -n "${AFAR_HOST_SRC}" ]] && AFAR_HOST_SRC="$(abs_path "${AFAR_HOST_SRC}")"
+[[ -n "${AFAR_VIEWER_SRC}" ]] && AFAR_VIEWER_SRC="$(abs_path "${AFAR_VIEWER_SRC}")"
 [[ -n "${ELECTRON_DIST_DIR}" ]] && ELECTRON_DIST_DIR="$(abs_path "${ELECTRON_DIST_DIR}")"
 [[ -n "${INSTALL_DIR}" ]] && INSTALL_DIR="$(abs_path "${INSTALL_DIR}")"
 if [[ -z "${STAGING_DIR}" ]]; then
@@ -120,6 +176,8 @@ die() {
 
 check_ldd_whitelist() {
   local bin_path="$1"
+  local policy_key="${2:-allowed_shared_libs}"
+  local banned_key="${3:-}"
   [[ -f "${bin_path}" ]] || die "Binary missing for ldd check: ${bin_path}"
 
   if ! command -v ldd >/dev/null 2>&1; then
@@ -127,7 +185,7 @@ check_ldd_whitelist() {
     return 0
   fi
 
-  log "Checking ldd standard-library whitelist for $(basename "${bin_path}")..."
+  log "Checking ldd standard-library whitelist (${policy_key}${banned_key:+, banned=${banned_key}}) for $(basename "${bin_path}")..."
   local ldd_out
   if ! ldd_out="$(ldd "${bin_path}" 2>&1)"; then
     if echo "${ldd_out}" | grep -qiE "not a dynamic executable|statically linked"; then
@@ -141,18 +199,32 @@ check_ldd_whitelist() {
     die "Missing shared library dependency in ${bin_path}:\n${ldd_out}"
   fi
 
-  python3 - "${SPEC_PATH}" "${bin_path}" "${ldd_out}" <<'PY'
+  python3 - "${SPEC_PATH}" "${bin_path}" "${ldd_out}" "${policy_key}" "${banned_key}" <<'PY'
 import json, re, sys
 from pathlib import Path
 
 spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 bin_path = sys.argv[2]
 ldd_out = sys.argv[3]
-allowed = tuple(spec.get("linux_policy", {}).get("allowed_shared_libs", [
+policy_key = sys.argv[4]
+banned_key = sys.argv[5] if len(sys.argv) > 5 else ""
+linux_policy = spec.get("linux_policy", {})
+if policy_key not in linux_policy and policy_key != "allowed_shared_libs":
+    raise SystemExit(f"Missing linux_policy.{policy_key} in {sys.argv[1]}")
+allowed = tuple(linux_policy.get(policy_key, linux_policy.get("allowed_shared_libs", [
     "linux-vdso.so", "ld-linux-x86-64.so", "libc.so", "libm.so",
     "libpthread.so", "libdl.so", "librt.so", "libresolv.so", "libgcc_s.so"
-]))
+])))
+banned_raw = ()
+banned_lower = ()
+if banned_key:
+    raw_list = linux_policy.get(banned_key)
+    if not isinstance(raw_list, list) or not raw_list:
+        raise SystemExit(f"Missing or empty linux_policy.{banned_key} in {sys.argv[1]}")
+    banned_raw = tuple(str(x) for x in raw_list)
+    banned_lower = tuple(x.lower() for x in banned_raw)
 
+banned_hits = []
 violations = []
 for raw_line in ldd_out.splitlines():
     line = raw_line.strip()
@@ -162,9 +234,17 @@ for raw_line in ldd_out.splitlines():
     if not m:
         continue
     lib = Path(m.group(1)).name
+    if banned_lower and any(lib.lower().startswith(pref) for pref in banned_lower):
+        banned_hits.append(lib)
+        continue
     if not any(lib.startswith(pref) for pref in allowed):
         violations.append(lib)
 
+if banned_hits:
+    raise SystemExit(
+        f"Banned shared library dependency in {bin_path} ({banned_key}): {', '.join(banned_hits)} "
+        f"(banned prefixes: {', '.join(banned_raw)})"
+    )
 if violations:
     raise SystemExit(
         f"Non-standard shared library dependency in {bin_path}: {', '.join(violations)} "
@@ -191,8 +271,19 @@ build_core_binaries() {
   elif command -v ccache >/dev/null 2>&1; then
     launcher_args=(-DCMAKE_C_COMPILER_LAUNCHER=ccache)
   fi
-  cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" "${gen_args[@]}" "${launcher_args[@]}" -DCMAKE_BUILD_TYPE=Release
+  cmake -S "${REPO_ROOT}" -B "${BUILD_DIR}" ${gen_args[@]+"${gen_args[@]}"} ${launcher_args[@]+"${launcher_args[@]}"} -DCMAKE_BUILD_TYPE=Release
   cmake --build "${BUILD_DIR}" --target botflow-core botflow-cli --parallel
+}
+
+pnpm_install_if_needed() {
+  local work_dir="$1"
+  local lock_file="${work_dir}/pnpm-lock.yaml"
+  local installed_lock="${work_dir}/node_modules/.pnpm/lock.yaml"
+  if [[ -f "${lock_file}" && -f "${installed_lock}" ]] && cmp -s "${lock_file}" "${installed_lock}"; then
+    log "Skipping pnpm install in ${work_dir} (lockfile unchanged)"
+    return 0
+  fi
+  (cd "${work_dir}" && pnpm install --frozen-lockfile --prefer-offline)
 }
 
 resolve_electron_runtime_dir() {
@@ -397,7 +488,7 @@ build_electron_asar() {
     fi
   fi
 
-  local ui_dir="${REPO_ROOT}/clients/desktop/ui"
+  local ui_dir="${REPO_ROOT}/packages/ui"
   local shell_dir="${REPO_ROOT}/clients/desktop/shell"
   local ui_dist="${UI_DIST_DIR:-${ui_dir}/dist}"
   local shell_dist="${SHELL_DIST_DIR:-${shell_dir}/dist}"
@@ -405,7 +496,13 @@ build_electron_asar() {
   if [[ -z "${UI_DIST_DIR}" ]]; then
     log "Building desktop UI..."
     if command -v pnpm >/dev/null 2>&1; then
-      (cd "${ui_dir}" && pnpm install --frozen-lockfile && pnpm build)
+      if [[ -f "${REPO_ROOT}/pnpm-workspace.yaml" ]]; then
+        pnpm_install_if_needed "${REPO_ROOT}"
+        (cd "${REPO_ROOT}" && pnpm --dir packages/ui run build)
+      else
+        pnpm_install_if_needed "${ui_dir}"
+        (cd "${ui_dir}" && pnpm build)
+      fi
     elif command -v npm >/dev/null 2>&1; then
       (cd "${ui_dir}" && npm run build)
     else
@@ -415,7 +512,13 @@ build_electron_asar() {
   if [[ -z "${SHELL_DIST_DIR}" ]]; then
     log "Building Electron desktop shell..."
     if command -v pnpm >/dev/null 2>&1; then
-      (cd "${shell_dir}" && pnpm install --frozen-lockfile && pnpm build)
+      if [[ -f "${REPO_ROOT}/pnpm-workspace.yaml" ]]; then
+        pnpm_install_if_needed "${REPO_ROOT}"
+        (cd "${shell_dir}" && pnpm build)
+      else
+        pnpm_install_if_needed "${shell_dir}"
+        (cd "${shell_dir}" && pnpm build)
+      fi
     elif command -v npm >/dev/null 2>&1; then
       (cd "${shell_dir}" && npm run build)
     else
@@ -494,6 +597,7 @@ write_apprun_and_desktop() {
   cat > "${appdir}/AppRun" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+export COPYFILE_DISABLE=1
 
 # Immutable mounted APPDIR root; never load binaries from external directories.
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
@@ -611,7 +715,33 @@ Terminal=false
 StartupWMClass=botflow-desktop
 EOF
   chmod 644 "${HOME}/.local/share/applications/botflow.desktop"
-  log "Installed launcher: ${HOME}/.local/bin/botflow and ${HOME}/.local/share/applications/botflow.desktop"
+  mkdir -p "${HOME}/.config/systemd/user"
+  cat > "${HOME}/.config/systemd/user/botflow-desktop.service" <<EOF
+[Unit]
+Description=BotFlow Desktop Workspace (Linux Electron User Service)
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=${HOME}
+ExecStart=${target_dir}/AppRun
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+SuccessExitStatus=0 143
+Restart=on-failure
+RestartSec=3s
+StartLimitIntervalSec=60
+StartLimitBurst=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+  chmod 644 "${HOME}/.config/systemd/user/botflow-desktop.service"
+  log "Installed launcher: ${HOME}/.local/bin/botflow, ${HOME}/.local/share/applications/botflow.desktop, and ${HOME}/.config/systemd/user/botflow-desktop.service (KillMode=mixed)"
 }
 
 generate_manifest_from_spec() {
@@ -619,7 +749,7 @@ generate_manifest_from_spec() {
   local base_dir="$2"
   local version="$3"
 
-  python3 - "${spec_file}" "${base_dir}" "${version}" "${GIT_HEAD_SHA}" <<'PY'
+  python3 - "${spec_file}" "${base_dir}" "${version}" "${GIT_HEAD_SHA}" "${PACKAGE_LABEL}" "${BRANCH_TIER}" "${BRANCH_REF}" <<'PY'
 import datetime, hashlib, json, os, sys
 from pathlib import Path
 
@@ -627,6 +757,9 @@ spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 base = Path(sys.argv[2])
 version = sys.argv[3]
 git_sha = sys.argv[4]
+package_label = sys.argv[5] if len(sys.argv) > 5 else version
+branch_tier = sys.argv[6] if len(sys.argv) > 6 else ""
+branch_ref = sys.argv[7] if len(sys.argv) > 7 else ""
 manifest_rel = spec.get("release_manifest", "release-manifest.json")
 
 files_map = {}
@@ -645,6 +778,21 @@ for entry in spec.get("required_entries", []):
 
 if missing:
     raise SystemExit(f"Missing required entries in '{base}': {', '.join(missing)}")
+for opt_rel in ("resources/bin/afar-viewer", "resources/bin/afar-viewer.sha256"):
+    opt_fp = base / opt_rel
+    if opt_fp.is_file():
+        files_map[opt_rel] = hashlib.sha256(opt_fp.read_bytes()).hexdigest()
+
+for entry in spec.get("optional_entries", []):
+    rel = entry["path"]
+    fp = base / rel
+    if not fp.is_file():
+        continue
+    h = hashlib.sha256()
+    with fp.open("rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    files_map[rel] = h.hexdigest()
 
 out_path = base / manifest_rel
 out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -656,10 +804,46 @@ else:
 payload = {
     "platform": spec.get("platform", "linux-x64"),
     "version": version,
+    "package_label": package_label,
+    "branch_tier": branch_tier,
+    "branch_ref": branch_ref,
     "git_sha": git_sha,
     "generated_at": gen_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
     "files": files_map,
 }
+cua_meta_path = base / ".cua_driver_meta.json"
+if "resources/bin/cua-driver" in files_map:
+    cua_info = {
+        "version": "",
+        "probed_version": "",
+        "path": "resources/bin/cua-driver",
+        "sha256": files_map["resources/bin/cua-driver"],
+        "license": "MIT",
+    }
+    if cua_meta_path.is_file():
+        raw_cua = json.loads(cua_meta_path.read_text(encoding="utf-8"))
+        cua_info["version"] = raw_cua.get("version", "")
+        cua_info["probed_version"] = raw_cua.get("probed_version", "")
+        cua_info["license"] = raw_cua.get("license", "MIT")
+        cua_meta_path.unlink(missing_ok=True)
+    payload["cua_driver"] = cua_info
+afar_meta_path = base / ".afar_host_meta.json"
+if "resources/bin/afar-host" in files_map:
+    afar_info = {
+        "version": "0.6.4",
+        "protocol": "af_direct_proto_v6",
+        "path": "resources/bin/afar-host",
+        "sha256_sidecar": "resources/bin/afar-host.sha256",
+        "sha256": files_map["resources/bin/afar-host"],
+        "license": "Apache-2.0",
+    }
+    if afar_meta_path.is_file():
+        raw_afar = json.loads(afar_meta_path.read_text(encoding="utf-8"))
+        afar_info["version"] = raw_afar.get("version", "0.6.4")
+        afar_info["protocol"] = raw_afar.get("protocol", "af_direct_proto_v6")
+        afar_info["license"] = raw_afar.get("license", "Apache-2.0")
+        afar_meta_path.unlink(missing_ok=True)
+    payload["afar_host"] = afar_info
 out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 print(f"[linux-pkg] Wrote {out_path} ({len(files_map)} entries)")
 PY
@@ -715,7 +899,7 @@ assemble_headless_package() {
   local cli_bin="$2"
 
   local headless_stage="${OUT_DIR}/headless-staging"
-  local headless_tar="${OUT_DIR}/botflow-core-${VERSION}-linux-x64.tar.gz"
+  local headless_tar="${OUT_DIR}/botflow-core-${PACKAGE_LABEL}-linux-x64.tar.gz"
   rm -rf "${headless_stage}"
   mkdir -p "${headless_stage}/bin" "${headless_stage}/certs" "${headless_stage}/systemd"
 
@@ -791,7 +975,11 @@ with out_tar.open("wb") as raw_f:
 PY
     fi
   else
-    tar -C "${headless_stage}" -czf "${headless_tar}" bin certs systemd release-manifest.json
+    if [[ "${FAST_PACK}" -eq 1 ]]; then
+      GZIP=-1 COPYFILE_DISABLE=1 tar -C "${headless_stage}" -czf "${headless_tar}" bin certs systemd release-manifest.json
+    else
+      COPYFILE_DISABLE=1 tar -C "${headless_stage}" -czf "${headless_tar}" bin certs systemd release-manifest.json
+    fi
   fi
   verify_headless_tarball "${headless_tar}"
   log "Headless server tarball ready: ${headless_tar}"
@@ -804,8 +992,14 @@ main() {
   [[ -f "${CACERT_SRC}" ]] || die "Missing bundled CA certificates: ${CACERT_SRC}"
 
   mkdir -p "${OUT_DIR}"
+  log "Mode: fast=${FAST_PACK} clean=${CLEAN_BUILD}"
 
   if [[ "${SKIP_BUILD}" -eq 0 && "${STAGE_ONLY}" -eq 0 ]]; then
+    local t_phase=${SECONDS}
+    if [[ "${CLEAN_BUILD}" -eq 1 && -n "${BUILD_DIR}" ]]; then
+      log "--clean active: removing ${BUILD_DIR}"
+      rm -rf "${BUILD_DIR}"
+    fi
     local src_core_bin="${BUILD_DIR}/botflow-core"
     local src_cli_bin="${BUILD_DIR}/botflow-cli"
     if [[ -n "${FINGERPRINT_CACHE_DIR}" && -f "${FP_TOOL}" ]]; then
@@ -837,6 +1031,8 @@ main() {
           --artifact "${CORE_CACHE_DIR}/botflow-cli"
       fi
     fi
+    T_CORE=$((SECONDS - t_phase))
+    t_phase=${SECONDS}
 
     if [[ "${HEADLESS_ONLY}" -eq 0 ]]; then
       rm -rf "${STAGING_DIR}"
@@ -853,6 +1049,72 @@ main() {
       "${STAGING_DIR}/resources/bin/botflow-cli"
 
     if [[ "${HEADLESS_ONLY}" -eq 0 ]]; then
+      local cua_args=(--platform linux-x64 --out "${STAGING_DIR}/resources/bin/cua-driver" --meta-out "${STAGING_DIR}/.cua_driver_meta.json")
+      if [[ -n "${BOTFLOW_CUA_LOCAL_CACHE:-}" ]]; then
+        cua_args+=(--local-cache "${BOTFLOW_CUA_LOCAL_CACHE}")
+      fi
+      python3 "${REPO_ROOT}/tools/stage_cua_driver.py" "${cua_args[@]}" >/dev/null
+      chmod +x "${STAGING_DIR}/resources/bin/cua-driver"
+      # BF-823: Stage & fail-closed verify linux-x64 afar-host v0.6.4 -> resources/bin/afar-host (+ .sha256)
+      if [[ -z "${AFAR_HOST_SRC}" ]]; then
+        for cand in \
+          "${BUILD_DIR}/afar-host" \
+          "${BUILD_DIR}/bin/afar-host" \
+          "${REPO_ROOT}/third/afar-host/bin/linux-x64/afar-host" \
+          "${REPO_ROOT}/third/afar-host/linux-x64/afar-host"; do
+          if [[ -f "${cand}" ]]; then
+            AFAR_HOST_SRC="${cand}"
+            break
+          fi
+        done
+      fi
+      [[ -n "${AFAR_HOST_SRC}" && -f "${AFAR_HOST_SRC}" ]] || die "Missing linux-x64 afar-host binary (v0.6.4). Pass --afar-host <path> or set BOTFLOW_AFAR_HOST_BIN"
+      python3 "${REPO_ROOT}/tools/stage_afar_host.py" \
+        --lock "${REPO_ROOT}/third/afar-host/source-lock.json" \
+        --platform linux-x64 \
+        --src "${AFAR_HOST_SRC}" \
+        --out "${STAGING_DIR}/resources/bin/afar-host" \
+        --meta-out "${STAGING_DIR}/.afar_host_meta.json" >/dev/null
+      chmod 755 "${STAGING_DIR}/resources/bin/afar-host"
+      chmod 644 "${STAGING_DIR}/resources/bin/afar-host.sha256"
+
+      # BF-823 R3 / BF-1066 / BE-AUD-04: Fail-closed SHA-256 verify & stage linux-x64 afar-viewer -> resources/bin/afar-viewer (+ .sha256)
+      local afar_viewer_lock="${REPO_ROOT}/third/afar-viewer/source-lock.json"
+      local afar_viewer_explicit=0
+      [[ -n "${AFAR_VIEWER_SRC}" ]] && afar_viewer_explicit=1
+      if [[ -z "${AFAR_VIEWER_SRC}" ]]; then
+        for vcand in \
+          "${REPO_ROOT}/third/afar-viewer/bin/linux-x64/afar-viewer" \
+          "${REPO_ROOT}/third/afar-viewer/linux-x64/afar-viewer" \
+          "${BUILD_DIR}/afar-viewer" \
+          "${BUILD_DIR}/bin/afar-viewer"; do
+          if [[ -f "${vcand}" ]]; then
+            AFAR_VIEWER_SRC="${vcand}"
+            break
+          fi
+        done
+      fi
+      if [[ -n "${AFAR_VIEWER_SRC}" ]]; then
+        [[ -f "${AFAR_VIEWER_SRC}" ]] || die "[BE-AUD-04] Missing afar-viewer binary at --afar-viewer: ${AFAR_VIEWER_SRC}"
+        [[ -f "${afar_viewer_lock}" ]] || die "[BE-AUD-04] Missing afar-viewer lock file: ${afar_viewer_lock}"
+        python3 "${REPO_ROOT}/tools/stage_afar_host.py" \
+          --lock "${afar_viewer_lock}" \
+          --platform linux-x64 \
+          --src "${AFAR_VIEWER_SRC}" \
+          --out "${STAGING_DIR}/resources/bin/afar-viewer" >/dev/null
+        chmod 755 "${STAGING_DIR}/resources/bin/afar-viewer"
+        chmod 644 "${STAGING_DIR}/resources/bin/afar-viewer.sha256"
+      elif [[ -f "${afar_viewer_lock}" ]]; then
+        if [[ "${ALLOW_MISSING_AFAR_VIEWER}" -eq 1 ]]; then
+          log "WARN: [BE-AUD-04] --allow-missing-afar-viewer active; skipping linux-x64 afar-viewer"
+        else
+          die "[BE-AUD-04] Missing linux-x64 afar-viewer binary (locked by third/afar-viewer/source-lock.json). Pass --afar-viewer <path>, set BOTFLOW_AFAR_VIEWER_BIN, or pass --allow-missing-afar-viewer (dev only)."
+        fi
+      elif [[ "${afar_viewer_explicit}" -eq 1 ]]; then
+        die "[BE-AUD-04] Explicit afar-viewer requested but missing lock file: ${afar_viewer_lock}"
+      else
+        log "WARN: third/afar-viewer/source-lock.json absent and no afar-viewer supplied; skipping afar-viewer"
+      fi
       install_linux_icons "${STAGING_DIR}"
       build_electron_asar "${STAGING_DIR}/resources/app.asar"
       rm -rf "${STAGING_DIR}/resources/plugins"
@@ -862,6 +1124,7 @@ main() {
         rm -rf "${STAGING_DIR}/resources/plugins/workspace-notes"
       fi
     fi
+    T_UI=$((SECONDS - t_phase))
   else
     mkdir -p "${STAGING_DIR}/resources/bin" "${STAGING_DIR}/resources/certs"
   fi
@@ -870,12 +1133,19 @@ main() {
   local cli_bin="${STAGING_DIR}/resources/bin/botflow-cli"
 
   if [[ "${HEADLESS_ONLY}" -eq 1 ]]; then
+    local t_pack_start=${SECONDS}
     assemble_headless_package "${core_bin}" "${cli_bin}"
+    T_PACK=$((SECONDS - t_pack_start))
+    echo "[linux-pkg][TIMING] fast=${FAST_PACK} clean=${CLEAN_BUILD} total=${SECONDS}s core=${T_CORE}s ui=${T_UI}s pack=${T_PACK}s verify=${T_VERIFY}s"
     exit 0
   fi
 
   check_ldd_whitelist "${core_bin}"
   check_ldd_whitelist "${cli_bin}"
+  check_ldd_whitelist "${STAGING_DIR}/resources/bin/afar-host" "afar_allowed_shared_libs"
+  if [[ -f "${STAGING_DIR}/resources/bin/afar-viewer" ]]; then
+    check_ldd_whitelist "${STAGING_DIR}/resources/bin/afar-viewer" "afar_viewer_allowed_shared_libs" "afar_viewer_banned_shared_libs"
+  fi
 
   write_apprun_and_desktop "${STAGING_DIR}"
   generate_manifest_from_spec "${SPEC_PATH}" "${STAGING_DIR}" "${VERSION}"
@@ -890,16 +1160,31 @@ main() {
     exit 0
   fi
 
+  local t_pack_start=${SECONDS}
   if [[ "${APPIMAGE_ONLY}" -eq 0 ]]; then
     assemble_headless_package "${core_bin}" "${cli_bin}"
   fi
 
-  local appimage_out="${OUT_DIR}/BotFlow-${VERSION}-x86_64.AppImage"
+  local appimage_out="${OUT_DIR}/BotFlow-${PACKAGE_LABEL}-x86_64.AppImage"
   local stage2_target="${STAGING_DIR}"
+  EXTRACT_TMP=""
 
   if command -v appimagetool >/dev/null 2>&1; then
+    local appimage_comp_args=()
+    if [[ "${FAST_PACK}" -eq 1 ]]; then
+      local ait_help=""
+      ait_help="$(appimagetool --help 2>&1 || true)"
+      if echo "${ait_help}" | grep -q -- "--comp"; then
+        if echo "${ait_help}" | grep -qi "zstd" && command -v mksquashfs >/dev/null 2>&1 && mksquashfs -help 2>&1 | grep -qi "zstd"; then
+          appimage_comp_args=(--comp zstd)
+        else
+          appimage_comp_args=(--comp gzip)
+        fi
+        log "Fast AppImage compression active: ${appimage_comp_args[*]}"
+      fi
+    fi
     log "Packaging AppImage via appimagetool..."
-    ARCH=x86_64 appimagetool "${STAGING_DIR}" "${appimage_out}"
+    ARCH=x86_64 appimagetool ${appimage_comp_args[@]+"${appimage_comp_args[@]}"} "${STAGING_DIR}" "${appimage_out}"
     chmod +x "${appimage_out}"
 
     EXTRACT_TMP="$(mktemp -d)"
@@ -909,11 +1194,17 @@ main() {
     stage2_target="${EXTRACT_TMP}/squashfs-root"
   else
     log "WARN: appimagetool not found; packaging Stage 2 verification tarball alongside AppDir"
-    local stage2_tar="${OUT_DIR}/BotFlow-${VERSION}-x86_64-appdir.tar.gz"
-    tar -C "${STAGING_DIR}" -czf "${stage2_tar}" .
+    local stage2_tar="${OUT_DIR}/BotFlow-${PACKAGE_LABEL}-x86_64-appdir.tar.gz"
+    if [[ "${FAST_PACK}" -eq 1 ]]; then
+      GZIP=-1 COPYFILE_DISABLE=1 tar -C "${STAGING_DIR}" -czf "${stage2_tar}" .
+    else
+      COPYFILE_DISABLE=1 tar -C "${STAGING_DIR}" -czf "${stage2_tar}" .
+    fi
     stage2_target="${stage2_tar}"
   fi
+  T_PACK=$((SECONDS - t_pack_start))
 
+  local t_verify_start=${SECONDS}
   log "Running BF-261 dual-stage verification via tools/check_arch.py..."
   python3 "${REPO_ROOT}/tools/check_arch.py" \
     --check-packaging linux \
@@ -925,6 +1216,7 @@ main() {
       --repo "${REPO_ROOT}" --mode post-stage \
       --artifact-dir "${STAGING_DIR}" --expected-sha "${GIT_HEAD_SHA}" --os linux
   fi
+  T_VERIFY=$((SECONDS - t_verify_start))
 
   rm -rf "${OUT_DIR}/_electron_cache_dist"
 
@@ -932,6 +1224,7 @@ main() {
     install_desktop_bundle "${STAGING_DIR}" "${INSTALL_DIR}"
   fi
 
+  echo "[linux-pkg][TIMING] fast=${FAST_PACK} clean=${CLEAN_BUILD} total=${SECONDS}s core=${T_CORE}s ui=${T_UI}s pack=${T_PACK}s verify=${T_VERIFY}s"
   log "Linux packaging PASSED."
 }
 

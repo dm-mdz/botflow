@@ -9,11 +9,16 @@
 #define DM_LOG_MOD "biz.tool.preview"
 
 #include "bf_biz_tool_priv.h"
+#include "biz/chat/bf_biz_chat.h"
+#include "svc/blob/bf_svc_blob.h"
 
+#include <dm/codec.h>
 #include <dm/crypto.h>
 #include <dm/fs_util.h>
+#include <dm/mem.h>
 #include <dm/sha256.h>
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -57,7 +62,6 @@ static int bf__tool_preview_token_mint_ex(dm_in int64 i64ProjID, dm_in const cha
 {
   uint8 au8Rand[24];
   char acHex[49];
-  static const char s_acHex[] = "0123456789abcdef";
   int64 i64Now = (i64NowMs > 0) ? i64NowMs : bf_now_utc_ms();
   int64 i64Ttl = bf__tool_clamp_preview_ttl(i64TtlMsOpt);
   uint32 u32MaxUses = bf__tool_clamp_preview_uses(u32MaxUsesOpt);
@@ -76,13 +80,12 @@ static int bf__tool_preview_token_mint_ex(dm_in int64 i64ProjID, dm_in const cha
   {
     return iRc;
   }
-  for (u32I = 0u; u32I < sizeof(au8Rand); u32I++)
-  {
-    acHex[u32I * 2u] = s_acHex[(au8Rand[u32I] >> 4u) & 0x0Fu];
-    acHex[u32I * 2u + 1u] = s_acHex[au8Rand[u32I] & 0x0Fu];
-  }
-  acHex[48] = '\0';
+  iRc = dm_hex_encode(au8Rand, sizeof(au8Rand), acHex, sizeof(acHex), DM_HEX_FLAG_LOWER);
   dm_crypto_zero(au8Rand, sizeof(au8Rand));
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
 
   dm_mutex_lock(&g_stBizTool.stLock);
   for (u32I = 0u; u32I < BF_PREVIEW_TOKEN_MAX; u32I++)
@@ -191,6 +194,276 @@ int bf_biz_tool_file_preview_token_issue_registered(dm_in const bf_tool_attach_i
                                         0, 0u, i64NowMs, pstOut);
 }
 
+/* ===================== BF-1082: 关联 Git Worktree 双向验真 ===================== */
+
+#define BF_TOOL_WT_SCAN_MAX 64u
+#define BF_TOOL_WT_VERIFIED_MAX 32u
+
+static bool_t bf__tool_wt_is_abs(dm_in const char *pcPath)
+{
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+    return DM_FALSE;
+  if ('/' == pcPath[0])
+    return DM_TRUE;
+  if ((0 != isalpha((unsigned char)pcPath[0])) && (':' == pcPath[1]) &&
+      (('/' == pcPath[2]) || ('\\' == pcPath[2])))
+    return DM_TRUE;
+  return DM_FALSE;
+}
+
+static bool_t bf__tool_wt_lstat_regular(dm_in const char *pcPath)
+{
+  dm_fs_st stReq;
+  bool_t bReg = DM_FALSE;
+
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+    return DM_FALSE;
+  memset(&stReq, 0, sizeof(stReq));
+  if (0 == dm_fs_lstat(NULL, &stReq, pcPath, NULL))
+    bReg =
+        (0100000u == ((uint64)dm_fs_get_statbuf(&stReq)->st_mode & 0170000u)) ? DM_TRUE : DM_FALSE;
+  dm_fs_req_cleanup(&stReq);
+  return bReg;
+}
+
+static bool_t bf__tool_wt_read_meta_line(dm_in const char *pcPath, dm_out char *pcOut,
+                                         dm_in size_t uCap)
+{
+  char *pcRaw = NULL;
+  size_t uLen = 0u;
+  size_t uI = 0u;
+
+  if ((NULL == pcOut) || (0u == uCap))
+    return DM_FALSE;
+  pcOut[0] = '\0';
+  if (DM_FALSE == bf__tool_wt_lstat_regular(pcPath))
+    return DM_FALSE;
+  if ((DM_OK != dm_fs_read_file(pcPath, BF_TOOL_PATH_CAP, &pcRaw, &uLen)) || (NULL == pcRaw))
+  {
+    if (NULL != pcRaw)
+      dm_free_tag(pcRaw);
+    return DM_FALSE;
+  }
+  if ((0u == uLen) || (NULL != memchr(pcRaw, '\0', uLen)))
+  {
+    dm_free_tag(pcRaw);
+    return DM_FALSE;
+  }
+  while ((uLen > 0u) && (('\r' == pcRaw[uLen - 1u]) || ('\n' == pcRaw[uLen - 1u]) ||
+                         (' ' == pcRaw[uLen - 1u]) || ('\t' == pcRaw[uLen - 1u])))
+  {
+    uLen--;
+  }
+  if ((0u == uLen) || (uLen >= uCap))
+  {
+    dm_free_tag(pcRaw);
+    return DM_FALSE;
+  }
+  for (uI = 0u; uI < uLen; uI++)
+  {
+    unsigned char uc = (unsigned char)pcRaw[uI];
+    if ((uc < 0x20u) || (0x7Fu == uc))
+    {
+      dm_free_tag(pcRaw);
+      return DM_FALSE;
+    }
+  }
+  memcpy(pcOut, pcRaw, uLen);
+  pcOut[uLen] = '\0';
+  dm_free_tag(pcRaw);
+  return DM_TRUE;
+}
+
+static bool_t bf__tool_wt_norm_join(dm_in const char *pcBaseDir, dm_in const char *pcRaw,
+                                    dm_out char *pcOut, dm_in size_t uCap)
+{
+  char acNorm[BF_TOOL_PATH_CAP];
+  size_t uI = 0u;
+  int iN = 0;
+
+  if ((NULL == pcRaw) || ('\0' == pcRaw[0]) || (NULL == pcOut) || (0u == uCap))
+    return DM_FALSE;
+  pcOut[0] = '\0';
+  /* 拦截 UNC（//...、\\...）、前导单反斜杠、Windows 盘符相对路径（X:foo） */
+  if (('\\' == pcRaw[0]) || (('/' == pcRaw[0]) && (('/' == pcRaw[1]) || ('\\' == pcRaw[1]))))
+    return DM_FALSE;
+  if ((0 != isalpha((unsigned char)pcRaw[0])) && (':' == pcRaw[1]) && ('/' != pcRaw[2]) &&
+      ('\\' != pcRaw[2]))
+    return DM_FALSE;
+  if (strlen(pcRaw) >= sizeof(acNorm))
+    return DM_FALSE;
+  for (uI = 0u; '\0' != pcRaw[uI]; uI++)
+    acNorm[uI] = ('\\' == pcRaw[uI]) ? '/' : pcRaw[uI];
+  acNorm[uI] = '\0';
+  if (DM_TRUE == bf__tool_wt_is_abs(acNorm))
+  {
+    bf_str_copy(pcOut, uCap, acNorm);
+    return DM_TRUE;
+  }
+  if ((NULL == pcBaseDir) || ('\0' == pcBaseDir[0]))
+    return DM_FALSE;
+  iN = snprintf(pcOut, uCap, "%s/%s", pcBaseDir, acNorm);
+  return ((iN > 0) && ((size_t)iN < uCap)) ? DM_TRUE : DM_FALSE;
+}
+
+static bool_t bf__tool_wt_paths_equal(dm_in const char *pcA, dm_in const char *pcB)
+{
+  size_t uLenA = 0u;
+  size_t uI = 0u;
+
+  if ((NULL == pcA) || (NULL == pcB))
+    return DM_FALSE;
+  uLenA = strlen(pcA);
+  if (uLenA != strlen(pcB))
+    return DM_FALSE;
+  if ((uLenA >= 3u) && (0 != isalpha((unsigned char)pcA[0])) && (':' == pcA[1]) && ('/' == pcA[2]))
+  {
+    for (uI = 0u; uI < uLenA; uI++)
+    {
+      if (bf__tool_ascii_lower(pcA[uI]) != bf__tool_ascii_lower(pcB[uI]))
+        return DM_FALSE;
+    }
+    return DM_TRUE;
+  }
+  return (0 == strcmp(pcA, pcB)) ? DM_TRUE : DM_FALSE;
+}
+
+static bool_t bf__tool_wt_is_fs_root(dm_in const char *pcReal)
+{
+  size_t uLen = (NULL != pcReal) ? strlen(pcReal) : 0u;
+  if (0u == uLen)
+    return DM_TRUE;
+  if ((1u == uLen) && ('/' == pcReal[0]))
+    return DM_TRUE;
+  if ((uLen <= 3u) && (0 != isalpha((unsigned char)pcReal[0])) && (':' == pcReal[1]))
+    return DM_TRUE;
+  return DM_FALSE;
+}
+
+static bool_t bf__tool_wt_valid_name(dm_in const char *pcName)
+{
+  size_t uI = 0u;
+  if ((NULL == pcName) || ('\0' == pcName[0]) || (0 == strcmp(pcName, ".")) ||
+      (0 == strcmp(pcName, "..")) || (NULL != strstr(pcName, "..")))
+    return DM_FALSE;
+  for (uI = 0u; '\0' != pcName[uI]; uI++)
+  {
+    unsigned char uc = (unsigned char)pcName[uI];
+    if ((uc < 0x20u) || (0x7Fu == uc) || ('/' == pcName[uI]) || ('\\' == pcName[uI]))
+      return DM_FALSE;
+  }
+  return DM_TRUE;
+}
+
+static bool_t bf__tool_wt_verify_entry(dm_in const char *pcWtDirReal, dm_in const char *pcName,
+                                       dm_out char *pcWtRealOut, dm_in size_t uWtCap)
+{
+  char acEntryReal[BF_TOOL_PATH_CAP];
+  char acMetaPath[BF_TOOL_PATH_CAP];
+  char acLine[BF_TOOL_PATH_CAP];
+  char acCand[BF_TOOL_PATH_CAP];
+  char acBackReal[BF_TOOL_PATH_CAP];
+  const char *pcVal = NULL;
+  size_t uLen = 0u;
+  size_t uI = 0u;
+  int iN = 0;
+
+  if ((DM_OK !=
+       bf_biz_tool_check_workspace_path(pcWtDirReal, pcName, acEntryReal, sizeof(acEntryReal))) ||
+      (DM_FALSE == bf__tool_path_is_dir(acEntryReal)))
+    return DM_FALSE;
+
+  iN = snprintf(acMetaPath, sizeof(acMetaPath), "%s/gitdir", acEntryReal);
+  if ((iN <= 0) || ((size_t)iN >= sizeof(acMetaPath)) ||
+      (DM_FALSE == bf__tool_wt_read_meta_line(acMetaPath, acLine, sizeof(acLine))))
+    return DM_FALSE;
+
+  for (uI = 0u; '\0' != acLine[uI]; uI++)
+  {
+    if ('\\' == acLine[uI])
+      acLine[uI] = '/';
+  }
+  uLen = strlen(acLine);
+  if ((uLen <= 5u) || (0 != strcmp(acLine + uLen - 5u, "/.git")))
+    return DM_FALSE;
+  acLine[uLen - 5u] = '\0';
+
+  if ((DM_FALSE == bf__tool_wt_norm_join(acEntryReal, acLine, acCand, sizeof(acCand))) ||
+      (DM_FALSE == bf__tool_realpath_sync(acCand, pcWtRealOut, uWtCap)) ||
+      (DM_FALSE == bf__tool_path_is_dir(pcWtRealOut)) ||
+      (DM_TRUE == bf__tool_wt_is_fs_root(pcWtRealOut)))
+    return DM_FALSE;
+
+  /* 双向反链验真：<wt>/.git 必须为常规文件且 gitdir: 精确回指 acEntryReal */
+  iN = snprintf(acMetaPath, sizeof(acMetaPath), "%s/.git", pcWtRealOut);
+  if ((iN <= 0) || ((size_t)iN >= sizeof(acMetaPath)) ||
+      (DM_FALSE == bf__tool_wt_read_meta_line(acMetaPath, acLine, sizeof(acLine))) ||
+      (0 != strncmp(acLine, "gitdir:", 7u)))
+    return DM_FALSE;
+
+  pcVal = acLine + 7u;
+  while ((' ' == *pcVal) || ('\t' == *pcVal))
+    pcVal++;
+  if ((DM_FALSE == bf__tool_wt_norm_join(pcWtRealOut, pcVal, acCand, sizeof(acCand))) ||
+      (DM_FALSE == bf__tool_realpath_sync(acCand, acBackReal, sizeof(acBackReal))))
+    return DM_FALSE;
+  return bf__tool_wt_paths_equal(acBackReal, acEntryReal);
+}
+
+static int bf__tool_check_git_worktree_path(dm_in const char *pcRoot,
+                                            dm_in const char *pcTargetPath,
+                                            dm_out char *pcResolvedOut, dm_in size_t uCap)
+{
+  char acRootReal[BF_TOOL_PATH_CAP];
+  char acGitReal[BF_TOOL_PATH_CAP];
+  char acWtDirReal[BF_TOOL_PATH_CAP];
+  char acWtReal[BF_TOOL_PATH_CAP];
+  dm_fs_st stScan;
+  dm_dirent_st stEnt;
+  uint32 u32Scanned = 0u;
+  uint32 u32Verified = 0u;
+  bool_t bHadNotFound = DM_FALSE;
+
+  if ((NULL == pcRoot) || ('\0' == pcRoot[0]) || (DM_FALSE == bf__tool_wt_is_abs(pcTargetPath)))
+    return BF_TOOL_E_PATH_ESCAPE;
+  if ((DM_FALSE == bf__tool_realpath_sync(pcRoot, acRootReal, sizeof(acRootReal))) ||
+      (DM_OK !=
+       bf_biz_tool_check_workspace_path(acRootReal, ".git", acGitReal, sizeof(acGitReal))) ||
+      (DM_FALSE == bf__tool_path_is_dir(acGitReal)) ||
+      (DM_OK != bf_biz_tool_check_workspace_path(acGitReal, "worktrees", acWtDirReal,
+                                                 sizeof(acWtDirReal))) ||
+      (DM_FALSE == bf__tool_path_is_dir(acWtDirReal)))
+    return BF_TOOL_E_PATH_ESCAPE;
+
+  memset(&stScan, 0, sizeof(stScan));
+  if (dm_fs_scandir(NULL, &stScan, acWtDirReal, 0, NULL) < 0)
+  {
+    dm_fs_req_cleanup(&stScan);
+    return BF_TOOL_E_PATH_ESCAPE;
+  }
+  while ((u32Scanned < BF_TOOL_WT_SCAN_MAX) && (u32Verified < BF_TOOL_WT_VERIFIED_MAX) &&
+         (0 == dm_fs_scandir_next(&stScan, &stEnt)))
+  {
+    int iWtRc = BF_TOOL_E_PATH_ESCAPE;
+    u32Scanned++;
+    if (DM_FALSE == bf__tool_wt_valid_name(stEnt.name))
+      continue;
+    if (DM_FALSE == bf__tool_wt_verify_entry(acWtDirReal, stEnt.name, acWtReal, sizeof(acWtReal)))
+      continue;
+    u32Verified++;
+    iWtRc = bf_biz_tool_check_workspace_path(acWtReal, pcTargetPath, pcResolvedOut, uCap);
+    if (DM_OK == iWtRc)
+    {
+      dm_fs_req_cleanup(&stScan);
+      return DM_OK;
+    }
+    if (DM_NOT_FOUND == iWtRc)
+      bHadNotFound = DM_TRUE;
+  }
+  dm_fs_req_cleanup(&stScan);
+  return (DM_TRUE == bHadNotFound) ? DM_NOT_FOUND : BF_TOOL_E_PATH_ESCAPE;
+}
+
 int bf_biz_tool_file_preview_token_issue(dm_in const char *pcWorkDir, dm_in int64 i64ProjID,
                                          dm_in const char *pcFilePath, dm_in int64 i64NowMs,
                                          dm_out bf_tool_preview_token_st *pstOut)
@@ -205,6 +478,13 @@ int bf_biz_tool_file_preview_token_issue(dm_in const char *pcWorkDir, dm_in int6
   memset(pstOut, 0, sizeof(*pstOut));
 
   iRc = bf__tool_check_work_or_managed_attach_path(pcWorkDir, pcFilePath, acReal, sizeof(acReal));
+  if ((DM_OK != iRc) && (NULL != pcWorkDir) && ('\0' != pcWorkDir[0]) &&
+      (DM_TRUE == bf__tool_wt_is_abs(pcFilePath)))
+  {
+    int iWtRc = bf__tool_check_git_worktree_path(pcWorkDir, pcFilePath, acReal, sizeof(acReal));
+    if ((DM_OK == iWtRc) || ((DM_NOT_FOUND == iWtRc) && (DM_NOT_FOUND != iRc)))
+      iRc = iWtRc;
+  }
   if (DM_OK != iRc)
   {
     return iRc;
@@ -217,6 +497,8 @@ int bf_biz_tool_file_preview_token_issue_roots(dm_in const bf_tool_preview_issue
                                                dm_out char *pcResolvedOutOpt,
                                                dm_in size_t uResolvedCap)
 {
+  bf_tool_preview_issue_opt_st stNormOpt;
+  char acNormUri[BF_TOOL_PATH_CAP];
   char acReal[BF_TOOL_PATH_CAP];
   uint32 u32I = 0u;
   int iRc = BF_TOOL_E_PATH_ESCAPE;
@@ -230,6 +512,21 @@ int bf_biz_tool_file_preview_token_issue_roots(dm_in const bf_tool_preview_issue
       (NULL == pstOpt->pcFilePath) || ('\0' == pstOpt->pcFilePath[0]))
   {
     return DM_INVALID;
+  }
+  stNormOpt = *pstOpt;
+  if ((strlen(pstOpt->pcFilePath) >= 7u) && ('f' == bf__tool_ascii_lower(pstOpt->pcFilePath[0])) &&
+      ('i' == bf__tool_ascii_lower(pstOpt->pcFilePath[1])) &&
+      ('l' == bf__tool_ascii_lower(pstOpt->pcFilePath[2])) &&
+      ('e' == bf__tool_ascii_lower(pstOpt->pcFilePath[3])) && (':' == pstOpt->pcFilePath[4]) &&
+      ('/' == pstOpt->pcFilePath[5]) && ('/' == pstOpt->pcFilePath[6]))
+  {
+    iRc = bf_biz_tool_normalize_file_uri(pstOpt->pcFilePath, acNormUri, sizeof(acNormUri));
+    if (DM_OK != iRc)
+    {
+      return iRc;
+    }
+    stNormOpt.pcFilePath = acNormUri;
+    pstOpt = &stNormOpt;
   }
   memset(pstOut, 0, sizeof(*pstOut));
   memset(acReal, 0, sizeof(acReal));
@@ -273,6 +570,13 @@ int bf_biz_tool_file_preview_token_issue_roots(dm_in const bf_tool_preview_issue
     }
     memset(acReal, 0, sizeof(acReal));
     iRc = bf_biz_tool_check_workspace_path(pcRoot, pstOpt->pcFilePath, acReal, sizeof(acReal));
+    if ((DM_OK != iRc) && (DM_TRUE == bf__tool_wt_is_abs(pstOpt->pcFilePath)))
+    {
+      int iWtRc =
+          bf__tool_check_git_worktree_path(pcRoot, pstOpt->pcFilePath, acReal, sizeof(acReal));
+      if ((DM_OK == iWtRc) || ((DM_NOT_FOUND == iWtRc) && (DM_NOT_FOUND != iRc)))
+        iRc = iWtRc;
+    }
     if (DM_OK == iRc)
     {
       if (DM_TRUE == bf__tool_file_is_regular(acReal))
@@ -296,9 +600,10 @@ int bf_biz_tool_file_preview_token_issue_roots(dm_in const bf_tool_preview_issue
 }
 
 static int bf__tool_preview_consume_impl(dm_in const char *pcToken, dm_in int64 i64NowMs,
-                                         dm_out char *pcResolvedPathOut, dm_in size_t uPathCap,
-                                         dm_out char *pcMimeOutOpt, dm_in size_t uMimeCap,
-                                         dm_out char *pcFileNameOutOpt, dm_in size_t uFileNameCap,
+                                         dm_in bool_t bConsume, dm_out char *pcResolvedPathOut,
+                                         dm_in size_t uPathCap, dm_out char *pcMimeOutOpt,
+                                         dm_in size_t uMimeCap, dm_out char *pcFileNameOutOpt,
+                                         dm_in size_t uFileNameCap,
                                          dm_out uint32 *pu32RemainingUses)
 {
   int64 i64Now = (i64NowMs > 0) ? i64NowMs : bf_now_utc_ms();
@@ -336,7 +641,8 @@ static int bf__tool_preview_consume_impl(dm_in const char *pcToken, dm_in int64 
       }
       else
       {
-        pstS->u32UsesLeft--;
+        if (DM_TRUE == bConsume)
+          pstS->u32UsesLeft--;
         if ((NULL != pcResolvedPathOut) && (uPathCap > 0u))
           bf_str_copy(pcResolvedPathOut, uPathCap, pstS->acResolvedPath);
         if ((NULL != pcMimeOutOpt) && (uMimeCap > 0u))
@@ -358,8 +664,8 @@ int bf_biz_tool_file_preview_token_consume(dm_in const char *pcToken, dm_in int6
                                            dm_out char *pcResolvedPathOut, dm_in size_t uPathCap,
                                            dm_out uint32 *pu32RemainingUses)
 {
-  return bf__tool_preview_consume_impl(pcToken, i64NowMs, pcResolvedPathOut, uPathCap, NULL, 0u,
-                                       NULL, 0u, pu32RemainingUses);
+  return bf__tool_preview_consume_impl(pcToken, i64NowMs, DM_TRUE, pcResolvedPathOut, uPathCap,
+                                       NULL, 0u, NULL, 0u, pu32RemainingUses);
 }
 
 int bf_biz_tool_file_preview_token_consume_ex(dm_in const char *pcToken, dm_in int64 i64NowMs,
@@ -374,8 +680,20 @@ int bf_biz_tool_file_preview_token_consume_ex(dm_in const char *pcToken, dm_in i
     return bf_biz_tool_file_preview_token_consume(pcToken, i64NowMs, pcResolvedPathOut, uPathCap,
                                                   pu32RemainingUses);
   }
-  return bf__tool_preview_consume_impl(pcToken, i64NowMs, pcResolvedPathOut, uPathCap, pcMimeOutOpt,
-                                       uMimeCap, pcFileNameOutOpt, uFileNameCap, pu32RemainingUses);
+  return bf__tool_preview_consume_impl(pcToken, i64NowMs, DM_TRUE, pcResolvedPathOut, uPathCap,
+                                       pcMimeOutOpt, uMimeCap, pcFileNameOutOpt, uFileNameCap,
+                                       pu32RemainingUses);
+}
+
+int bf_biz_tool_file_preview_token_peek_ex(dm_in const char *pcToken, dm_in int64 i64NowMs,
+                                           dm_out char *pcResolvedPathOut, dm_in size_t uPathCap,
+                                           dm_out char *pcMimeOutOpt, dm_in size_t uMimeCap,
+                                           dm_out char *pcFileNameOutOpt, dm_in size_t uFileNameCap,
+                                           dm_out uint32 *pu32RemainingUses)
+{
+  return bf__tool_preview_consume_impl(pcToken, i64NowMs, DM_FALSE, pcResolvedPathOut, uPathCap,
+                                       pcMimeOutOpt, uMimeCap, pcFileNameOutOpt, uFileNameCap,
+                                       pu32RemainingUses);
 }
 
 static bool_t bf__tool_attach_name_has_traversal(dm_in const char *pcName)
@@ -556,4 +874,419 @@ int bf_biz_tool_save_attachment_blob(dm_in const bf_tool_attach_save_req_st *pst
                   : "application/octet-stream");
   pstOut->u64SizeBytes = (uint64)pstReq->uRawLen;
   return DM_OK;
+}
+
+/* ======================== BF-870: file:// URI 归一化与权威媒体元数据 ======================== */
+
+static int bf__tool_hex_nibble(dm_in char cCh)
+{
+  if ((cCh >= '0') && (cCh <= '9'))
+    return (int)(cCh - '0');
+  if ((cCh >= 'a') && (cCh <= 'f'))
+    return (int)(cCh - 'a') + 10;
+  if ((cCh >= 'A') && (cCh <= 'F'))
+    return (int)(cCh - 'A') + 10;
+  return -1;
+}
+
+static bool_t bf__tool_starts_with_ci(dm_in const char *pcStr, dm_in const char *pcPrefix)
+{
+  size_t uI = 0u;
+  if ((NULL == pcStr) || (NULL == pcPrefix))
+    return DM_FALSE;
+  for (uI = 0u; '\0' != pcPrefix[uI]; uI++)
+  {
+    if (bf__tool_ascii_lower(pcStr[uI]) != bf__tool_ascii_lower(pcPrefix[uI]))
+      return DM_FALSE;
+  }
+  return DM_TRUE;
+}
+
+int bf_biz_tool_normalize_file_uri(dm_in const char *pcIn, dm_out char *pcOut, dm_in size_t uCap)
+{
+  const char *pcP = NULL;
+  char acDec[BF_TOOL_PATH_CAP];
+  size_t uOut = 0u;
+  const char *pcNormSrc = NULL;
+
+  if ((NULL != pcOut) && (uCap > 0u))
+    pcOut[0] = '\0';
+  if ((NULL == pcIn) || ('\0' == pcIn[0]) || (NULL == pcOut) || (uCap < 2u))
+    return DM_INVALID;
+  if (DM_FALSE == bf__tool_starts_with_ci(pcIn, "file://"))
+  {
+    bf_str_copy(pcOut, uCap, pcIn);
+    return DM_OK;
+  }
+  pcP = pcIn + 7u;
+  if (DM_TRUE == bf__tool_starts_with_ci(pcP, "localhost/"))
+    pcP += 9u; /* 保留前导 '/' */
+  else if ('/' != pcP[0])
+    return BF_TOOL_E_PATH_ESCAPE; /* 禁止非 localhost 远端 host authority */
+
+  while (('\0' != *pcP) && ('?' != *pcP) && ('#' != *pcP))
+  {
+    if ((uOut + 1u) >= sizeof(acDec))
+      return DM_OVERFLOW;
+    if ('%' == *pcP)
+    {
+      int iHi = bf__tool_hex_nibble(pcP[1]);
+      int iLo = (iHi >= 0) ? bf__tool_hex_nibble(pcP[2]) : -1;
+      unsigned char ucByte = 0u;
+      if ((iHi < 0) || (iLo < 0))
+        return BF_TOOL_E_PATH_ESCAPE;
+      ucByte = (unsigned char)((iHi << 4) | iLo);
+      if (0u == ucByte)
+        return BF_TOOL_E_PATH_ESCAPE; /* 拒绝 %00 NUL 注入 */
+      acDec[uOut++] = (char)ucByte;
+      pcP += 3u;
+    }
+    else
+    {
+      acDec[uOut++] = *pcP++;
+    }
+  }
+  acDec[uOut] = '\0';
+  if (0u == uOut)
+    return BF_TOOL_E_PATH_ESCAPE;
+
+  pcNormSrc = acDec;
+  /* Windows 盘符 URI: file:///C:/foo -> C:/foo */
+  if (('/' == acDec[0]) && (0 != isalpha((unsigned char)acDec[1])) && (':' == acDec[2]) &&
+      (('\0' == acDec[3]) || ('/' == acDec[3]) || ('\\' == acDec[3])))
+  {
+    pcNormSrc = acDec + 1u;
+  }
+  return dm_fs_path_normalize(pcNormSrc, pcOut, uCap);
+}
+
+static void bf__tool_extract_ext(dm_in const char *pcPath, dm_out char *pcExt, dm_in size_t uCap)
+{
+  const char *pcBase = pcPath;
+  const char *pcS1 = NULL;
+  const char *pcS2 = NULL;
+  const char *pcDot = NULL;
+  size_t uI = 0u;
+
+  pcExt[0] = '\0';
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+    return;
+  pcS1 = strrchr(pcPath, '/');
+  pcS2 = strrchr(pcPath, '\\');
+  if ((NULL != pcS2) && ((NULL == pcS1) || (pcS2 > pcS1)))
+    pcS1 = pcS2;
+  if (NULL != pcS1)
+    pcBase = pcS1 + 1;
+  pcDot = strrchr(pcBase, '.');
+  if ((NULL == pcDot) || (pcDot == pcBase) || ('\0' == pcDot[1]))
+    return;
+  pcDot++;
+  for (uI = 0u; ('\0' != pcDot[uI]) && ((uI + 1u) < uCap); uI++)
+    pcExt[uI] = bf__tool_ascii_lower(pcDot[uI]);
+  pcExt[uI] = '\0';
+}
+
+static const char *bf__tool_mime_from_ext(dm_in const char *pcExt)
+{
+  static const struct
+  {
+    const char *pcExt;
+    const char *pcMime;
+  } s_astMap[] = {
+      {"png", "image/png"},
+      {"jpg", "image/jpeg"},
+      {"jpeg", "image/jpeg"},
+      {"gif", "image/gif"},
+      {"webp", "image/webp"},
+      {"svg", "image/svg+xml"},
+      {"bmp", "image/bmp"},
+      {"ico", "image/x-icon"},
+      {"avif", "image/avif"},
+      {"pdf", "application/pdf"},
+      {"html", "text/html; charset=utf-8"},
+      {"htm", "text/html; charset=utf-8"},
+      {"css", "text/css; charset=utf-8"},
+      {"xml", "application/xml; charset=utf-8"},
+      {"mp4", "video/mp4"},
+      {"mov", "video/quicktime"},
+      {"webm", "video/webm"},
+      {"mp3", "audio/mpeg"},
+      {"m4a", "audio/mp4"},
+      {"ogg", "audio/ogg"},
+      {"wav", "audio/wav"},
+      {"json", "application/json; charset=utf-8"},
+      {"md", "text/plain; charset=utf-8"},
+      {"txt", "text/plain; charset=utf-8"},
+      {"csv", "text/plain; charset=utf-8"},
+      {"log", "text/plain; charset=utf-8"},
+      {"yaml", "text/plain; charset=utf-8"},
+      {"yml", "text/plain; charset=utf-8"},
+      {"toml", "text/plain; charset=utf-8"},
+      {"c", "text/plain; charset=utf-8"},
+      {"h", "text/plain; charset=utf-8"},
+      {"py", "text/plain; charset=utf-8"},
+      {"js", "text/plain; charset=utf-8"},
+      {"ts", "text/plain; charset=utf-8"},
+  };
+  size_t uI = 0u;
+  if ((NULL == pcExt) || ('\0' == pcExt[0]))
+    return "application/octet-stream";
+  for (uI = 0u; uI < (sizeof(s_astMap) / sizeof(s_astMap[0])); uI++)
+  {
+    if (0 == strcmp(pcExt, s_astMap[uI].pcExt))
+      return s_astMap[uI].pcMime;
+  }
+  return "application/octet-stream";
+}
+
+static bool_t bf__tool_mime_can_inline(dm_in const char *pcMime)
+{
+  if ((NULL == pcMime) || ('\0' == pcMime[0]))
+    return DM_FALSE;
+  if ((0 == strncmp(pcMime, "image/", 6u)) || (0 == strncmp(pcMime, "text/", 5u)) ||
+      (0 == strncmp(pcMime, "application/pdf", 15u)) ||
+      (0 == strncmp(pcMime, "application/json", 16u)) ||
+      (0 == strncmp(pcMime, "application/xml", 15u)) || (0 == strncmp(pcMime, "video/mp4", 9u)) ||
+      (0 == strncmp(pcMime, "video/webm", 10u)) || (0 == strncmp(pcMime, "video/quicktime", 15u)) ||
+      (0 == strncmp(pcMime, "audio/mpeg", 10u)) || (0 == strncmp(pcMime, "audio/mp4", 9u)) ||
+      (0 == strncmp(pcMime, "audio/ogg", 9u)) || (0 == strncmp(pcMime, "audio/wav", 9u)))
+    return DM_TRUE;
+  return DM_FALSE;
+}
+
+void bf_biz_tool_fill_media_meta(dm_in const char *pcNameOrPath, dm_in const char *pcMimeOpt,
+                                 dm_in const char *pcTokenOpt, dm_in const char *pcLocalDeviceID,
+                                 dm_in const char *pcSourceDeviceOpt, dm_in bool_t bFileIsLocal,
+                                 dm_out bf_tool_media_meta_st *pstOut)
+{
+  const char *pcLocal =
+      ((NULL != pcLocalDeviceID) && ('\0' != pcLocalDeviceID[0])) ? pcLocalDeviceID : "local";
+  const char *pcSrc = pcLocal;
+  bool_t bSameDev = DM_TRUE;
+
+  if (NULL == pstOut)
+    return;
+  memset(pstOut, 0, sizeof(*pstOut));
+  bf__tool_extract_ext(pcNameOrPath, pstOut->acFileExt, sizeof(pstOut->acFileExt));
+  if ((NULL != pcMimeOpt) && ('\0' != pcMimeOpt[0]) &&
+      (0 != strcmp(pcMimeOpt, "application/octet-stream")))
+    bf_str_copy(pstOut->acMimeType, sizeof(pstOut->acMimeType), pcMimeOpt);
+  else
+    bf_str_copy(pstOut->acMimeType, sizeof(pstOut->acMimeType),
+                bf__tool_mime_from_ext(pstOut->acFileExt));
+
+  pstOut->bCanInlinePreview = bf__tool_mime_can_inline(pstOut->acMimeType);
+  if ((NULL != pcTokenOpt) && ('\0' != pcTokenOpt[0]))
+  {
+    (void)snprintf(pstOut->acPreviewUrl, sizeof(pstOut->acPreviewUrl), "/file/%s", pcTokenOpt);
+    if (0 == strncmp(pstOut->acMimeType, "image/", 6u))
+      (void)snprintf(pstOut->acThumbUrl, sizeof(pstOut->acThumbUrl), "/file/%s?thumb=1",
+                     pcTokenOpt);
+  }
+  if ((NULL != pcSourceDeviceOpt) && ('\0' != pcSourceDeviceOpt[0]) &&
+      (0 != strcmp(pcSourceDeviceOpt, "local")) && (0 != strcmp(pcSourceDeviceOpt, pcLocal)))
+  {
+    pcSrc = pcSourceDeviceOpt;
+    bSameDev = DM_FALSE;
+  }
+  bf_str_copy(pstOut->acSourceDeviceID, sizeof(pstOut->acSourceDeviceID), pcSrc);
+  pstOut->bIsLocal = ((DM_TRUE == bSameDev) && (DM_TRUE == bFileIsLocal)) ? DM_TRUE : DM_FALSE;
+}
+
+/* ======================== Train-3 Option A: Preview 异步 DB 作业 ======================== */
+
+typedef struct bf__prev_stage_ctx
+{
+  char acResolvedPath[BF_TOOL_PATH_CAP];
+  char acSha256[65];
+  char acMimeHint[96];
+  char acLocalDeviceID[64];
+  bf_tool_preview_stage_done_cb pfDone;
+  void *pvUser;
+} bf__prev_stage_ctx_st;
+
+static int bf__prev_stage_db_work(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bf__prev_stage_ctx_st *pstC = (bf__prev_stage_ctx_st *)pvUser;
+  if ((NULL == pstDb) || (NULL == pstC))
+    return DM_INVALID;
+  return blob_index_ensure_local_file_db(
+      pstDb, pstC->acResolvedPath, ('\0' != pstC->acSha256[0]) ? pstC->acSha256 : NULL,
+      pstC->acMimeHint, pstC->acLocalDeviceID, pstC->acSha256, sizeof(pstC->acSha256));
+}
+
+static void bf__prev_stage_db_done(dm_in int iRc, dm_io void *pvUser)
+{
+  bf__prev_stage_ctx_st *pstC = (bf__prev_stage_ctx_st *)pvUser;
+  if (NULL == pstC)
+    return;
+  if (NULL != pstC->pfDone)
+    pstC->pfDone(iRc, pstC->acSha256, pstC->pvUser);
+  dm_free_tag(pstC);
+}
+
+int bf_biz_tool_preview_stage_blob_async(dm_in const char *pcResolvedPath,
+                                         dm_in const char *pcShaOpt, dm_in const char *pcMimeHint,
+                                         dm_in const char *pcLocalDeviceID,
+                                         dm_in bf_tool_preview_stage_done_cb pfDone,
+                                         dm_io void *pvUser)
+{
+  bf__prev_stage_ctx_st *pstC = NULL;
+  int iRc = DM_OK;
+  if ((NULL == pcResolvedPath) || ('\0' == pcResolvedPath[0]) || (NULL == pfDone))
+    return DM_INVALID;
+  pstC = (bf__prev_stage_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstC)
+    return DM_ALLOC;
+  bf_str_copy(pstC->acResolvedPath, sizeof(pstC->acResolvedPath), pcResolvedPath);
+  if (NULL != pcShaOpt)
+    bf_str_copy(pstC->acSha256, sizeof(pstC->acSha256), pcShaOpt);
+  if (NULL != pcMimeHint)
+    bf_str_copy(pstC->acMimeHint, sizeof(pstC->acMimeHint), pcMimeHint);
+  if (NULL != pcLocalDeviceID)
+    bf_str_copy(pstC->acLocalDeviceID, sizeof(pstC->acLocalDeviceID), pcLocalDeviceID);
+  pstC->pfDone = pfDone;
+  pstC->pvUser = pvUser;
+  iRc = dm_db_submit(bf__prev_stage_db_work, bf__prev_stage_db_done, pstC);
+  if (DM_OK != iRc)
+    dm_free_tag(pstC);
+  return iRc;
+}
+
+typedef struct bf__prev_res_ctx
+{
+  bf_tool_preview_resolve_req_st stReq;
+  bf_tool_preview_resolve_res_st stRes;
+  bf_tool_preview_resolve_done_cb pfDone;
+  void *pvUser;
+} bf__prev_res_ctx_st;
+
+static const char *bf__prev_res_base(dm_in const char *pcPath)
+{
+  const char *pcS1 = (NULL != pcPath) ? strrchr(pcPath, '/') : NULL;
+  const char *pcS2 = (NULL != pcPath) ? strrchr(pcPath, '\\') : NULL;
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+    return "";
+  if ((NULL != pcS2) && ((NULL == pcS1) || (pcS2 > pcS1)))
+    pcS1 = pcS2;
+  return (NULL != pcS1) ? (pcS1 + 1) : pcPath;
+}
+
+static int bf__prev_res_db_work(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bf__prev_res_ctx_st *pstC = (bf__prev_res_ctx_st *)pvUser;
+  bf_tool_preview_resolve_req_st *pstReq = &pstC->stReq;
+  bf_tool_preview_resolve_res_st *pstRes = &pstC->stRes;
+  int iAttachRc = DM_OK;
+
+  pstRes->i64ProjID = pstReq->i64ProjID;
+  pstRes->i64BotID = pstReq->i64BotID;
+  bf_str_copy(pstRes->acFilePath, sizeof(pstRes->acFilePath), pstReq->acFilePath);
+  bf_str_copy(pstRes->acSha256, sizeof(pstRes->acSha256), pstReq->acSha256);
+  bf_str_copy(pstRes->acMimeHint, sizeof(pstRes->acMimeHint), pstReq->acMimeHint);
+  bf_str_copy(pstRes->acFileName, sizeof(pstRes->acFileName), pstReq->acFileName);
+  bf_str_copy(pstRes->acBotUid, sizeof(pstRes->acBotUid), pstReq->acBotUid);
+
+  if ((DM_TRUE == pstReq->bStageBlob) && ('\0' != pstReq->acBotUid[0]))
+  {
+    int64 i64ResBot = bf_chat_bot_find_id_by_uid_db(pstDb, pstReq->acBotUid);
+    int64 i64BotProj = 0;
+    if ((i64ResBot <= 0) ||
+        (DM_OK != bf_chat_bot_get_rturn_meta_db(pstDb, i64ResBot, &i64BotProj, NULL, 0u, NULL, 0u)))
+      return DM_NOT_FOUND;
+    if (('\0' != pstReq->acProjUid[0]) && (pstRes->i64ProjID > 0) &&
+        (i64BotProj != pstRes->i64ProjID))
+      return DM_PERM;
+    pstRes->i64BotID = i64ResBot;
+    pstRes->i64ProjID = i64BotProj;
+  }
+  if (pstReq->i64AttachID > 0)
+  {
+    iAttachRc = bf_biz_tool_attach_get_by_id_db(pstDb, pstReq->i64AttachID, &pstRes->stAttach);
+    if (DM_OK == iAttachRc)
+    {
+      if ((pstRes->i64ProjID > 0) && (pstRes->stAttach.i64ProjID > 0) &&
+          (pstRes->stAttach.i64ProjID != pstRes->i64ProjID))
+        return DM_PERM;
+      if ('\0' == pstRes->acFilePath[0])
+        bf_str_copy(pstRes->acFilePath, sizeof(pstRes->acFilePath), pstRes->stAttach.acFilePath);
+      if (pstRes->i64ProjID <= 0)
+        pstRes->i64ProjID = pstRes->stAttach.i64ProjID;
+      if (('\0' == pstRes->acSha256[0]) && ('\0' != pstRes->stAttach.acSha256[0]))
+        bf_str_copy(pstRes->acSha256, sizeof(pstRes->acSha256), pstRes->stAttach.acSha256);
+      if (('\0' == pstRes->acMimeHint[0]) && ('\0' != pstRes->stAttach.acMimeType[0]))
+        bf_str_copy(pstRes->acMimeHint, sizeof(pstRes->acMimeHint), pstRes->stAttach.acMimeType);
+      if (('\0' == pstRes->acFileName[0]) && ('\0' != pstRes->stAttach.acFilePath[0]))
+        bf_str_copy(pstRes->acFileName, sizeof(pstRes->acFileName),
+                    bf__prev_res_base(pstRes->stAttach.acFilePath));
+    }
+  }
+  if ((pstRes->i64ProjID <= 0) && (pstReq->i64ConvID > 0))
+  {
+    int64 i64ConvProj = bf_chat_conv_get_proj_id_db(pstDb, pstReq->i64ConvID);
+    if (i64ConvProj > 0)
+      pstRes->i64ProjID = i64ConvProj;
+  }
+  if ((pstRes->i64BotID > 0) && ('\0' == pstRes->acBotUid[0]))
+    (void)bf_chat_bot_get_uid_db(pstDb, pstRes->i64BotID, pstRes->acBotUid,
+                                 sizeof(pstRes->acBotUid));
+  if ((pstRes->i64ProjID > 0) && ((pstRes->i64BotID <= 0) || (DM_TRUE == pstReq->bStageBlob)))
+  {
+    int64 i64ScopeConv = (DM_TRUE == pstReq->bStageBlob) ? 0 : pstReq->i64ConvID;
+    (void)bf_chat_list_scope_bots_db(pstDb, pstRes->i64ProjID, i64ScopeConv, pstRes->ai64ScopeBots,
+                                     pstRes->aacScopeBotUids, BF_TOOL_PREV_SCOPE_BOTS_MAX,
+                                     &pstRes->u32ScopeBotCnt);
+  }
+  if (('\0' == pstRes->acSha256[0]) && ('\0' != pstRes->acFilePath[0]))
+  {
+    (void)bf_biz_tool_attach_find_sha_by_path_db(pstDb, pstRes->acFilePath, pstRes->acSha256,
+                                                 sizeof(pstRes->acSha256));
+  }
+  if ('\0' != pstRes->acSha256[0])
+  {
+    char acBlobMime[96];
+    memset(acBlobMime, 0, sizeof(acBlobMime));
+    (void)blob_index_resolve_local_path_db(pstDb, pstRes->acSha256, pstRes->acBlobFallbackPath,
+                                           sizeof(pstRes->acBlobFallbackPath), acBlobMime,
+                                           sizeof(acBlobMime));
+    if ((('\0' == pstRes->acMimeHint[0]) ||
+         (0 == strcmp(pstRes->acMimeHint, "application/octet-stream"))) &&
+        ('\0' != acBlobMime[0]) && (0 != strcmp(acBlobMime, "application/octet-stream")))
+    {
+      bf_str_copy(pstRes->acMimeHint, sizeof(pstRes->acMimeHint), acBlobMime);
+    }
+  }
+  if (('\0' != pstRes->acFilePath[0]) || ('\0' != pstRes->acBlobFallbackPath[0]))
+    return DM_OK;
+  return (DM_OK != iAttachRc) ? iAttachRc : DM_NOT_FOUND;
+}
+
+static void bf__prev_res_db_done(dm_in int iRc, dm_io void *pvUser)
+{
+  bf__prev_res_ctx_st *pstC = (bf__prev_res_ctx_st *)pvUser;
+  if (NULL == pstC)
+    return;
+  if (NULL != pstC->pfDone)
+    pstC->pfDone(iRc, &pstC->stRes, pstC->pvUser);
+  dm_free_tag(pstC);
+}
+
+int bf_biz_tool_preview_resolve_attach_async(dm_in const bf_tool_preview_resolve_req_st *pstReq,
+                                             dm_in bf_tool_preview_resolve_done_cb pfDone,
+                                             dm_io void *pvUser)
+{
+  bf__prev_res_ctx_st *pstC = NULL;
+  int iRc = DM_OK;
+  if ((NULL == pstReq) || (NULL == pfDone))
+    return DM_INVALID;
+  pstC = (bf__prev_res_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstC)
+    return DM_ALLOC;
+  pstC->stReq = *pstReq;
+  pstC->pfDone = pfDone;
+  pstC->pvUser = pvUser;
+  iRc = dm_db_submit(bf__prev_res_db_work, bf__prev_res_db_done, pstC);
+  if (DM_OK != iRc)
+    dm_free_tag(pstC);
+  return iRc;
 }

@@ -13,7 +13,7 @@
 #include "bf_biz_chat_priv.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/workspace/bf_biz_workspace.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_dfx_log.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
@@ -21,7 +21,6 @@
 #include <dm.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <ctype.h>
 #include <stdio.h>

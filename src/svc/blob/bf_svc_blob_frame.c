@@ -723,3 +723,20 @@ void blob_peer_sweep_idle(void)
     }
   }
 }
+
+void blob_peer_reset_all(void)
+{
+  uint32 u32I = 0u;
+
+  for (u32I = 0u; u32I < BF_BLOB__PEER_SESS_MAX; u32I++)
+  {
+    if (DM_TRUE == g_astBlobPeerSess[u32I].bUsed)
+    {
+      if (DM_TRUE == g_stBlob.bInit)
+      {
+        blob_upload_cleanup(g_astBlobPeerSess[u32I].u32OwnerID, DM_TRUE);
+      }
+      memset(&g_astBlobPeerSess[u32I], 0, sizeof(g_astBlobPeerSess[u32I]));
+    }
+  }
+}

@@ -28,7 +28,7 @@
 #define DM__FS_WIN_TOK_BUF_BYTES 512u
 #endif
 
-#define DM__FS_PATH_MAX 1024u
+#define DM__FS_PATH_MAX DM_FS_PATH_MAX
 #define DM__FS_MAX_DEPTH 64u
 #define DM__FS_READ_DEFAULT_MAX ((size_t)64u * 1024u * 1024u)
 #define DM__FS_READ_CHUNK 16384u

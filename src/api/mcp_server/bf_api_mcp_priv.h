@@ -46,6 +46,7 @@ typedef struct bf_mcp_call_ctx
   bf_mcp_tier_et eCallerTier; /* 0=worker, 1=foreman, 2=director (Tier-1 manager_bot_id) */
   uint32 u32VaultFillMask;    /* BF-715: 0=none, 1=term, 2=browser, 3=all */
   bool_t bAcceptSse;
+  char acBotName[128];
   char acRpcIDRaw[BF_MCP_ID_STR_CAP]; /* 已格式化好的 JSON id 字面量（如 "1" / "\"abc\"" / "null"）
                                        */
   const char *pcMethod;
@@ -145,8 +146,6 @@ bool_t bf_mcp__require_tier(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in bf_mcp
 bool_t bf_mcp__reject_vault_perm_arg(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                      dm_in const dm_json_val_t *pstRoot,
                                      dm_in const char *pcToolName);
-bool_t bf_mcp__require_vault_fill(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in uint32 u32ReqBits,
-                                  dm_in bool_t bAnyBit, dm_in const char *pcToolName);
 void bf_mcp__audit_vault_fill(dm_in int64 i64ProjID, dm_in int64 i64BotID,
                               dm_in const char *pcAction, dm_in const char *pcSummary,
                               dm_in const char *pcNote);
@@ -156,6 +155,10 @@ void bf_mcp__tool_sched_delete(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                dm_in const dm_json_val_t *pstRoot);
 void bf_mcp__dispatch_tool_call(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                 dm_in const char *pcToolName, dm_in const dm_json_val_t *pstRoot);
+bool_t bf_mcp__args_key_val_char(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in const char *pcKey,
+                                 dm_out char *pcFirstCharOut);
+void bf_mcp__tool_set_managed_devices(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                      dm_in const dm_json_val_t *pstRoot);
 bool_t bf_mcp__dispatch_chat_collab(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                     dm_in const char *pcToolName,
                                     dm_in const dm_json_val_t *pstRoot);
@@ -180,6 +183,8 @@ void bf_mcp__sched_bot_reset(void);
 void bf_mcp__term_waits_clear(void);
 void bf_mcp__term_waits_drop_conn(dm_in dm_conn_id_t u64ConnID);
 void bf_mcp__browser_cdp(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                         dm_in const dm_json_val_t *pstRoot);
+void bf_mcp__browser_act(dm_in const bf_mcp_call_ctx_st *pstCtx,
                          dm_in const dm_json_val_t *pstRoot);
 void bf_mcp__cdp_waits_clear(void);
 void bf_mcp__cdp_waits_drop_conn(dm_in dm_conn_id_t u64ConnID);
@@ -259,5 +264,31 @@ int bf_mcp__chat_attach_ingest_async(dm_in int64 i64ProjID, dm_in int64 i64BotID
                                      dm_in bf_mcp_attach_ingest_done_cb pfDone, dm_io void *pvUser);
 void bf_mcp__chat_attach_finalize_pins(dm_io bf_mcp_attach_ingested_st *pstIng, dm_in int iSendRc);
 void bf_mcp__chat_attach_ingested_free(dm_io bf_mcp_attach_ingested_st *pstIng);
+
+/* BF-750 / BF-683 / BF-701: 跨机执行、密码箱代执与运行期授权卡等待桥（bf_api_mcp_exec_vault.c） */
+void bf_mcp__tool_exec_remote(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                              dm_in const dm_json_val_t *pstRoot);
+void bf_mcp__tool_sec_vault_run(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                dm_in const dm_json_val_t *pstRoot);
+void bf_mcp__tool_sec_vault_request_access(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                           dm_in const dm_json_val_t *pstRoot);
+void bf_mcp__vault_autofill_exec_now(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                     dm_in const char *pcRefID, dm_in const char *pcOrigin,
+                                     dm_in const char *pcUrl, dm_in const char *pcSel,
+                                     dm_in uint32 u32TmoMs);
+void bf_mcp__vault_autofill_request_card(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                         dm_in const char *pcRefID, dm_in const char *pcOrigin,
+                                         dm_in const char *pcUrl, dm_in const char *pcSel,
+                                         dm_in uint32 u32TmoMs);
+void bf_mcp__vault_term_secret_exec_now(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                        dm_in uint32 u32TermID, dm_in const char *pcRefID,
+                                        dm_in bool_t bAppendNl);
+void bf_mcp__vault_term_secret_request_card(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                            dm_in uint32 u32TermID, dm_in const char *pcRefID,
+                                            dm_in bool_t bAppendNl);
+void bf_mcp__fill_bot_name(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_out char *pcOut,
+                           dm_in size_t uCap);
+void bf_mcp__exec_vault_drop_conn(dm_in dm_conn_id_t u64ConnID);
+void bf_mcp__exec_vault_clear(void);
 
 #endif /* BF_API_MCP_PRIV_H */

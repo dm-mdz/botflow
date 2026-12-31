@@ -22,15 +22,26 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$Version = "3.0.0",
+    [string]$Version = "",
+    [string]$PackageLabel = "",
+    [string]$BranchRef = "",
+    [string]$Mode = "",
+    [int]$RcNum = 1,
+    [switch]$ShortSha,
     [string]$StagingDir = "",
     [string]$OutDir = "",
     [string]$CoreBuildDir = "",
+    [string]$AfarHostBin = "",
+    [string]$AfarViewerBin = "",
+    [switch]$AllowMissingAfarViewer,
     [string]$ElectronDistDir = "",
     [string]$FingerprintCacheDir = "",
     [switch]$StageOnly,
     [switch]$SkipBuild,
     [switch]$SkipCoreBuild,
+    [switch]$FastPack,
+    [switch]$Clean,
+    [switch]$SkipUiBuild,
     [switch]$AllowZipStage2Fallback,
     [string]$NsisBin = "makensis.exe",
     [string]$PythonBin = "python"
@@ -38,6 +49,14 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+$EffectiveFastPack = $FastPack.IsPresent -or ($env:BOTFLOW_FAST_PACK -eq "1")
+$EffectiveSkipUiBuild = $SkipUiBuild.IsPresent -or ($env:BOTFLOW_SKIP_UI_BUILD -eq "1")
+$script:SwTotal = [System.Diagnostics.Stopwatch]::StartNew()
+$script:SecCore = 0.0
+$script:SecUi = 0.0
+$script:SecNsis = 0.0
+$script:SecVerify = 0.0
 
 function Resolve-AbsPath([string]$RawPath) {
     if ([System.IO.Path]::IsPathRooted($RawPath)) {
@@ -67,6 +86,12 @@ if ([string]::IsNullOrWhiteSpace($CoreBuildDir)) {
 $StagingDir = Resolve-AbsPath -RawPath $StagingDir
 $OutDir = Resolve-AbsPath -RawPath $OutDir
 $CoreBuildDir = Resolve-AbsPath -RawPath $CoreBuildDir
+if (-not [string]::IsNullOrWhiteSpace($AfarHostBin)) {
+    $AfarHostBin = Resolve-AbsPath -RawPath $AfarHostBin
+}
+if (-not [string]::IsNullOrWhiteSpace($AfarViewerBin)) {
+    $AfarViewerBin = Resolve-AbsPath -RawPath $AfarViewerBin
+}
 if (-not [string]::IsNullOrWhiteSpace($ElectronDistDir)) {
     $ElectronDistDir = Resolve-AbsPath -RawPath $ElectronDistDir
 }
@@ -174,6 +199,85 @@ function Test-NoForbiddenMingwDlls([string]$ExePath) {
     Write-Step "DLL & PE-x64 check PASS: $ExePath"
 }
 
+function Test-AfarViewerNoBannedDlls([string]$ExePath) {
+    if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
+        Fail-Build "BE-AUD-04 afar-viewer.exe missing for PE import ban check: $ExePath"
+    }
+
+    $peInfo = Get-PeHeaderInfo -ExePath $ExePath
+    if ($peInfo.Machine -ne 0x8664) {
+        Fail-Build "BE-AUD-04 PE COFF Machine mismatch in '$ExePath': got 0x$($peInfo.Machine.ToString('X4')), expected 0x8664 (pe-x86-64)."
+    }
+
+    # Resolve PE import inspector fail-closed: llvm-objdump -> objdump -> dumpbin
+    $inspectorTool = $null
+    $inspectorKind = ""
+    foreach ($cand in @(
+        @{ Kind = "objdump"; Name = "llvm-objdump"; Fallback = "C:\msys64\ucrt64\bin\llvm-objdump.exe" },
+        @{ Kind = "objdump"; Name = "objdump";      Fallback = "C:\msys64\ucrt64\bin\objdump.exe" },
+        @{ Kind = "dumpbin"; Name = "dumpbin";      Fallback = "" }
+    )) {
+        $cmd = Get-Command $cand.Name -ErrorAction SilentlyContinue
+        if ($null -ne $cmd) {
+            $inspectorTool = $cmd.Source
+            $inspectorKind = $cand.Kind
+            break
+        }
+        if (-not [string]::IsNullOrWhiteSpace($cand.Fallback) -and (Test-Path -LiteralPath $cand.Fallback -PathType Leaf)) {
+            $inspectorTool = $cand.Fallback
+            $inspectorKind = $cand.Kind
+            break
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($inspectorTool)) {
+        Fail-Build "BE-AUD-04 cannot verify PE imports of '$ExePath': none of llvm-objdump, objdump, or dumpbin found on PATH."
+    }
+
+    $outLines = if ($inspectorKind -eq "dumpbin") {
+        & $inspectorTool /imports $ExePath 2>$null
+    } else {
+        & $inspectorTool -p $ExePath 2>$null
+    }
+    if ($LASTEXITCODE -ne 0) {
+        Fail-Build "BE-AUD-04 PE import inspection failed ($inspectorTool) on '$ExePath' (exit=$LASTEXITCODE)."
+    }
+
+    $bannedPattern = '(?i)(webview2loader|webkit|javascriptcore|libgcc_s|libstdc\+\+|libwinpthread|^qt[0-9]|^libqt[0-9])'
+    $bannedHits = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+    foreach ($line in $outLines) {
+        $dllName = ""
+        if ($inspectorKind -eq "dumpbin") {
+            if ($line -match '^\s+(\S+\.dll)\s*$') { $dllName = $Matches[1].Trim() }
+        } else {
+            if ($line -match 'DLL Name:\s*(\S+)') { $dllName = $Matches[1].Trim() }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($dllName) -and ($dllName -match $bannedPattern)) {
+            [void]$bannedHits.Add($dllName)
+        }
+    }
+
+    # Secondary raw PE scan + adjacent side-by-side DLL check
+    $latin1 = [System.Text.Encoding]::GetEncoding(28591).GetString($peInfo.RawBytes).ToLowerInvariant()
+    $rawBannedTokens = @("webview2loader.dll", "libwebkit", "javascriptcore", "libgcc_s_seh-1.dll", "libwinpthread-1.dll", "libstdc++-6.dll")
+    foreach ($tok in $rawBannedTokens) {
+        if ($latin1.Contains($tok)) {
+            [void]$bannedHits.Add($tok)
+        }
+        if ($tok.EndsWith(".dll")) {
+            $sideBySide = Join-Path (Split-Path -Parent $ExePath) $tok
+            if (Test-Path -LiteralPath $sideBySide) {
+                [void]$bannedHits.Add($tok)
+            }
+        }
+    }
+
+    if ($bannedHits.Count -gt 0) {
+        $joined = ($bannedHits | Sort-Object) -join ", "
+        Fail-Build "BE-AUD-04 banned DLL dependency detected in '$ExePath': $joined (WebView2Loader, WebKit, JavaScriptCore, MinGW runtime, and Qt are forbidden)."
+    }
+    Write-Step "BE-AUD-04 PE banned-DLL check PASS (WebView2Loader/WebKit/MinGW=0 via $(Split-Path -Leaf $inspectorTool)): $ExePath"
+}
+
 function Test-GuiSubsystemNoConsole([string]$GuiExePath) {
     if (-not (Test-Path -LiteralPath $GuiExePath)) {
         if ($StageOnly) {
@@ -204,12 +308,14 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 
 public static class BotFlowPeIconTool
 {
     private const uint LOAD_LIBRARY_AS_DATAFILE = 0x00000002;
     private static readonly IntPtr RT_ICON = new IntPtr(3);
     private static readonly IntPtr RT_GROUP_ICON = new IntPtr(14);
+    private static readonly IntPtr RT_VERSION = new IntPtr(16);
     private const ushort LANG_EN_US = 1033;
 
     private delegate bool EnumResNameProc(IntPtr hModule, IntPtr lpszType, IntPtr lpszName, IntPtr lParam);
@@ -463,36 +569,8 @@ public static class BotFlowPeIconTool
         bool committed = false;
         try
         {
-            foreach (ResId g in oldGroups)
-            {
-                IntPtr p = g.IsInt ? new IntPtr(g.IntId) : Marshal.StringToHGlobalUni(g.StrName);
-                try
-                {
-                    if (!DeleteResourceW(hUpd, RT_GROUP_ICON, p, g.Lang, IntPtr.Zero, 0))
-                    {
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "DeleteResourceW failed for RT_GROUP_ICON");
-                    }
-                }
-                finally
-                {
-                    if (!g.IsInt && p != IntPtr.Zero) Marshal.FreeHGlobal(p);
-                }
-            }
-            foreach (ResId ic in oldIcons)
-            {
-                IntPtr p = ic.IsInt ? new IntPtr(ic.IntId) : Marshal.StringToHGlobalUni(ic.StrName);
-                try
-                {
-                    if (!DeleteResourceW(hUpd, RT_ICON, p, ic.Lang, IntPtr.Zero, 0))
-                    {
-                        throw new Win32Exception(Marshal.GetLastWin32Error(), "DeleteResourceW failed for RT_ICON");
-                    }
-                }
-                finally
-                {
-                    if (!ic.IsInt && p != IntPtr.Zero) Marshal.FreeHGlobal(p);
-                }
-            }
+            DeleteResEntries(hUpd, RT_GROUP_ICON, oldGroups, "RT_GROUP_ICON");
+            DeleteResEntries(hUpd, RT_ICON, oldIcons, "RT_ICON");
 
             byte[] grp = new byte[6 + frames.Count * 14];
             grp[0] = 0; grp[1] = 0;
@@ -603,9 +681,86 @@ public static class BotFlowPeIconTool
             FreeLibrary(hMod);
         }
     }
+
+    private static void DeleteResEntries(IntPtr hUpd, IntPtr resType, List<ResId> entries, string label) {
+        foreach (ResId e in entries) {
+            IntPtr p = e.IsInt ? new IntPtr(e.IntId) : Marshal.StringToHGlobalUni(e.StrName);
+            try { if (!DeleteResourceW(hUpd, resType, p, e.Lang, IntPtr.Zero, 0)) throw new Win32Exception(Marshal.GetLastWin32Error(), "DeleteResourceW failed for " + label); }
+            finally { if (!e.IsInt && p != IntPtr.Zero) Marshal.FreeHGlobal(p); }
+        }
+    }
+
+    private static byte[] BuildVerBlock(string key, ushort wType, byte[] val, ushort wValLen, List<byte[]> children) {
+        using (MemoryStream ms = new MemoryStream()) using (BinaryWriter bw = new BinaryWriter(ms)) {
+            bw.Write((ushort)0); bw.Write(wValLen); bw.Write(wType); bw.Write(Encoding.Unicode.GetBytes(key + "\0"));
+            while ((ms.Position & 3) != 0) bw.Write((byte)0);
+            if (val != null && val.Length > 0) bw.Write(val);
+            if (children != null) foreach (byte[] ch in children) { while ((ms.Position & 3) != 0) bw.Write((byte)0); bw.Write(ch); }
+            byte[] buf = ms.ToArray(); byte[] lenB = BitConverter.GetBytes((ushort)buf.Length); buf[0] = lenB[0]; buf[1] = lenB[1];
+            return buf;
+        }
+    }
+
+    public static byte[] BuildVersionInfoBytes(string productName, string fileDesc, string fileVer, string prodVer, string companyName) {
+        string[] segs = prodVer.Split('-')[0].Split('.'); ushort[] v = new ushort[4];
+        for (int i = 0; i < 4 && i < segs.Length; i++) ushort.TryParse(segs[i], out v[i]);
+        byte[] ffi = new byte[52];
+        using (BinaryWriter bw = new BinaryWriter(new MemoryStream(ffi))) {
+            bw.Write(0xFEEF04BDu); bw.Write(0x00010000u);
+            bw.Write(((uint)v[0] << 16) | v[1]); bw.Write(((uint)v[2] << 16) | v[3]);
+            bw.Write(((uint)v[0] << 16) | v[1]); bw.Write(((uint)v[2] << 16) | v[3]);
+            bw.Write(0x0000003Fu); bw.Write(0u); bw.Write(0x00040004u); bw.Write(0x00000001u); bw.Write(0u); bw.Write(0u); bw.Write(0u);
+        }
+        string[,] pairs = new[,] { {"CompanyName", companyName}, {"FileDescription", fileDesc}, {"FileVersion", fileVer}, {"InternalName", productName}, {"OriginalFilename", productName + ".exe"}, {"ProductName", productName}, {"ProductVersion", prodVer} };
+        List<byte[]> strBlocks = new List<byte[]>(pairs.GetLength(0));
+        for (int i = 0; i < pairs.GetLength(0); i++) {
+            string val = pairs[i, 1];
+            strBlocks.Add(BuildVerBlock(pairs[i, 0], 1, Encoding.Unicode.GetBytes(val + "\0"), (ushort)(val.Length + 1), null));
+        }
+        byte[] sfi = BuildVerBlock("StringFileInfo", 1, null, 0, new List<byte[]> { BuildVerBlock("040904b0", 1, null, 0, strBlocks) });
+        byte[] vfi = BuildVerBlock("VarFileInfo", 1, null, 0, new List<byte[]> { BuildVerBlock("Translation", 0, new byte[] { 0x09, 0x04, 0xB0, 0x04 }, 4, null) });
+        return BuildVerBlock("VS_VERSION_INFO", 0, ffi, (ushort)ffi.Length, new List<byte[]> { sfi, vfi });
+    }
+
+    public static string StampVersionInfo(string exePath, string productName, string fileDesc, string fileVer, string prodVer, string companyName) {
+        List<ResId> oldVers;
+        IntPtr hMod = LoadLibraryExW(exePath, IntPtr.Zero, LOAD_LIBRARY_AS_DATAFILE);
+        if (hMod == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "LoadLibraryExW failed for " + exePath);
+        try { oldVers = EnumResEntries(hMod, RT_VERSION); } finally { FreeLibrary(hMod); }
+        byte[] verBytes = BuildVersionInfoBytes(productName, fileDesc, fileVer, prodVer, companyName);
+        IntPtr hUpd = BeginUpdateResourceW(exePath, false);
+        if (hUpd == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error(), "BeginUpdateResourceW failed for " + exePath);
+        bool committed = false;
+        try {
+            DeleteResEntries(hUpd, RT_VERSION, oldVers, "RT_VERSION");
+            if (!UpdateResourceW(hUpd, RT_VERSION, new IntPtr(1), LANG_EN_US, verBytes, (uint)verBytes.Length)) throw new Win32Exception(Marshal.GetLastWin32Error(), "UpdateResourceW failed for RT_VERSION #1");
+            if (!EndUpdateResourceW(hUpd, false)) throw new Win32Exception(Marshal.GetLastWin32Error(), "EndUpdateResourceW commit failed for " + exePath);
+            committed = true;
+            return string.Format("removed_versions={0} ProductName={1} FileVersion={2} ProductVersion={3} bytes={4}", oldVers.Count, productName, fileVer, prodVer, verBytes.Length);
+        } finally { if (!committed) EndUpdateResourceW(hUpd, true); }
+    }
 }
 '@
     Add-Type -TypeDefinition $csharp -Language CSharp -ErrorAction Stop
+}
+
+function Set-BotFlowPeVersion([string]$GuiExePath, [string]$AppVersion) {
+    if (-not (Test-Path -LiteralPath $GuiExePath -PathType Leaf)) { Fail-Build "Cannot stamp PE version; executable missing: $GuiExePath" }
+    Initialize-BotFlowPeIconType
+    $fileVer = if ((($AppVersion -split '-')[0].Split('.')).Count -ge 4) { $AppVersion } else { "$AppVersion.0" }
+    Write-Step "Stamping PE RT_VERSION (ProductName=BotFlow, FileVersion=$fileVer, ProductVersion=$AppVersion) into '$GuiExePath'..."
+    try { Write-Step "PE RT_VERSION stamp OK ($([BotFlowPeIconTool]::StampVersionInfo($GuiExePath, 'BotFlow', 'BotFlow', $fileVer, $AppVersion, 'BotFlow'))): $GuiExePath" }
+    catch { Fail-Build "Failed to stamp PE RT_VERSION into '$GuiExePath': $($_.Exception.Message)" }
+}
+
+function Test-BotFlowPeVersion([string]$GuiExePath, [string]$ExpectedVersion, [string]$StageLabel = "Stage-1", [string[]]$CleanupOnFail = @()) {
+    $fail = { param([string]$Msg) foreach ($p in $CleanupOnFail) { if (-not [string]::IsNullOrWhiteSpace($p) -and (Test-Path -LiteralPath $p)) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue } }; Fail-Build $Msg }
+    if (-not (Test-Path -LiteralPath $GuiExePath -PathType Leaf)) { & $fail "[$StageLabel] GUI executable missing for PE version verification: $GuiExePath" }
+    $fvi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($GuiExePath)
+    if ($fvi.ProductName -ne "BotFlow" -or $fvi.FileDescription -ne "BotFlow" -or $fvi.CompanyName -ne "BotFlow" -or [string]::IsNullOrWhiteSpace($fvi.ProductVersion) -or ($fvi.ProductVersion -notlike "*$ExpectedVersion*") -or [string]::IsNullOrWhiteSpace($fvi.FileVersion) -or ($fvi.FileVersion -notlike "$ExpectedVersion*")) {
+        & $fail "[$StageLabel] PE RT_VERSION mismatch on '$GuiExePath': ProductName='$($fvi.ProductName)' FileDescription='$($fvi.FileDescription)' CompanyName='$($fvi.CompanyName)' ProductVersion='$($fvi.ProductVersion)' FileVersion='$($fvi.FileVersion)' (expected BotFlow / $ExpectedVersion)"
+    }
+    Write-Step "[$StageLabel] PE RT_VERSION check PASS (ProductName=$($fvi.ProductName), ProductVersion=$($fvi.ProductVersion), FileVersion=$($fvi.FileVersion)): $GuiExePath"
 }
 
 function Set-BotFlowPeIcon([string]$GuiExePath, [string]$IcoPath) {
@@ -848,6 +1003,11 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
     $uiCacheHit = $false
 
     # 1. C Core (botflow-core.exe + botflow-cli.exe) with full static MinGW flags (zero DLL leakage)
+    $swCore = [System.Diagnostics.Stopwatch]::StartNew()
+    if ($Clean -and (Test-Path -LiteralPath $CoreBuildDir)) {
+        Write-Step "-Clean active: removing core build directory '$CoreBuildDir'..."
+        Remove-Item -LiteralPath $CoreBuildDir -Recurse -Force
+    }
     if ($useFpCache) {
         New-Item -ItemType Directory -Force -Path $coreCacheDir, $uiCacheDir | Out-Null
         & $PythonCmd $fpScript --repo $RepoRoot --os windows --arch x64 `
@@ -868,26 +1028,50 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
     } elseif ($SkipCoreBuild -and $null -ne $existingCore -and $null -ne $existingCli) {
         Write-Step "BF-709 -SkipCoreBuild active: reusing verified C11 binaries from $CoreBuildDir"
     } else {
-        $staticLinkerFlags = "-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
-        $cmakeGenArgs = @()
-        if (Get-Command "ninja" -ErrorAction SilentlyContinue) {
-            $cmakeGenArgs = @("-G", "Ninja")
+        $cmakeCachePath = Join-Path $CoreBuildDir "CMakeCache.txt"
+        if (-not (Test-Path -LiteralPath $cmakeCachePath -PathType Leaf)) {
+            $staticLinkerFlags = "-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+            $cmakeGenArgs = @()
+            if (Get-Command "ninja" -ErrorAction SilentlyContinue) {
+                $cmakeGenArgs = @("-G", "Ninja")
+            }
+            $compilerArgs = @()
+            $ucrtClang = "C:\msys64\ucrt64\bin\clang.exe"
+            if (Test-Path -LiteralPath $ucrtClang -PathType Leaf) {
+                $compilerArgs = @("-DCMAKE_C_COMPILER=$($ucrtClang -replace '\\', '/')")
+            } else {
+                $clangCmd = Get-Command "clang" -ErrorAction SilentlyContinue
+                if ($null -ne $clangCmd) {
+                    $compilerArgs = @("-DCMAKE_C_COMPILER=$($clangCmd.Source -replace '\\', '/')")
+                }
+            }
+            $launcherArgs = @()
+            if ($env:BOTFLOW_NO_CCACHE -ne "1") {
+                $sccacheCmd = Get-Command "sccache" -ErrorAction SilentlyContinue
+                $ccacheCmd = Get-Command "ccache" -ErrorAction SilentlyContinue
+                $ucrtCcache = "C:\msys64\ucrt64\bin\ccache.exe"
+                if ($null -ne $sccacheCmd) {
+                    $launcherArgs = @("-DCMAKE_C_COMPILER_LAUNCHER=$($sccacheCmd.Source -replace '\\', '/')")
+                } elseif ($null -ne $ccacheCmd) {
+                    $launcherArgs = @("-DCMAKE_C_COMPILER_LAUNCHER=$($ccacheCmd.Source -replace '\\', '/')")
+                } elseif (Test-Path -LiteralPath $ucrtCcache -PathType Leaf) {
+                    $launcherArgs = @("-DCMAKE_C_COMPILER_LAUNCHER=$($ucrtCcache -replace '\\', '/')")
+                }
+            }
+            & cmake -S $RepoRoot -B $CoreBuildDir @cmakeGenArgs @compilerArgs @launcherArgs -DCMAKE_BUILD_TYPE=Release `
+                "-DCMAKE_EXE_LINKER_FLAGS=$staticLinkerFlags"
+            if ($LASTEXITCODE -ne 0) { Fail-Build "CMake configure failed." }
+        } else {
+            Write-Step "Incremental CMake core build: reusing existing '$CoreBuildDir' (pass -Clean to reconfigure)."
         }
-        $launcherArgs = @()
-        if (Get-Command "sccache" -ErrorAction SilentlyContinue) {
-            $launcherArgs = @("-DCMAKE_C_COMPILER_LAUNCHER=sccache")
-        } elseif (Get-Command "ccache" -ErrorAction SilentlyContinue) {
-            $launcherArgs = @("-DCMAKE_C_COMPILER_LAUNCHER=ccache")
-        }
-        & cmake -S $RepoRoot -B $CoreBuildDir @cmakeGenArgs @launcherArgs -DCMAKE_BUILD_TYPE=Release `
-            "-DCMAKE_EXE_LINKER_FLAGS=$staticLinkerFlags"
-        if ($LASTEXITCODE -ne 0) { Fail-Build "CMake configure failed." }
-        & cmake --build $CoreBuildDir --config Release --parallel 4 --target botflow-core botflow-cli
+        & cmake --build $CoreBuildDir --config Release --parallel --target botflow-core botflow-cli
         if ($LASTEXITCODE -ne 0) { Fail-Build "CMake build failed." }
     }
+    $swCore.Stop()
+    $script:SecCore = $swCore.Elapsed.TotalSeconds
 
     # 2. Prepare clean staging tree & copy Electron runtime as BotFlow.exe
-    $uiDir = Join-Path $RepoRoot "clients\desktop\ui"
+    $uiDir = Join-Path $RepoRoot "packages\ui"
     $shellDir = Join-Path $RepoRoot "clients\desktop\shell"
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $electronDir = Resolve-ElectronRuntimeDir -ShellDir $shellDir -UiDir $uiDir -PythonCmd $PythonCmd
@@ -903,8 +1087,9 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
     if (Test-Path -LiteralPath $botflowExe) { Remove-Item -LiteralPath $botflowExe -Force }
     Move-Item -LiteralPath $electronExe -Destination $botflowExe -Force
 
-    # Embed official product icon into BotFlow.exe PE RT_GROUP_ICON(14)/RT_ICON(3) resources (P0 A04)
+    # Embed official product icon & RT_VERSION metadata into BotFlow.exe PE resources (P0 A04 + #3063)
     Set-BotFlowPeIcon -GuiExePath $botflowExe -IcoPath $IconSrc
+    Set-BotFlowPeVersion -GuiExePath $botflowExe -AppVersion $Version
 
     # Remove default Electron demo asar if present
     $defaultAsar = Join-Path $StagingDir "resources\default_app.asar"
@@ -942,6 +1127,88 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
         }
     }
 
+    # Stage & SHA-256 verify bundled cua-driver.exe (BF-761 / BF-261)
+    $stageCuaScript = Join-Path $RepoRoot "tools\stage_cua_driver.py"
+    $cuaOut = Join-Path $binDir "cua-driver.exe"
+    $cuaMetaOut = Join-Path $StagingDir ".cua_driver_meta.json"
+    $cuaArgs = @($stageCuaScript, "--platform", "win32-x64", "--out", $cuaOut, "--meta-out", $cuaMetaOut)
+    if (-not [string]::IsNullOrWhiteSpace($env:BOTFLOW_CUA_LOCAL_CACHE)) {
+        $cuaArgs += @("--local-cache", $env:BOTFLOW_CUA_LOCAL_CACHE)
+    }
+    & $PythonCmd @cuaArgs | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $cuaOut -PathType Leaf)) {
+        Fail-Build "BF-761 stage_cua_driver.py failed for win32-x64."
+    }
+
+    # Stage & fail-closed SHA-256 verify bundled afar-host.exe + .sha256 sidecar (BF-823)
+    $afarSrc = $AfarHostBin
+    if ([string]::IsNullOrWhiteSpace($afarSrc) -and -not [string]::IsNullOrWhiteSpace($env:BOTFLOW_AFAR_HOST_BIN)) {
+        $afarSrc = Resolve-AbsPath -RawPath $env:BOTFLOW_AFAR_HOST_BIN
+    }
+    if ([string]::IsNullOrWhiteSpace($afarSrc)) {
+        $afarCandidates = @(
+            (Join-Path $CoreBuildDir "afar-host.exe"),
+            (Join-Path $CoreBuildDir "bin\afar-host.exe"),
+            (Join-Path $RepoRoot "third\afar-host\bin\win32-x64\afar-host.exe"),
+            (Join-Path $RepoRoot "third\afar-host\win32-x64\afar-host.exe")
+        )
+        foreach ($candPath in $afarCandidates) {
+            if (Test-Path -LiteralPath $candPath -PathType Leaf) {
+                $afarSrc = $candPath
+                break
+            }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($afarSrc) -or -not (Test-Path -LiteralPath $afarSrc -PathType Leaf)) {
+        Fail-Build "BF-823 missing win32-x64 afar-host.exe (v0.6.4). Pass -AfarHostBin <path> or set BOTFLOW_AFAR_HOST_BIN."
+    }
+    $stageAfarScript = Join-Path $RepoRoot "tools\stage_afar_host.py"
+    $afarLockPath = Join-Path $RepoRoot "third\afar-host\source-lock.json"
+    $afarOut = Join-Path $binDir "afar-host.exe"
+    $afarShaOut = "$afarOut.sha256"
+    $afarMetaOut = Join-Path $StagingDir ".afar_host_meta.json"
+    & $PythonCmd $stageAfarScript --lock $afarLockPath --platform win32-x64 --src $afarSrc --out $afarOut --meta-out $afarMetaOut | Out-Null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $afarOut -PathType Leaf) -or -not (Test-Path -LiteralPath $afarShaOut -PathType Leaf)) {
+        Fail-Build "BF-823 stage_afar_host.py failed for win32-x64."
+    }
+
+    # BF-823 / BF-1066 / BE-AUD-04: Stage & fail-closed SHA-256 verify win32-x64 afar-viewer.exe + .sha256 sidecar into resources/bin/
+    $viewerLockPath = Join-Path $RepoRoot "third\afar-viewer\source-lock.json"
+    $viewerExplicit = (-not [string]::IsNullOrWhiteSpace($AfarViewerBin)) -or (-not [string]::IsNullOrWhiteSpace($env:BOTFLOW_AFAR_VIEWER_BIN))
+    $viewerSrc = if (-not [string]::IsNullOrWhiteSpace($AfarViewerBin)) { $AfarViewerBin } elseif (-not [string]::IsNullOrWhiteSpace($env:BOTFLOW_AFAR_VIEWER_BIN)) { Resolve-AbsPath -RawPath $env:BOTFLOW_AFAR_VIEWER_BIN } else { "" }
+    if ([string]::IsNullOrWhiteSpace($viewerSrc)) {
+        $viewerCandidates = @(
+            (Join-Path $RepoRoot "third\afar-viewer\bin\win32-x64\afar-viewer.exe"),
+            (Join-Path $RepoRoot "third\afar-viewer\win32-x64\afar-viewer.exe"),
+            (Join-Path $CoreBuildDir "afar-viewer.exe"),
+            (Join-Path $CoreBuildDir "bin\afar-viewer.exe")
+        )
+        foreach ($vc in $viewerCandidates) {
+            if (Test-Path -LiteralPath $vc -PathType Leaf) { $viewerSrc = $vc; break }
+        }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($viewerSrc)) {
+        if (-not (Test-Path -LiteralPath $viewerSrc -PathType Leaf)) { Fail-Build "BE-AUD-04 missing win32-x64 afar-viewer.exe: $viewerSrc" }
+        if (-not (Test-Path -LiteralPath $viewerLockPath -PathType Leaf)) { Fail-Build "BE-AUD-04 missing afar-viewer lock file: $viewerLockPath" }
+        $viewerOut = Join-Path $binDir "afar-viewer.exe"
+        $viewerShaOut = "$viewerOut.sha256"
+        & $PythonCmd $stageAfarScript --lock $viewerLockPath --platform win32-x64 --src $viewerSrc --out $viewerOut | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $viewerOut -PathType Leaf) -or -not (Test-Path -LiteralPath $viewerShaOut -PathType Leaf)) {
+            Fail-Build "BF-1066 stage_afar_host.py failed for win32-x64 afar-viewer.exe."
+        }
+        Test-AfarViewerNoBannedDlls -ExePath $viewerOut
+    } elseif (Test-Path -LiteralPath $viewerLockPath -PathType Leaf) {
+        if ($AllowMissingAfarViewer.IsPresent) {
+            Write-Warn "BE-AUD-04 -AllowMissingAfarViewer active; skipping win32-x64 afar-viewer.exe."
+        } else {
+            Fail-Build "BE-AUD-04 missing win32-x64 afar-viewer.exe (locked by third\afar-viewer\source-lock.json). Pass -AfarViewerBin <path>, set BOTFLOW_AFAR_VIEWER_BIN, or pass -AllowMissingAfarViewer (dev only)."
+        }
+    } elseif ($viewerExplicit) {
+        Fail-Build "BE-AUD-04 explicit afar-viewer.exe requested but missing lock file: $viewerLockPath"
+    } else {
+        Write-Warn "third\afar-viewer\source-lock.json absent and no afar-viewer.exe supplied; skipping afar-viewer.exe."
+    }
+
     # Bundle Mozilla CA certificates for TLS proxy (BF-526: resolved as ../certs/cacert.pem from resources/bin)
     if (-not (Test-Path -LiteralPath $CacertSrc -PathType Leaf)) {
         Fail-Build "Missing bundled CA certificates: $CacertSrc"
@@ -959,6 +1226,7 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
     Copy-Item -LiteralPath $IconSrc -Destination (Join-Path $iconsDir "botflow.ico") -Force
 
     # 4. Build Desktop UI + Electron shell and pack resources/app.asar (or reuse verified cache on HIT)
+    $swUi = [System.Diagnostics.Stopwatch]::StartNew()
     $appAsarOut = Join-Path $StagingDir "resources\app.asar"
     if ($useFpCache) {
         & $PythonCmd $fpScript --repo $RepoRoot --os windows --arch x64 `
@@ -980,19 +1248,25 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
         Copy-Item -LiteralPath $cachedAsar -Destination $appAsarOut -Force
         Test-AppAsarContent -AsarPath $appAsarOut -PythonCmd $PythonCmd -ExpectedVersion $Version
     } else {
-        Push-Location $uiDir
-        try {
-            & npm run build
-            if ($LASTEXITCODE -ne 0) { Fail-Build "Desktop UI build failed." }
-        } finally {
-            Pop-Location
-        }
-        Push-Location $shellDir
-        try {
-            & npm run build
-            if ($LASTEXITCODE -ne 0) { Fail-Build "Desktop shell build failed." }
-        } finally {
-            Pop-Location
+        $prebuiltUiIndex = Join-Path $uiDir "dist\index.html"
+        $prebuiltShellEntry = Join-Path $shellDir "dist\common\electron-entry.js"
+        if ($EffectiveSkipUiBuild -and (Test-Path -LiteralPath $prebuiltUiIndex -PathType Leaf) -and (Test-Path -LiteralPath $prebuiltShellEntry -PathType Leaf)) {
+            Write-Step "Skipping UI & Electron shell npm build (-SkipUiBuild / BOTFLOW_SKIP_UI_BUILD=1; existing dist outputs found)."
+        } else {
+            Push-Location $uiDir
+            try {
+                & npm run build
+                if ($LASTEXITCODE -ne 0) { Fail-Build "Desktop UI build failed." }
+            } finally {
+                Pop-Location
+            }
+            Push-Location $shellDir
+            try {
+                & npm run build
+                if ($LASTEXITCODE -ne 0) { Fail-Build "Desktop shell build failed." }
+            } finally {
+                Pop-Location
+            }
         }
 
         $asarWorkDir = Join-Path $OutDir "_app_asar_src"
@@ -1064,6 +1338,8 @@ function Invoke-NativeBuilds([string]$PythonCmd) {
             if ($LASTEXITCODE -ne 0) { Fail-Build "BF-709 --write-sidecar desktop_ui failed." }
         }
     }
+    $swUi.Stop()
+    $script:SecUi = $swUi.Elapsed.TotalSeconds
 
     # 5. Copy built-in desktop plugins (BF-274/BF-275: include dao-*-flow, exclude demo workspace-notes)
     $pluginsSrcDir = Join-Path $RepoRoot "clients\desktop\plugins"
@@ -1100,15 +1376,58 @@ function New-ReleaseManifest {
     if ($missing.Count -gt 0) {
         Fail-Build "Staging directory missing required entries: $($missing -join ', ')"
     }
+    foreach ($optRel in @("resources/bin/afar-viewer.exe", "resources/bin/afar-viewer.exe.sha256")) {
+        $optFull = Join-Path $StagingDir ($optRel -replace '/', '\')
+        if (Test-Path -LiteralPath $optFull -PathType Leaf) { $filesMap[$optRel] = (Get-FileHash -LiteralPath $optFull -Algorithm SHA256).Hash.ToLowerInvariant() }
+    }
 
     $gitHeadSha = (& git -C $RepoRoot rev-parse HEAD 2>$null)
     if ($LASTEXITCODE -ne 0) { $gitHeadSha = "" } else { $gitHeadSha = $gitHeadSha.Trim() }
+    $cuaMetaPath = Join-Path $StagingDir ".cua_driver_meta.json"
+    $cuaInfo = [ordered]@{
+        version        = ""
+        probed_version = ""
+        path           = "resources/bin/cua-driver.exe"
+        sha256         = if ($filesMap.Contains("resources/bin/cua-driver.exe")) { $filesMap["resources/bin/cua-driver.exe"] } else { "" }
+        license        = "MIT"
+    }
+    if (Test-Path -LiteralPath $cuaMetaPath -PathType Leaf) {
+        $rawCua = Get-Content -LiteralPath $cuaMetaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($rawCua.version) { $cuaInfo["version"] = [string]$rawCua.version }
+        if ($rawCua.probed_version) { $cuaInfo["probed_version"] = [string]$rawCua.probed_version }
+        if ($rawCua.license) { $cuaInfo["license"] = [string]$rawCua.license }
+        Remove-Item -LiteralPath $cuaMetaPath -Force -ErrorAction SilentlyContinue
+    }
+    $afarMetaPath = Join-Path $StagingDir ".afar_host_meta.json"
+    $afarInfo = [ordered]@{
+        version        = "0.6.4"
+        protocol       = "af_direct_proto_v6"
+        path           = "resources/bin/afar-host.exe"
+        sha256_sidecar = "resources/bin/afar-host.exe.sha256"
+        sha256         = if ($filesMap.Contains("resources/bin/afar-host.exe")) { $filesMap["resources/bin/afar-host.exe"] } else { "" }
+        license        = "Apache-2.0"
+    }
+    if (Test-Path -LiteralPath $afarMetaPath -PathType Leaf) {
+        $rawAfar = Get-Content -LiteralPath $afarMetaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($rawAfar.version) { $afarInfo["version"] = [string]$rawAfar.version }
+        if ($rawAfar.protocol) { $afarInfo["protocol"] = [string]$rawAfar.protocol }
+        if ($rawAfar.license) { $afarInfo["license"] = [string]$rawAfar.license }
+        Remove-Item -LiteralPath $afarMetaPath -Force -ErrorAction SilentlyContinue
+    }
+    if ($filesMap.Contains("resources/bin/afar-host.exe") -and $afarInfo["sha256"] -ne $filesMap["resources/bin/afar-host.exe"]) {
+        Fail-Build "BF-1146 release-manifest parity failure: afar_host.sha256 ($($afarInfo['sha256'])) != files['resources/bin/afar-host.exe'] ($($filesMap['resources/bin/afar-host.exe']))."
+    }
     $manifestObj = [ordered]@{
-        platform     = [string]$spec.platform
-        version      = $Version
-        git_sha      = $gitHeadSha
-        generated_at = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
-        files        = $filesMap
+        platform      = [string]$spec.platform
+        version       = $Version
+        package_label = $PackageLabel
+        branch_tier   = $script:BranchTier
+        branch_ref    = $script:ResolvedBranchRef
+        git_sha       = $gitHeadSha
+        generated_at  = [DateTime]::UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ")
+        cua_driver    = $cuaInfo
+        afar_host     = $afarInfo
+        files         = $filesMap
     }
 
     $manifestOut = Join-Path $StagingDir ($manifestRel -replace '/', '\')
@@ -1148,8 +1467,39 @@ function Test-FreshBaseline([string]$TargetRef = "HEAD") {
 # ---------------------------------------------------------------------------
 # Main Pipeline
 # ---------------------------------------------------------------------------
-Test-FreshBaseline -TargetRef "HEAD"
+if (-not $PSBoundParameters.ContainsKey("RcNum")) {
+    $rawRcNum = if ($null -ne $env:BOTFLOW_RC_NUM) { $env:BOTFLOW_RC_NUM.Trim() } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($rawRcNum)) {
+        $parsedRc = 0
+        if (-not [int]::TryParse($rawRcNum, [ref]$parsedRc) -or $parsedRc -lt 1) {
+            Fail-Build "[DAO-148] invalid BOTFLOW_RC_NUM='$rawRcNum'; must be integer >= 1."
+        }
+        $RcNum = $parsedRc
+    }
+}
 $py = Resolve-PythonCommand
+$versionLabelTool = Join-Path $RepoRoot "packaging\common\version_label.py"
+if (-not (Test-Path -LiteralPath $versionLabelTool -PathType Leaf)) {
+    Fail-Build "[DAO-148] missing version SSOT resolver: $versionLabelTool"
+}
+$vlArgs = @($versionLabelTool, "--repo", $RepoRoot, "--check-no-semver-bump", "--format", "json", "--rc-num", "$RcNum")
+if (-not [string]::IsNullOrWhiteSpace($Version)) { $vlArgs += @("--base-version-arg", $Version) }
+if (-not [string]::IsNullOrWhiteSpace($PackageLabel)) { $vlArgs += @("--label", $PackageLabel) }
+if (-not [string]::IsNullOrWhiteSpace($BranchRef)) { $vlArgs += @("--ref", $BranchRef) }
+if (-not [string]::IsNullOrWhiteSpace($Mode)) { $vlArgs += @("--mode", $Mode) }
+if ($ShortSha) { $vlArgs += "--short-sha" }
+$vlRaw = (& $py @vlArgs) -join "`n"
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vlRaw)) {
+    Fail-Build "[DAO-148] version_label.py validation failed."
+}
+$vlObj = $vlRaw | ConvertFrom-Json
+$Version = [string]$vlObj.base_version
+$PackageLabel = [string]$vlObj.package_label
+$script:BranchTier = [string]$vlObj.branch_tier
+$script:ResolvedBranchRef = [string]$vlObj.branch_ref
+Write-Step "DAO-148 version resolved: tier=$($script:BranchTier) branch=$($script:ResolvedBranchRef) base=$Version package_label=$PackageLabel mode=$($vlObj.mode)"
+
+Test-FreshBaseline -TargetRef "HEAD"
 $gitHeadSha = (& git -C $RepoRoot rev-parse HEAD 2>$null)
 if ($LASTEXITCODE -ne 0) { $gitHeadSha = "" } else { $gitHeadSha = $gitHeadSha.Trim() }
 if (-not [string]::IsNullOrWhiteSpace($FingerprintCacheDir)) {
@@ -1172,34 +1522,59 @@ if (-not (Test-Path -LiteralPath $StagingDir)) {
 }
 
 # Verify zero MinGW DLL leakage & PE-x64 headers on core binaries
+$swVerify = [System.Diagnostics.Stopwatch]::StartNew()
 Test-NoForbiddenMingwDlls -ExePath (Join-Path $StagingDir "resources\bin\botflow-core.exe")
 Test-NoForbiddenMingwDlls -ExePath (Join-Path $StagingDir "resources\bin\botflow-cli.exe")
+Test-NoForbiddenMingwDlls -ExePath (Join-Path $StagingDir "resources\bin\cua-driver.exe")
+Test-NoForbiddenMingwDlls -ExePath (Join-Path $StagingDir "resources\bin\afar-host.exe")
+$stagedViewerExe = Join-Path $StagingDir "resources\bin\afar-viewer.exe"
+if (Test-Path -LiteralPath $stagedViewerExe -PathType Leaf) {
+    Test-NoForbiddenMingwDlls -ExePath $stagedViewerExe
+    Test-AfarViewerNoBannedDlls -ExePath $stagedViewerExe
+}
 Test-GuiSubsystemNoConsole -GuiExePath (Join-Path $StagingDir "BotFlow.exe")
 if (-not $StageOnly) {
     Test-BotFlowPeIcon -GuiExePath (Join-Path $StagingDir "BotFlow.exe") -IcoPath $IconSrc -StageLabel "Stage-1"
+    Test-BotFlowPeVersion -GuiExePath (Join-Path $StagingDir "BotFlow.exe") -ExpectedVersion $Version -StageLabel "Stage-1"
     Test-AppAsarContent -AsarPath (Join-Path $StagingDir "resources\app.asar") -PythonCmd $py -ExpectedVersion $Version
 }
 
 # Generate Stage-1 release-manifest.json
 New-ReleaseManifest
+$swVerify.Stop()
 
 # Prepare Stage-2 artifact (NSIS installer unpacked by 7z; zip fallback only when explicitly requested)
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
-$zipArtifact = Join-Path $OutDir "BotFlow-$Version-win-x64.zip"
-$installerExe = Join-Path $OutDir "BotFlow-Setup-$Version-x64.exe"
+$zipArtifact = Join-Path $OutDir "BotFlow-$PackageLabel-win-x64.zip"
+$installerExe = Join-Path $OutDir "BotFlow-Setup-$PackageLabel-x64.exe"
 $unpackedDir = Join-Path $OutDir "_nsis_verify_unpack"
 $stage2Target = ""
 
 if (-not $StageOnly) {
     $nsisExe = Resolve-NsisCommand
+    $nsisArgs = @(
+        "/INPUTCHARSET", "UTF8",
+        "/DAPP_VERSION=$Version",
+        "/DSTAGING_DIR=$StagingDir",
+        "/DOUT_FILE=$installerExe",
+        "/DAPP_ICON=$IconSrc"
+    )
+    if ($EffectiveFastPack) {
+        $nsisArgs += "/DFAST_PACK=1"
+        Write-Step "Fast pack active (/DFAST_PACK=1 -> zlib compressor)."
+    }
     Write-Step "Building NSIS installer ($nsisExe): $installerExe"
-    & $nsisExe "/INPUTCHARSET" "UTF8" "/DAPP_VERSION=$Version" "/DSTAGING_DIR=$StagingDir" "/DOUT_FILE=$installerExe" "/DAPP_ICON=$IconSrc" $NsisScript
+    $swNsis = [System.Diagnostics.Stopwatch]::StartNew()
+    & $nsisExe @nsisArgs $NsisScript
+    $swNsis.Stop()
+    $script:SecNsis = $swNsis.Elapsed.TotalSeconds
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $installerExe)) {
         Fail-Build "NSIS installer compilation failed."
     }
 
     # P0-2: Stage-2 verification MUST unpack the real NSIS .exe via 7z; fail hard if 7z is unavailable
     # unless the caller explicitly opts in to -AllowZipStage2Fallback.
+    $swVerify.Start()
     $sevenZipExe = Resolve-SevenZipCommand
     if ($null -ne $sevenZipExe) {
         if (Test-Path -LiteralPath $unpackedDir) { Remove-Item -LiteralPath $unpackedDir -Recurse -Force }
@@ -1211,6 +1586,7 @@ if (-not $StageOnly) {
         }
         $stage2BotflowExe = Join-Path $unpackedDir "BotFlow.exe"
         Test-BotFlowPeIcon -GuiExePath $stage2BotflowExe -IcoPath $IconSrc -StageLabel "Stage-2 (NSIS 7z-unpacked)" -CleanupOnFail @($installerExe, $unpackedDir)
+        Test-BotFlowPeVersion -GuiExePath $stage2BotflowExe -ExpectedVersion $Version -StageLabel "Stage-2 (NSIS 7z-unpacked)" -CleanupOnFail @($installerExe, $unpackedDir)
         $stage2Target = $unpackedDir
     } elseif ($AllowZipStage2Fallback) {
         Write-Warn "7z not found; -AllowZipStage2Fallback active — falling back to zip archive Stage-2 check (NSIS .exe payload itself was NOT unpacked)."
@@ -1220,6 +1596,7 @@ if (-not $StageOnly) {
         Fail-Build "7z not found in PATH to unpack and verify NSIS installer '$installerExe' (BF-261 Stage-2). Install 7-Zip or explicitly pass -AllowZipStage2Fallback."
     }
 } else {
+    $swVerify.Start()
     $stage2Target = $zipArtifact
 }
 
@@ -1255,6 +1632,11 @@ if (-not $StageOnly -and (Test-Path -LiteralPath $gate4pScript -PathType Leaf)) 
         Fail-Build "BF-710 post-stage gate FAILED."
     }
 }
+$swVerify.Stop()
+$script:SecVerify = $swVerify.Elapsed.TotalSeconds
+$script:SwTotal.Stop()
+Write-Host ("[build_win][TIMING] core={0:F1}s ui={1:F1}s nsis={2:F1}s verify={3:F1}s total={4:F1}s" -f `
+    $script:SecCore, $script:SecUi, $script:SecNsis, $script:SecVerify, $script:SwTotal.Elapsed.TotalSeconds) -ForegroundColor Cyan
 
 Write-Host "[build_win] Windows x64 package verified PASS." -ForegroundColor Green
 exit 0

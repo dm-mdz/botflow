@@ -8,6 +8,7 @@
 
 #define DM_LOG_MOD "api.acp.rec"
 
+#include "bf_api_acp_handoff_ctx.h"
 #include "bf_api_acp_priv.h"
 #include "common/bf_dfx_log.h"
 #include "svc/push/bf_svc_push.h"
@@ -170,6 +171,24 @@ void bf_acp__persist_session_ref(dm_in const bf_acp_slot_st *pstSlot)
   bf_acp__copy_str(stRef.acCwdNorm, sizeof(stRef.acCwdNorm), pstSlot->acCwd);
   stRef.bSkipPerms = pstSlot->bSkipPerms;
   (void)bf_chat_session_upsert(&stRef, NULL, NULL);
+  if (pstSlot->i64ActiveTurnID > 0)
+  {
+    int64 i64CommitSeq = pstSlot->i64LastCommittedConvSeq;
+    uint32 u32Ri = 0u;
+    for (u32Ri = 0u; (i64CommitSeq <= 0) && (u32Ri < pstSlot->u32PromptRouteCount); u32Ri++)
+    {
+      if ((pstSlot->astPromptRoutes[u32Ri].i64TurnID == pstSlot->i64ActiveTurnID) &&
+          (pstSlot->astPromptRoutes[u32Ri].i64ConvSeq > 0))
+      {
+        i64CommitSeq = pstSlot->astPromptRoutes[u32Ri].i64ConvSeq;
+      }
+    }
+    if (i64CommitSeq > 0)
+    {
+      (void)bf_acp_handoff_ctx_on_turn_committed(pstSlot->i64BotID, stRef.acDeviceID,
+                                                 pstSlot->acVendor, i64CommitSeq);
+    }
+  }
 }
 
 static void bf_acp__fail_single_slot_open(dm_io bf_acp_slot_st *pstSlot, dm_in const char *pcErrMsg)
@@ -653,6 +672,10 @@ static const char *bf_acp__rec_abort_reason(dm_in const char *pcKind, dm_in cons
     {
       return "silence_timeout";
     }
+    if ((NULL != pcErrCode) && (0 == strcmp(pcErrCode, "BF_ACCT_E_BUDGET_BLOCKED")))
+    {
+      return "budget_blocked";
+    }
     if ((NULL != pcErrCode) &&
         ((0 == strcmp(pcErrCode, "DISCONNECTED")) || (0 == strcmp(pcErrCode, "PEER_OFFLINE"))))
     {
@@ -673,7 +696,7 @@ void bf_acp__emit_terminal_ev_uids(dm_in int64 i64ConvID, dm_in int64 i64BotID,
   char *pcBuf = NULL;
   size_t uLen = 0u;
   size_t uCap = 0u;
-  char acHead[288];
+  char acHead[512];
   char acBotUidBuf[64];
   const bf_acp_turn_runner_st *pstRun = NULL;
   const char *pcAbortReason = NULL;
@@ -706,26 +729,52 @@ void bf_acp__emit_terminal_ev_uids(dm_in int64 i64ConvID, dm_in int64 i64BotID,
     pcOutBotUid = acBotUidBuf;
   }
   pcAbortReason = bf_acp__rec_abort_reason(pcKind, pcErrCode);
-  (void)snprintf(acHead, sizeof(acHead),
-                 "{\"kind\":\"%s\",\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-                 "\"msg_id\":%lld,\"conv_seq\":%lld,\"elapsed_ms\":%lld,\"error_code\":",
-                 pcKind, (long long)i64ConvID, (long long)i64BotID, (long long)i64TurnID,
-                 (long long)i64MsgID, (long long)i64ConvSeq,
-                 (long long)((i64ElapsedMs >= 0) ? i64ElapsedMs : 0));
+  {
+    const char *pcPhase = "done";
+    bool_t bCanContinue = DM_FALSE;
+    int64 i64NowMs = bf_now_utc_ms();
+    if ((NULL != pcKind) &&
+        ((0 == strcmp(pcKind, "cancelled")) || (0 == strcmp(pcKind, "aborted"))))
+    {
+      pcPhase = "cancelled";
+    }
+    else if ((NULL != pcKind) && (0 == strcmp(pcKind, "error")))
+    {
+      pcPhase = "error";
+      bCanContinue = ((NULL != pcAbortReason) && (0 != strcmp(pcAbortReason, "user_stop")) &&
+                      (0 != strcmp(pcAbortReason, "preempt_human")) &&
+                      (0 != strcmp(pcAbortReason, "superseded")))
+                         ? DM_TRUE
+                         : DM_FALSE;
+    }
+    (void)snprintf(acHead, sizeof(acHead),
+                   "{\"event\":\"turn_snapshot\",\"reason\":\"terminal\",\"phase\":\"%s\","
+                   "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"msg_id\":%lld,"
+                   "\"terminal_msg_id\":%lld,\"conv_seq\":%lld,\"elapsed_ms\":%lld,"
+                   "\"finished_at_ms\":%lld,\"server_now_ms\":%lld,\"can_continue\":%s,"
+                   "\"error_code\":",
+                   pcPhase, (long long)i64ConvID, (long long)i64BotID, (long long)i64TurnID,
+                   (long long)i64MsgID, (long long)i64MsgID, (long long)i64ConvSeq,
+                   (long long)((i64ElapsedMs >= 0) ? i64ElapsedMs : 0), (long long)i64NowMs,
+                   (long long)i64NowMs, (DM_TRUE == bCanContinue) ? "true" : "false");
+  }
   if ((DM_OK == bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, acHead)) &&
       (DM_OK ==
        bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, (NULL != pcErrCode) ? pcErrCode : "")) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"error_message\":")) &&
+      (DM_OK == bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"err_code\":")) &&
       (DM_OK ==
-       bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, (NULL != pcErrMsg) ? pcErrMsg : "")))
+       bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, (NULL != pcErrCode) ? pcErrCode : "")) &&
+      (DM_OK == bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"error_msg\":")) &&
+      (DM_OK ==
+       bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, (NULL != pcErrMsg) ? pcErrMsg : "")) &&
+      (DM_OK == bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"err_msg\":")) &&
+      (DM_OK ==
+       bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, (NULL != pcErrMsg) ? pcErrMsg : "")) &&
+      (DM_OK == bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"abort_reason\":")) &&
+      (DM_OK == bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap,
+                                           (NULL != pcAbortReason) ? pcAbortReason : "")))
   {
     int iOk = DM_OK;
-    if ((NULL != pcAbortReason) && ('\0' != pcAbortReason[0]))
-    {
-      iOk = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"abort_reason\":");
-      if (DM_OK == iOk)
-        iOk = bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, pcAbortReason);
-    }
     if ((DM_OK == iOk) && (NULL != pcOutTurnUid))
     {
       iOk = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"turn_uid\":");
@@ -747,7 +796,7 @@ void bf_acp__emit_terminal_ev_uids(dm_in int64 i64ConvID, dm_in int64 i64BotID,
     if (DM_OK == iOk)
       iOk = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, "}");
     if (DM_OK == iOk)
-      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "acp.terminal", pcBuf, (uint32)uLen);
+      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn_snapshot", pcBuf, (uint32)uLen);
   }
   if (NULL != pcBuf)
   {
@@ -818,6 +867,33 @@ bool_t bf_acp__has_live_bot_slot(dm_in const bf_acp_turn_runner_st *pstRun)
   }
   bf_acp__runner_fill_spawn_req(pstRun, aacExtraDirs, apcExtraPtrs, acEnvFp, &stSpawn);
   return bf_acp__has_matching_bot_slot(&stSpawn);
+}
+
+bool_t bf_acp__has_live_skip_mismatch_slot(dm_in const bf_acp_turn_runner_st *pstRun)
+{
+  uint32 u32I = 0u;
+
+  if ((DM_TRUE != g_stAcpMgr.bInited) || (NULL == pstRun) || (pstRun->i64BotID <= 0))
+  {
+    return DM_FALSE;
+  }
+  for (u32I = 0u; u32I < BF_ACP_SLOT_MAX; u32I++)
+  {
+    const bf_acp_slot_st *pstSlot = &g_stAcpMgr.astSlots[u32I];
+    const bf_acp_proc_st *pstProc = bf_acp__slot_proc(pstSlot);
+    if ((DM_TRUE != pstSlot->bUsed) || (BF_ACP_ST_READY != pstSlot->eState) || (NULL == pstProc) ||
+        (BF_ACP_ST_READY != pstProc->eState))
+    {
+      continue;
+    }
+    if ((pstSlot->i64ProjID == pstRun->i64ProjID) && (pstSlot->i64BotID == pstRun->i64BotID) &&
+        (0 == strcmp(pstSlot->acVendor, pstRun->acVendor)) &&
+        (pstSlot->bSkipPerms != pstRun->bSkipPerms))
+    {
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
 }
 
 bool_t bf_acp__cwd_matches(dm_in const char *pcA, dm_in const char *pcB)

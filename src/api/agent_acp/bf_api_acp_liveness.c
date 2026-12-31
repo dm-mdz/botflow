@@ -8,6 +8,7 @@
 #define DM_LOG_MOD "api.acp.live"
 
 #include "bf_api_acp_priv.h"
+#include "biz/cluster/bf_biz_cluster.h"
 #include "svc/push/bf_svc_push.h"
 
 #include <dm/adapter.h>
@@ -61,24 +62,31 @@ static int bf_acp__fmt_phase_json(dm_out char *pcBuf, dm_in size_t uCap, dm_in i
   {
     int64 i64NowMs = bf_now_utc_ms();
     int64 i64TurnStart = (i64StartedAtMs > 0) ? i64StartedAtMs : 0;
+    int64 i64Elapsed =
+        ((i64TurnStart > 0) && (i64NowMs >= i64TurnStart)) ? (i64NowMs - i64TurnStart) : 0;
+    const char *pcSilent = (0 == strcmp(pcPhase, "working_silent")) ? "true" : "false";
     if ((NULL != pcLabelOpt) && ('\0' != pcLabelOpt[0]))
     {
       return snprintf(pcBuf, uCap,
-                      "{\"kind\":\"phase\",\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-                      "\"msg_id\":%lld,\"conv_seq\":%lld,\"phase\":\"%s\",\"phase_label\":\"%s\","
-                      "\"started_at_ms\":%lld,\"turn_started_ms\":%lld,\"server_now_ms\":%lld%s}",
+                      "{\"event\":\"turn_snapshot\",\"reason\":\"phase\",\"conv_id\":%lld,"
+                      "\"bot_id\":%lld,\"turn_id\":%lld,\"msg_id\":%lld,\"conv_seq\":%lld,"
+                      "\"phase\":\"%s\",\"phase_label\":\"%s\",\"working_silent\":%s,"
+                      "\"started_at_ms\":%lld,\"turn_started_ms\":%lld,\"elapsed_ms\":%lld,"
+                      "\"server_now_ms\":%lld%s}",
                       (long long)i64ConvID, (long long)i64BotID, (long long)i64TurnID,
-                      (long long)i64MsgID, (long long)i64ConvSeq, pcPhase, pcLabelOpt,
-                      (long long)i64StartedAtMs, (long long)i64TurnStart, (long long)i64NowMs,
-                      acUids);
+                      (long long)i64MsgID, (long long)i64ConvSeq, pcPhase, pcLabelOpt, pcSilent,
+                      (long long)i64StartedAtMs, (long long)i64TurnStart, (long long)i64Elapsed,
+                      (long long)i64NowMs, acUids);
     }
     return snprintf(pcBuf, uCap,
-                    "{\"kind\":\"phase\",\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-                    "\"msg_id\":%lld,\"conv_seq\":%lld,\"phase\":\"%s\",\"started_at_ms\":%lld,"
-                    "\"turn_started_ms\":%lld,\"server_now_ms\":%lld%s}",
+                    "{\"event\":\"turn_snapshot\",\"reason\":\"phase\",\"conv_id\":%lld,"
+                    "\"bot_id\":%lld,\"turn_id\":%lld,\"msg_id\":%lld,\"conv_seq\":%lld,"
+                    "\"phase\":\"%s\",\"working_silent\":%s,\"started_at_ms\":%lld,"
+                    "\"turn_started_ms\":%lld,\"elapsed_ms\":%lld,\"server_now_ms\":%lld%s}",
                     (long long)i64ConvID, (long long)i64BotID, (long long)i64TurnID,
-                    (long long)i64MsgID, (long long)i64ConvSeq, pcPhase, (long long)i64StartedAtMs,
-                    (long long)i64TurnStart, (long long)i64NowMs, acUids);
+                    (long long)i64MsgID, (long long)i64ConvSeq, pcPhase, pcSilent,
+                    (long long)i64StartedAtMs, (long long)i64TurnStart, (long long)i64Elapsed,
+                    (long long)i64NowMs, acUids);
   }
 }
 
@@ -102,7 +110,7 @@ void bf_acp__runner_emit_phase_labeled(dm_io bf_acp_turn_runner_st *pstRun,
                                 pstRun->i64StartedAtMs, pstRun);
     if ((iN > 0) && ((size_t)iN < sizeof(acBuf)))
     {
-      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "acp.phase", acBuf, (uint32)iN);
+      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn_snapshot", acBuf, (uint32)iN);
     }
   }
   if (('\0' != pstRun->acOriginDeviceID[0]) && (NULL != g_stAcpMgr.stHooks.pfRemoteStream) &&
@@ -113,9 +121,9 @@ void bf_acp__runner_emit_phase_labeled(dm_io bf_acp_turn_runner_st *pstRun,
                                 pcLabel, pstRun->i64StartedAtMs, pstRun);
     if ((iN > 0) && ((size_t)iN < sizeof(acBuf)))
     {
-      g_stAcpMgr.stHooks.pfRemoteStream(pstRun->acOriginDeviceID, pstRun->i64OriginTurnID,
-                                        pstRun->i64OriginConvID, pstRun->i64OriginBotID,
-                                        "acp.phase", acBuf, (size_t)iN, g_stAcpMgr.stHooks.pvUser);
+      g_stAcpMgr.stHooks.pfRemoteStream(
+          pstRun->acOriginDeviceID, pstRun->i64OriginTurnID, pstRun->i64OriginConvID,
+          pstRun->i64OriginBotID, "turn_snapshot", acBuf, (size_t)iN, g_stAcpMgr.stHooks.pvUser);
     }
   }
 }
@@ -469,6 +477,114 @@ bool_t bf_acp_is_bot_making_progress(dm_in int64 i64BotID)
     }
   }
   return DM_FALSE;
+}
+
+bool_t bf_acp_has_active_turn_for_bot(dm_in int64 i64BotID)
+{
+  uint32 u32I = 0u;
+
+  if ((DM_TRUE != g_stAcpMgr.bInited) || (i64BotID <= 0))
+  {
+    return DM_FALSE;
+  }
+  for (u32I = 0u; u32I < BF_ACP_SLOT_MAX; u32I++)
+  {
+    const bf_acp_turn_runner_st *pstRun = &g_astAcpRunners[u32I];
+    const bf_acp_slot_st *pstSlot = &g_stAcpMgr.astSlots[u32I];
+    if ((DM_TRUE == pstRun->bUsed) && (DM_FALSE == pstRun->bFinished) &&
+        (pstRun->i64BotID == i64BotID))
+    {
+      return DM_TRUE;
+    }
+    if ((DM_TRUE == pstSlot->bUsed) && (pstSlot->u32ActiveTurns > 0u) &&
+        (pstSlot->i64BotID == i64BotID))
+    {
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
+}
+
+int bf_acp_cluster_bot_get(dm_in int64 i64BotID, dm_out struct bf_cluster_bot_info *pstOut,
+                           dm_io void *pvUser)
+{
+  int iRc = DM_OK;
+  (void)pvUser;
+  if (NULL == pstOut)
+  {
+    return DM_INVALID;
+  }
+  memset(pstOut, 0, sizeof(*pstOut));
+  pstOut->i64BotID = i64BotID;
+  iRc =
+      bf_chat_bot_get_exec_info(i64BotID, pstOut->acExecDeviceID, sizeof(pstOut->acExecDeviceID),
+                                &pstOut->i64BindEpoch, pstOut->acVendor, sizeof(pstOut->acVendor));
+  if (DM_OK == iRc)
+  {
+    pstOut->bTurnRunning = ((DM_TRUE == bf_chat_bot_has_active_turn(i64BotID)) ||
+                            (DM_TRUE == bf_acp_has_active_turn_for_bot(i64BotID)) ||
+                            (bf_cluster_rturn_out_turn_for_bot(i64BotID, NULL) > 0))
+                               ? DM_TRUE
+                               : DM_FALSE;
+  }
+  return iRc;
+}
+
+int bf_acp_cluster_turn_cancel(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
+                               dm_io void *pvUser)
+{
+  bf_cluster_status_st stCl;
+  bool_t bTargetRemote = DM_FALSE;
+  bool_t bLocalActive = DM_FALSE;
+  bool_t bChatActive = DM_FALSE;
+  int64 i64RTurn = 0;
+  int iRc = DM_OK;
+
+  (void)pvUser;
+  if (i64BotID <= 0)
+  {
+    return DM_INVALID;
+  }
+  memset(&stCl, 0, sizeof(stCl));
+  (void)bf_cluster_status_get(&stCl);
+  bTargetRemote =
+      ((NULL != pcDeviceID) && ('\0' != pcDeviceID[0]) && (0 != strcmp(pcDeviceID, "local")) &&
+       (('\0' == stCl.acLocalDeviceID[0]) || (0 != strcmp(pcDeviceID, stCl.acLocalDeviceID))))
+          ? DM_TRUE
+          : DM_FALSE;
+  bLocalActive = bf_acp_has_active_turn_for_bot(i64BotID);
+  i64RTurn = bf_cluster_rturn_out_turn_for_bot(i64BotID, pcDeviceID);
+  if (i64RTurn <= 0)
+  {
+    i64RTurn = bf_cluster_rturn_out_turn_for_bot(i64BotID, NULL);
+  }
+  bChatActive = bf_chat_bot_has_active_turn(i64BotID);
+
+  if ((i64RTurn > 0) || (DM_TRUE == bTargetRemote))
+  {
+    iRc = bf_cluster_rturn_cancel(i64RTurn, i64BotID, NULL);
+    if ((DM_OK != iRc) && ((i64RTurn > 0) || (DM_NOT_FOUND != iRc)))
+    {
+      return iRc;
+    }
+  }
+  if (DM_TRUE == bLocalActive)
+  {
+    iRc = bf_acp_cancel_turn_by_id(0, i64BotID);
+    if (DM_OK != iRc)
+    {
+      return iRc;
+    }
+  }
+  if (DM_TRUE == bChatActive)
+  {
+    iRc = bf_chat_turn_cancel(0, i64BotID, NULL, NULL);
+    if (DM_OK != iRc)
+    {
+      return iRc;
+    }
+  }
+  return DM_OK;
 }
 
 bool_t bf_acp__proc_handle_is_alive(dm_in bf_proc_h hProc)

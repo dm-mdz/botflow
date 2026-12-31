@@ -46,9 +46,9 @@
   - 单一 Schema 契约（`schema/*.json` -> `tools/gen_schema.py`）统一生成 C、TypeScript 与 Dart 协议绑定。
   - 严格隔离敏感凭据通道（`DM_FRAME_F_SENSITIVE = 0x04`）与独立单写 SQLite WAL 线程。
 - **3 种形态 × 6 大操作系统**：
-  1. **桌面客户端（`clients/desktop/`）**——**macOS、Windows、Linux**：Electron 薄壳（`clients/desktop/shell/`）+ Svelte 5 / TypeScript 界面（`clients/desktop/ui/`），通过本地认证回环 HTTP/WS 连接 `botflow-core`。
+  1. **桌面客户端（`clients/desktop/`）**——**macOS、Windows、Linux**：Electron 薄壳（`clients/desktop/shell/`）+ 六端共享 Svelte 5 / TypeScript 前端（`packages/core/`、`packages/ui/`），通过本地认证回环 HTTP/WS 连接 `botflow-core`。
   2. **命令行与无头守护进程（`botflow-cli`、`botflow-core --headless`）**——**macOS、Windows、Linux**：零依赖纯 C11 CLI，提供标准化 `0..9` 退出码，适合自动化与无头服务器部署。
-  3. **便携与平板客户端（`clients/portable/`、`clients/tablet_shell/`）**——**Android、iOS、iPadOS、HarmonyOS**：Flutter 便携端（含原生 iPadOS 自适应外壳），通过局域网、系统级 VPN/隧道或直连端点接入用户自持主控节点，不含本地重型执行器与高危租约释放权限。
+  3. **移动与平板原生薄壳（`clients/mobile_shells/`，统一消费 `packages/core/` 与 `packages/ui/`）**——**Android、iOS、iPadOS、HarmonyOS**：Flutter 便携端（含原生 iPadOS 自适应外壳），通过局域网、系统级 VPN/隧道或直连端点接入用户自持主控节点，不含本地重型执行器与高危租约释放权限。
 
 ---
 

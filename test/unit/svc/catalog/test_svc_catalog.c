@@ -8,20 +8,21 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/frame.h>
 #include <dm/fs_util.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "common/bf_common_util.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 #include "svc/usage/bf_svc_usage_priv.h"
+
+extern int catalog_perm_mode_check(dm_in const char *pcVendor, dm_in const char *pcModeID,
+                                   dm_out bool_t *pbSkipPerms);
 
 #include <math.h>
 #include <stdio.h>
@@ -1266,7 +1267,7 @@ static void test_p3_wave3_gemini_probe_and_quota_swr(void)
         "        printf '{\"id\":1,\"result\":{\"userAgent\":\"codex-mock\"}}\\n'\n"
         "        ;;\n"
         "      *account/rateLimits/read*)\n"
-        "        printf '{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"pro\","
+        "        printf '{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"plus\","
         "\"primary\":{\"usedPercent\":25,\"windowDurationMins\":300,\"resetsAt\":1796603600},"
         "\"secondary\":{\"usedPercent\":40,\"windowDurationMins\":10080,"
         "\"resetsAt\":1797200000}}}}\\n'\n"
@@ -1317,13 +1318,26 @@ static void test_p3_wave3_gemini_probe_and_quota_swr(void)
     ASSERT_TRUE((DM_TRUE == bFoundGemini) && (DM_TRUE == bFoundCodex));
   }
 
-  /* 启动 SWR 并行预热：仅对已就绪通道（codex）后台预热，跳过未就绪 agy */
+  /* BF-866: 启动后台预热（仅对已就绪通道 codex 探测，跳过未就绪 agy）；
+   * force=false 为 0ms 纯缓存只读，等后台预热落槽后再读必 0ms 命中且不触碰手动刷新冷却 */
   ASSERT_EQ_INT(usage_quota_prewarm_available(), 1);
-  /* 在预热 in-flight 期间查询 -> 复用同一后台探测并等其写缓存完成 */
+  {
+    bf_quota_info_st stPeek;
+    uint32 u32W = 0u;
+    memset(&stPeek, 0, sizeof(stPeek));
+    for (u32W = 0u; u32W < 1000u; u32W++)
+    {
+      (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+      if ((DM_OK == usage_quota_peek_cache("codex", &stPeek)) && (DM_TRUE == stPeek.bValid))
+        break;
+      dm_sleep(5u);
+    }
+    ASSERT_EQ_INT(stPeek.bValid, DM_TRUE);
+  }
   memset(&stQw, 0, sizeof(stQw));
   stQw.iPending = 1;
   ASSERT_EQ_INT(usage_quota_get("codex", DM_FALSE, on_quota_done, &stQw), DM_OK);
-  wait_until_done(&stQw.iPending);
+  ASSERT_EQ_INT(stQw.iPending, 0);
   ASSERT_EQ_INT(stQw.iRc, DM_OK);
   ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
   ASSERT_EQ_INT(stQw.stQuota.u32BucketCount, 2);
@@ -1352,7 +1366,7 @@ static void test_p3_wave3_gemini_probe_and_quota_swr(void)
         "        printf '{\"id\":1,\"result\":{\"userAgent\":\"codex-mock\"}}\\n'\n"
         "        ;;\n"
         "      *account/rateLimits/read*)\n"
-        "        printf '{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"pro\","
+        "        printf '{\"id\":2,\"result\":{\"rateLimits\":{\"planType\":\"plus\","
         "\"primary\":{\"usedPercent\":10,\"windowDurationMins\":300,\"resetsAt\":1796603600},"
         "\"secondary\":{\"usedPercent\":44,\"windowDurationMins\":10080,"
         "\"resetsAt\":1797200000}}}}\\n'\n"
@@ -1425,10 +1439,25 @@ static void test_p3_wave3_gemini_probe_and_quota_swr(void)
     wait_until_done(&stOp.iPending);
     ASSERT_EQ_INT(stOp.iRc, DM_OK);
 
+    /* BF-866: 后台预热新就绪的 agy（不触碰 10s 手动刷新冷却），再以 force=false 0ms 纯缓存读取 */
+    ASSERT_TRUE(usage_quota_prewarm_available() >= 1);
+    {
+      bf_quota_info_st stPeek;
+      uint32 u32W = 0u;
+      memset(&stPeek, 0, sizeof(stPeek));
+      for (u32W = 0u; u32W < 1000u; u32W++)
+      {
+        (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+        if ((DM_OK == usage_quota_peek_cache("agy", &stPeek)) && (DM_TRUE == stPeek.bValid))
+          break;
+        dm_sleep(5u);
+      }
+      ASSERT_EQ_INT(stPeek.bValid, DM_TRUE);
+    }
     memset(&stQw, 0, sizeof(stQw));
     stQw.iPending = 1;
     ASSERT_EQ_INT(usage_quota_get("agy", DM_FALSE, on_quota_done, &stQw), DM_OK);
-    wait_until_done(&stQw.iPending);
+    ASSERT_EQ_INT(stQw.iPending, 0);
     ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
     ASSERT_EQ_INT(stQw.stQuota.u32BucketCount, 4);
     ASSERT_TRUE(0 == strcmp(stQw.stQuota.astBuckets[0].acWindow, "7d"));
@@ -1607,6 +1636,47 @@ static void test_bf483_hidden_models_and_bf495_global_mcp(void)
   u32Cnt = catalog_mcp_assets_for_bot(1, 2, astMcp, 16u);
   ASSERT_EQ_INT(u32Cnt, 1u);
   ASSERT_EQ_INT(astMcp[0].i64AssetID, i64GlobalMcpID);
+
+  /* BF-910: Case-insensitive name & identical (command,args) MCP upserts collapse to 1 row */
+  {
+    int64 i64Cua1 = 0, i64Cua2 = 0, i64Cua3 = 0;
+    stIn.pcKind = "mcp";
+    stIn.pcName = "cua-driver";
+    stIn.pcSource = "user";
+    stIn.pcSpecJson = "{\"transport\":\"stdio\",\"command\":\"/Applications/CuaDriverLocal.app/"
+                      "Contents/MacOS/cua-driver-local\",\"args\":[\"mcp\"]}";
+    memset(&stOp, 0, sizeof(stOp));
+    stOp.iPending = 1;
+    ASSERT_EQ_INT(acct_asset_upsert(&stIn, on_asset_id_done, &stOp), DM_OK);
+    wait_until_done(&stOp.iPending);
+    ASSERT_EQ_INT(stOp.iRc, DM_OK);
+    i64Cua1 = stOp.i64ID;
+    ASSERT_TRUE(i64Cua1 > 0);
+
+    stIn.pcName = "CUA-DRIVER";
+    memset(&stOp, 0, sizeof(stOp));
+    stOp.iPending = 1;
+    ASSERT_EQ_INT(acct_asset_upsert(&stIn, on_asset_id_done, &stOp), DM_OK);
+    wait_until_done(&stOp.iPending);
+    ASSERT_EQ_INT(stOp.iRc, DM_OK);
+    i64Cua2 = stOp.i64ID;
+    ASSERT_EQ_INT(i64Cua2, i64Cua1);
+
+    stIn.pcName = "cua-driver_a3df968b";
+    memset(&stOp, 0, sizeof(stOp));
+    stOp.iPending = 1;
+    ASSERT_EQ_INT(acct_asset_upsert(&stIn, on_asset_id_done, &stOp), DM_OK);
+    wait_until_done(&stOp.iPending);
+    ASSERT_EQ_INT(stOp.iRc, DM_OK);
+    i64Cua3 = stOp.i64ID;
+    ASSERT_EQ_INT(i64Cua3, i64Cua1);
+
+    memset(&stOp, 0, sizeof(stOp));
+    stOp.iPending = 1;
+    ASSERT_EQ_INT(acct_asset_delete(i64Cua1, on_op_done, &stOp), DM_OK);
+    wait_until_done(&stOp.iPending);
+    ASSERT_EQ_INT(stOp.iRc, DM_OK);
+  }
 
   /* Global (0, 0) assign accepted; dangling (0, 2) rejected */
   ASSERT_EQ_INT(acct_asset_assign(0, 2, i64GlobalMcpID, DM_TRUE, on_op_done, &stOp), DM_INVALID);
@@ -2649,7 +2719,7 @@ static void test_bf741_agy_quota_swr_stale_and_probe_env(void)
   }
 
 #ifndef _WIN32
-  /* (f) SWR usage_quota_peek_or_kick: fresh -> exact/bStale=0, dirty -> estimated/bStale=1 */
+  /* (f) BF-866 pure 0ms usage_quota_peek_cache: fresh -> exact/bStale=0, 0 auto-kick */
   {
     char acDir[512];
     char acDb[576];
@@ -2704,24 +2774,23 @@ static void test_bf741_agy_quota_swr_stale_and_probe_env(void)
     ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
 
     memset(&stPeek, 0, sizeof(stPeek));
-    ASSERT_EQ_INT(usage_quota_peek_or_kick("agy", &stPeek), DM_OK);
+    ASSERT_EQ_INT(usage_quota_peek_cache("agy", &stPeek), DM_OK);
     ASSERT_EQ_INT(stPeek.bValid, DM_TRUE);
     ASSERT_EQ_INT(stPeek.bStale, DM_FALSE);
+    ASSERT_EQ_INT(stPeek.bInFlight, DM_FALSE);
     ASSERT_TRUE(0 == strcmp(stPeek.acDataSource, "exact"));
 
-    usage_quota_mark_dirty("agy");
-    memset(&stPeek, 0, sizeof(stPeek));
-    ASSERT_EQ_INT(usage_quota_peek_or_kick("agy", &stPeek), DM_OK);
-    ASSERT_EQ_INT(stPeek.bValid, DM_TRUE);
-    ASSERT_EQ_INT(stPeek.bStale, DM_TRUE);
-    ASSERT_TRUE(0 == strcmp(stPeek.acDataSource, "estimated"));
-
-    /* Drain background refresh cleanly before fini */
+    /* BF-866: non-force get & peek_cache MUST stay pure read-only (0 background kick, exact intact)
+     */
     memset(&stQw, 0, sizeof(stQw));
     stQw.iPending = 1;
     ASSERT_EQ_INT(usage_quota_get("agy", DM_FALSE, on_quota_done, &stQw), DM_OK);
-    wait_until_done(&stQw.iPending);
+    ASSERT_EQ_INT(stQw.iPending, 0);
     ASSERT_EQ_INT(stQw.iRc, DM_OK);
+    ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
+    ASSERT_EQ_INT(stQw.stQuota.bStale, DM_FALSE);
+    ASSERT_EQ_INT(stQw.stQuota.bInFlight, DM_FALSE);
+    ASSERT_TRUE(0 == strcmp(stQw.stQuota.acDataSource, "exact"));
 
     bf_svc_usage_fini();
     dm_db_close();
@@ -2871,47 +2940,53 @@ static void test_bf741_r2_vendor_swr_parity(void)
   wait_until_done(&stQw.iPending);
   ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
 
-  /* Dirty AGY: BOTH non-force get callback AND peek_or_kick return bStale=1 + "estimated" */
-  usage_quota_mark_dirty("agy");
+  /* BF-866: non-force get & peek_cache MUST be pure read-only cache peek (0 SWR auto-kick) */
   memset(&stQw, 0, sizeof(stQw));
   stQw.iPending = 1;
   ASSERT_EQ_INT(usage_quota_get("agy", DM_FALSE, on_quota_done, &stQw), DM_OK);
   ASSERT_EQ_INT(stQw.iPending, 0);
   ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
-  ASSERT_EQ_INT(stQw.stQuota.bStale, DM_TRUE);
-  ASSERT_TRUE(0 == strcmp(stQw.stQuota.acDataSource, "estimated"));
+  ASSERT_EQ_INT(stQw.stQuota.bStale, DM_FALSE);
+  ASSERT_EQ_INT(stQw.stQuota.bInFlight, DM_FALSE);
+  ASSERT_TRUE(0 == strcmp(stQw.stQuota.acDataSource, "exact"));
 
   memset(&stPeek, 0, sizeof(stPeek));
-  ASSERT_EQ_INT(usage_quota_peek_or_kick("agy", &stPeek), DM_OK);
+  ASSERT_EQ_INT(usage_quota_peek_cache("agy", &stPeek), DM_OK);
   ASSERT_EQ_INT(stPeek.bValid, DM_TRUE);
-  ASSERT_EQ_INT(stPeek.bStale, DM_TRUE);
-  ASSERT_TRUE(0 == strcmp(stPeek.acDataSource, "estimated"));
+  ASSERT_EQ_INT(stPeek.bStale, DM_FALSE);
+  ASSERT_EQ_INT(stPeek.bInFlight, DM_FALSE);
+  ASSERT_TRUE(0 == strcmp(stPeek.acDataSource, "exact"));
 
-  /* Dirty Codex: BOTH non-force get callback AND peek_or_kick keep bStale=1 + "exact" */
-  usage_quota_mark_dirty("codex");
   memset(&stQw, 0, sizeof(stQw));
   stQw.iPending = 1;
   ASSERT_EQ_INT(usage_quota_get("codex", DM_FALSE, on_quota_done, &stQw), DM_OK);
   ASSERT_EQ_INT(stQw.iPending, 0);
   ASSERT_EQ_INT(stQw.stQuota.bValid, DM_TRUE);
-  ASSERT_EQ_INT(stQw.stQuota.bStale, DM_TRUE);
+  ASSERT_EQ_INT(stQw.stQuota.bStale, DM_FALSE);
+  ASSERT_EQ_INT(stQw.stQuota.bInFlight, DM_FALSE);
   ASSERT_TRUE(0 == strcmp(stQw.stQuota.acDataSource, "exact"));
 
   memset(&stPeek, 0, sizeof(stPeek));
-  ASSERT_EQ_INT(usage_quota_peek_or_kick("codex", &stPeek), DM_OK);
+  ASSERT_EQ_INT(usage_quota_peek_cache("codex", &stPeek), DM_OK);
   ASSERT_EQ_INT(stPeek.bValid, DM_TRUE);
-  ASSERT_EQ_INT(stPeek.bStale, DM_TRUE);
+  ASSERT_EQ_INT(stPeek.bStale, DM_FALSE);
+  ASSERT_EQ_INT(stPeek.bInFlight, DM_FALSE);
   ASSERT_TRUE(0 == strcmp(stPeek.acDataSource, "exact"));
 
-  /* Drain background refreshes cleanly before fini */
+  /* Manual force within 10s cooldown returns cached snapshot with bThrottled=DM_TRUE */
   memset(&stQw, 0, sizeof(stQw));
   stQw.iPending = 1;
   ASSERT_EQ_INT(usage_quota_get("agy", DM_TRUE, on_quota_done, &stQw), DM_OK);
-  wait_until_done(&stQw.iPending);
+  ASSERT_EQ_INT(stQw.iPending, 0);
+  ASSERT_EQ_INT(stQw.stQuota.bThrottled, DM_TRUE);
+  ASSERT_TRUE(stQw.stQuota.u32RetryAfterMs > 0u);
+
   memset(&stQw, 0, sizeof(stQw));
   stQw.iPending = 1;
   ASSERT_EQ_INT(usage_quota_get("codex", DM_TRUE, on_quota_done, &stQw), DM_OK);
-  wait_until_done(&stQw.iPending);
+  ASSERT_EQ_INT(stQw.iPending, 0);
+  ASSERT_EQ_INT(stQw.stQuota.bThrottled, DM_TRUE);
+  ASSERT_TRUE(stQw.stQuota.u32RetryAfterMs > 0u);
 
   bf_svc_usage_fini();
   dm_db_close();
@@ -2927,6 +3002,92 @@ static void test_bf741_r2_vendor_swr_parity(void)
   (void)dm_fs_rm_rf(acDir);
 #endif
   printf("[PASS] BF-741 R2 agy-only SWR stale=estimated parity (peek + non-force get)\n");
+}
+
+typedef struct bf780_probe_cb_ctx
+{
+  int *piDoneCount;
+  int *piLastRc;
+} bf780_probe_cb_ctx_st;
+
+static void bf780__on_probe_updated(dm_io void *pvUser)
+{
+  int *piCalls = (int *)pvUser;
+  if (NULL != piCalls)
+  {
+    (*piCalls)++;
+  }
+}
+
+static void bf780__on_probe_done_free(dm_in int iRc, dm_io void *pvUser)
+{
+  bf780_probe_cb_ctx_st *pstCtx = (bf780_probe_cb_ctx_st *)pvUser;
+  if (NULL != pstCtx)
+  {
+    if (NULL != pstCtx->piDoneCount)
+    {
+      (*pstCtx->piDoneCount)++;
+    }
+    if (NULL != pstCtx->piLastRc)
+    {
+      *pstCtx->piLastRc = iRc;
+    }
+    dm_free_tag(pstCtx);
+  }
+}
+
+static void test_bf780_catalog_probe_abort_and_drain_on_shutdown(void)
+{
+  char acDir[512];
+  char acDb[560];
+  int iUpdatedCalls = 0;
+  int iDoneCount = 0;
+  int iLastRc = DM_OK;
+  bf780_probe_cb_ctx_st *pstCtx = NULL;
+
+  make_temp_dir("bf780_drain", acDir, sizeof(acDir));
+  (void)snprintf(acDb, sizeof(acDb), "%s/botflow.db", acDir);
+
+  dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(dm_db_open(acDb), DM_OK);
+  ASSERT_EQ_INT(bf_svc_usage_init(NULL), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  catalog_probe_set_on_updated_hook(bf780__on_probe_updated, &iUpdatedCalls);
+
+  /* 1) Queue fire-and-forget + callback probe, then immediately abort+drain */
+  pstCtx = (bf780_probe_cb_ctx_st *)dm_calloc_tag(1u, sizeof(*pstCtx), DM_MEM_TAG_SCENARIO);
+  ASSERT_TRUE(NULL != pstCtx);
+  pstCtx->piDoneCount = &iDoneCount;
+  pstCtx->piLastRc = &iLastRc;
+
+  ASSERT_EQ_INT(catalog_probe_local_clis_ex(DM_TRUE, NULL, NULL), DM_OK);
+  ASSERT_EQ_INT(catalog_probe_local_clis_ex(DM_TRUE, bf780__on_probe_done_free, pstCtx), DM_OK);
+
+  catalog_probe_drain_shutdown();
+
+  ASSERT_EQ_INT(iDoneCount, 1);
+  ASSERT_EQ_INT(iLastRc, DM_IO);
+  ASSERT_EQ_INT(iUpdatedCalls, 0);
+
+  /* 2) New probes queued while shutdown abort is active must fail fast with DM_IO */
+  ASSERT_EQ_INT(catalog_probe_local_clis_ex(DM_TRUE, NULL, NULL), DM_IO);
+
+  /* 3) bf_svc_usage_fini() resets abort=0 via cat__probe_reset(); re-init allows probes again */
+  catalog_probe_set_on_updated_hook(NULL, NULL);
+  bf_svc_usage_fini();
+
+  dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(bf_svc_usage_init(NULL), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  /* 4) Fire-and-forget probe followed directly by bf_svc_usage_fini() drains cleanly (0B leak) */
+  ASSERT_EQ_INT(catalog_probe_local_clis_ex(DM_TRUE, NULL, NULL), DM_OK);
+  bf_svc_usage_fini();
+
+  dm_db_close();
+  (void)dm_fs_rm_rf(acDir);
+  printf("[PASS] BF-780 catalog_probe_abort_and_drain_on_shutdown (0B leak)\n");
 }
 
 int main(int argc, char **argv)
@@ -3004,6 +3165,10 @@ int main(int argc, char **argv)
     test_bf741_agy_quota_swr_stale_and_probe_env();
     test_bf741_r2_parse_collisions_and_sparse();
     test_bf741_r2_vendor_swr_parity();
+  }
+  if ((NULL == pcCase) || (0 == strcmp(pcCase, "bf780_probe_drain")))
+  {
+    test_bf780_catalog_probe_abort_and_drain_on_shutdown();
   }
 
   (void)dm_loop_close(dm_default_loop());

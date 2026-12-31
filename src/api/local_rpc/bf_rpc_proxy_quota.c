@@ -128,6 +128,10 @@ bool_t bf__rpc_try_proxy_acct_quota(dm_in uint32 u32LinkID, dm_in const dm_json_
     return DM_FALSE;
   }
   pcTarget = dm_json_str(pstRoot, "/target_device_id", "");
+  if ('\0' == pcTarget[0])
+  {
+    pcTarget = dm_json_str(pstRoot, "/device_id", "");
+  }
   if (('\0' == pcTarget[0]) || (0 == strcmp(pcTarget, "local")) ||
       (0 == strcmp(pcTarget, g_stLocalRpc.acLocalDeviceID)))
   {

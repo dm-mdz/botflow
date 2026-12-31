@@ -31,6 +31,7 @@ bf__blob_mgr_st g_stBlob;
 int bf_svc_blob_migrate_db(dm_in dm_db_st *pstDb);
 void bf_svc_blob_set_metered_cap(dm_in uint64 u64CapBytes);
 bool_t bf__blob_get_data_dir(dm_out char *pcOut, dm_in size_t uCap);
+void blob_peer_reset_all(void);
 int bf_svc_blob_download_stream(dm_in const char *pcReqJson, dm_in size_t uReqLen,
                                 dm_in bool_t bMeteredNet, dm_in bf_svc_blob_dl_chunk_cb pfChunk,
                                 dm_io void *pvUser, dm_out char **ppcAckJson);
@@ -232,6 +233,7 @@ void bf_svc_blob_fini(void)
 {
   uint32 u32I = 0u;
 
+  blob_peer_reset_all();
   if (DM_FALSE == g_stBlob.bInit)
   {
     return;

@@ -315,7 +315,8 @@ static int ws__sync_serialize_db_job(dm_in dm_db_st *pstDb, dm_in const char *pc
       pstDb,
       "SELECT p.proj_uid, p.name, p.stage, p.description, p.stages_json, p.manager_bot_id, "
       "p.ext_director, p.archived, p.sort_order, p.created_ms, p.updated_ms, "
-      "COALESCE(u.home_modules_json, '') "
+      "COALESCE(u.home_modules_json, ''), COALESCE(u.util_whitelist_json, ''), "
+      "COALESCE(u.util_whitelist_updated_ms, 0) "
       "FROM chat_proj p LEFT JOIN proj_ui_pref u ON u.proj_uid = p.proj_uid "
       "WHERE p.proj_uid = ?1;",
       &pstStmt);
@@ -343,38 +344,106 @@ static int ws__sync_serialize_db_job(dm_in dm_db_st *pstDb, dm_in const char *pc
   }
   i64MgrBotID = dm_db_col_int64(pstStmt, 5);
   ws__sync_lookup_bot_uid_db(pstDb, i64MgrBotID, acMgrUid, sizeof(acMgrUid));
-
-  (void)snprintf(acNum, sizeof(acNum),
-                 ",\"manager_bot_id\":%lld,\"ext_director\":%d,\"archived\":%d,\"sort_order\":%d,"
-                 "\"created_ms\":%lld,\"updated_ms\":%lld,\"home_modules_json\":",
-                 (long long)i64MgrBotID, dm_db_col_int(pstStmt, 6), dm_db_col_int(pstStmt, 7),
-                 dm_db_col_int(pstStmt, 8), (long long)dm_db_col_int64(pstStmt, 9),
-                 (long long)dm_db_col_int64(pstStmt, 10));
-
-  if ((DM_FALSE == ws__sb_append(&stSb, "{\"proj_uid\":")) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 0))) ||
-      (DM_FALSE == ws__sb_append(&stSb, ",\"name\":")) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 1))) ||
-      (DM_FALSE == ws__sb_append(&stSb, ",\"stage\":")) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 2))) ||
-      (DM_FALSE == ws__sb_append(&stSb, ",\"description\":")) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 3))) ||
-      (DM_FALSE == ws__sb_append(&stSb, ",\"stages_json\":")) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, pcStages)) ||
-      (DM_FALSE == ws__sb_append(&stSb, acNum)) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, pcHome)) ||
-      (DM_FALSE == ws__sb_append(&stSb, ",\"manager_bot_uid\":")) ||
-      (DM_OK != bf_jbuf_append_json_str(&stSb, acMgrUid)) ||
-      (DM_FALSE == ws__sb_append(&stSb, "}")))
   {
-    dm_db_finalize(pstStmt);
-    bf_jbuf_fini(&stSb);
-    return DM_ALLOC;
+    bf_jbuf_st stWlJson;
+    const char *pcWlOut =
+        "{\"excluded_roles\":[],\"excluded_bot_ids\":[],\"excluded_bot_uids\":[]}";
+    memset(&stWlJson, 0, sizeof(stWlJson));
+    if ((DM_OK == bf_jbuf_init(&stWlJson, 256u, DM_MEM_TAG_SCENARIO)) &&
+        (DM_OK ==
+         bf_ws_util_wl_export_json_db(pstDb, pcUid, dm_db_col_text(pstStmt, 12), &stWlJson)) &&
+        (NULL != stWlJson.pcBuf))
+    {
+      pcWlOut = stWlJson.pcBuf;
+    }
+
+    (void)snprintf(acNum, sizeof(acNum),
+                   ",\"manager_bot_id\":%lld,\"ext_director\":%d,\"archived\":%d,\"sort_order\":%d,"
+                   "\"created_ms\":%lld,\"updated_ms\":%lld,\"home_modules_json\":",
+                   (long long)i64MgrBotID, dm_db_col_int(pstStmt, 6), dm_db_col_int(pstStmt, 7),
+                   dm_db_col_int(pstStmt, 8), (long long)dm_db_col_int64(pstStmt, 9),
+                   (long long)dm_db_col_int64(pstStmt, 10));
+
+    if ((DM_FALSE == ws__sb_append(&stSb, "{\"proj_uid\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 0))) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"name\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 1))) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"stage\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 2))) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"description\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, dm_db_col_text(pstStmt, 3))) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"stages_json\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, pcStages)) ||
+        (DM_FALSE == ws__sb_append(&stSb, acNum)) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, pcHome)) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"manager_bot_uid\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, acMgrUid)) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"util_whitelist_json\":")) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, pcWlOut)) ||
+        (DM_FALSE == ws__sb_append(&stSb, ",\"util_whitelist_updated_ms\":")) ||
+        (DM_OK != bf_jbuf_append_i64(&stSb, dm_db_col_int64(pstStmt, 13))) ||
+        (DM_FALSE == ws__sb_append(&stSb, "}")))
+    {
+      bf_jbuf_fini(&stWlJson);
+      dm_db_finalize(pstStmt);
+      bf_jbuf_fini(&stSb);
+      return DM_ALLOC;
+    }
+    bf_jbuf_fini(&stWlJson);
   }
 
   dm_db_finalize(pstStmt);
   *ppcJsonOut = stSb.pcBuf;
   return DM_OK;
+}
+
+static int ws__sync_apply_ui_pref_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                     dm_in const char *pcHome, dm_in int64 i64Updated,
+                                     dm_in const dm_json_val_t *pstRoot)
+{
+  dm_stmt_st *pstStmt = NULL;
+  bf_jbuf_st stNormWl;
+  const char *pcUtilWl = dm_json_str(pstRoot, "/util_whitelist_json",
+                                     "{\"excluded_roles\":[],\"excluded_bot_ids\":[]}");
+  const char *pcBindWl = pcUtilWl;
+  int64 i64UtilWlUpd = dm_json_int(pstRoot, "/util_whitelist_updated_ms", 0);
+  int iRc = DM_OK;
+
+  memset(&stNormWl, 0, sizeof(stNormWl));
+  if ((DM_OK == bf_jbuf_init(&stNormWl, 256u, DM_MEM_TAG_SCENARIO)) &&
+      (DM_OK == bf_ws_util_wl_sync_apply_json_db(pstDb, pcUid, pcUtilWl, &stNormWl)) &&
+      (NULL != stNormWl.pcBuf))
+  {
+    pcBindWl = stNormWl.pcBuf;
+  }
+  iRc = dm_db_prep(
+      pstDb,
+      "INSERT INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms, util_whitelist_json, "
+      "util_whitelist_updated_ms) VALUES(?1, ?2, ?3, ?4, ?5) "
+      "ON CONFLICT(proj_uid) DO UPDATE SET "
+      "home_modules_json=CASE WHEN excluded.updated_ms >= proj_ui_pref.updated_ms "
+      "THEN excluded.home_modules_json ELSE proj_ui_pref.home_modules_json END, "
+      "updated_ms=MAX(proj_ui_pref.updated_ms, excluded.updated_ms), "
+      "util_whitelist_json=CASE WHEN excluded.util_whitelist_updated_ms > 0 AND "
+      "excluded.util_whitelist_updated_ms >= proj_ui_pref.util_whitelist_updated_ms "
+      "THEN excluded.util_whitelist_json ELSE proj_ui_pref.util_whitelist_json END, "
+      "util_whitelist_updated_ms=MAX(proj_ui_pref.util_whitelist_updated_ms, "
+      "excluded.util_whitelist_updated_ms);",
+      &pstStmt);
+  if (DM_OK != iRc)
+  {
+    bf_jbuf_fini(&stNormWl);
+    return iRc;
+  }
+  (void)dm_db_bind_text(pstStmt, 1, pcUid, -1);
+  (void)dm_db_bind_text(pstStmt, 2, pcHome, -1);
+  (void)dm_db_bind_int64(pstStmt, 3, i64Updated);
+  (void)dm_db_bind_text(pstStmt, 4, pcBindWl, -1);
+  (void)dm_db_bind_int64(pstStmt, 5, i64UtilWlUpd);
+  iRc = dm_db_step(pstStmt);
+  dm_db_finalize(pstStmt);
+  bf_jbuf_fini(&stNormWl);
+  return iRc;
 }
 
 static int ws__sync_apply_db_job(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
@@ -495,18 +564,7 @@ static int ws__sync_apply_db_job(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
       dm_db_finalize(pstStmt);
       pstStmt = NULL;
     }
-    iRc = dm_db_prep(pstDb,
-                     "INSERT OR REPLACE INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) "
-                     "VALUES(?1, ?2, ?3);",
-                     &pstStmt);
-    if (DM_OK == iRc)
-    {
-      (void)dm_db_bind_text(pstStmt, 1, pcUid, -1);
-      (void)dm_db_bind_text(pstStmt, 2, pcHome, -1);
-      (void)dm_db_bind_int64(pstStmt, 3, i64Updated);
-      iRc = dm_db_step(pstStmt);
-      dm_db_finalize(pstStmt);
-    }
+    iRc = ws__sync_apply_ui_pref_db(pstDb, pcUid, pcHome, i64Updated, pstRoot);
   }
 
   dm_json_doc_free(pstDoc);
@@ -666,4 +724,94 @@ void ws__sync_register(void)
   stReg.bProjectScoped = DM_TRUE;
   stReg.pfResolveProjUid = ws__sync_resolve_proj_uid;
   (void)sync_register_entity(&stReg);
+
+  memset(&stReg, 0, sizeof(stReg));
+  stReg.pcEntityType = "proj_groups";
+  stReg.u32SchemaVer = 1u;
+  stReg.bPrimaryAuthoritative = DM_TRUE;
+  stReg.pfSerialize = ws__sync_serialize_proj_groups_db;
+  stReg.pfApply = ws__sync_apply_proj_groups_db;
+  stReg.pfDelete = bf_ws__sync_delete_proj_groups_db;
+  stReg.pfDigest = ws__sync_digest_proj_groups_db;
+  stReg.pfAfterCommit = ws__sync_after_commit_proj_groups;
+  stReg.bProjectScoped = DM_FALSE;
+  (void)sync_register_entity(&stReg);
+}
+
+bool_t bf_ws_sync_ref_proj_db(dm_in dm_db_st *pstDb, dm_in int iOp, dm_in int64 i64LocalID,
+                              dm_in const char *pcUid, dm_out char *pcUidOut, dm_in size_t uCap,
+                              dm_out int64 *pi64LocalIdOut)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bOk = DM_FALSE;
+
+  if (NULL == pstDb)
+  {
+    return DM_FALSE;
+  }
+  if (0 == iOp)
+  {
+    if (DM_OK == dm_db_prep(pstDb,
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_proj';",
+                            &pstS))
+    {
+      bOk = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+      dm_db_finalize(pstS);
+    }
+    return bOk;
+  }
+  if (1 == iOp)
+  {
+    if ((i64LocalID <= 0) || (NULL == pcUidOut) || (0u == uCap))
+    {
+      return DM_FALSE;
+    }
+    pcUidOut[0] = '\0';
+    if (DM_OK == dm_db_prep(pstDb, "SELECT proj_uid FROM chat_proj WHERE id=?1;", &pstS))
+    {
+      (void)dm_db_bind_int64(pstS, 1, i64LocalID);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        const char *pcU = dm_db_col_text(pstS, 0);
+        if ((NULL != pcU) && ('\0' != pcU[0]))
+        {
+          bf_str_copy(pcUidOut, uCap, pcU);
+          bOk = DM_TRUE;
+        }
+      }
+      dm_db_finalize(pstS);
+    }
+    return bOk;
+  }
+  if (2 == iOp)
+  {
+    if ((NULL == pcUid) || ('\0' == pcUid[0]) || (NULL == pi64LocalIdOut))
+    {
+      return DM_FALSE;
+    }
+    *pi64LocalIdOut = 0;
+    if (DM_OK == dm_db_prep(pstDb, "SELECT id FROM chat_proj WHERE proj_uid=?1;", &pstS))
+    {
+      (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        int64 i64Id = dm_db_col_int64(pstS, 0);
+        if (i64Id > 0)
+        {
+          *pi64LocalIdOut = i64Id;
+          bOk = DM_TRUE;
+        }
+      }
+      dm_db_finalize(pstS);
+    }
+    return bOk;
+  }
+  if ((3 == iOp) && (i64LocalID > 0) &&
+      (DM_OK == dm_db_prep(pstDb, "SELECT 1 FROM chat_proj WHERE id=?1 AND proj_uid!='';", &pstS)))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64LocalID);
+    bOk = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+    dm_db_finalize(pstS);
+  }
+  return bOk;
 }

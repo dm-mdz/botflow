@@ -15,6 +15,7 @@
 #include "bf_rpc_priv.h"
 #include "common/bf_dfx_log.h"
 #include "svc/push/bf_svc_push.h"
+#include "svc/sched/bf_svc_sched.h"
 #include "svc/sync/bf_svc_sync.h"
 
 #include <dm/json.h>
@@ -55,7 +56,8 @@ typedef struct bf__cua_peer_sub
   uint16 u16PendingH;
   uint32 u32PendingLatencyMs;
   uint64 u64DroppedFrames;
-  dm_timer_st *pstDrainTimer;
+  bf_sched_deadline_st stDrainDl;
+  bool_t bDrainDlInit;
 } bf__cua_peer_sub_st;
 
 typedef struct bf__cua_reasm_slot
@@ -116,12 +118,20 @@ static uint32 bf__ps_get_u32_be(dm_in const uint8 au8[4])
          (uint32)au8[3];
 }
 
-static void bf__ps_on_timer_closed(dm_io dm_handle_st *pstH)
+static void bf__ps_cua_sub_reset_fields(dm_io bf__cua_peer_sub_st *pstS)
 {
-  if (NULL != pstH)
-  {
-    dm_free_tag(pstH);
-  }
+  pstS->bUsed = DM_FALSE;
+  pstS->acPeerID[0] = '\0';
+  pstS->u32StreamID = 0u;
+  pstS->bTxBusy = DM_FALSE;
+  pstS->bHasPending = DM_FALSE;
+  pstS->pu8PendingJpeg = NULL;
+  pstS->uPendingLen = 0u;
+  pstS->u32PendingSeq = 0u;
+  pstS->u16PendingW = 0u;
+  pstS->u16PendingH = 0u;
+  pstS->u32PendingLatencyMs = 0u;
+  pstS->u64DroppedFrames = 0u;
 }
 
 static void bf__ps_cua_sub_clear(dm_io bf__cua_peer_sub_st *pstS)
@@ -130,23 +140,17 @@ static void bf__ps_cua_sub_clear(dm_io bf__cua_peer_sub_st *pstS)
   {
     return;
   }
-  if (NULL != pstS->pstDrainTimer)
+  if (DM_TRUE == pstS->bDrainDlInit)
   {
-    dm_timer_st *pstT = pstS->pstDrainTimer;
-    pstS->pstDrainTimer = NULL;
-    pstT->data = NULL;
-    (void)dm_timer_stop(pstT);
-    if (!dm_is_closing((dm_handle_st *)pstT))
-    {
-      dm_close((dm_handle_st *)pstT, bf__ps_on_timer_closed);
-    }
+    bf_sched_deadline_fini(&pstS->stDrainDl);
+    pstS->bDrainDlInit = DM_FALSE;
   }
   if (NULL != pstS->pu8PendingJpeg)
   {
     dm_free_tag(pstS->pu8PendingJpeg);
     pstS->pu8PendingJpeg = NULL;
   }
-  memset(pstS, 0, sizeof(*pstS));
+  bf__ps_cua_sub_reset_fields(pstS);
 }
 
 static void bf__ps_reasm_clear(dm_io bf__cua_reasm_slot_st *pstR)
@@ -276,9 +280,9 @@ static void bf__ps_cua_store_pending(dm_io bf__cua_peer_sub_st *pstS, dm_in cons
   pstS->bHasPending = DM_TRUE;
 }
 
-static void bf__ps_cua_drain_timer_cb(dm_io dm_timer_st *pstT)
+static void bf__ps_cua_drain_timer_cb(dm_io void *pvUser)
 {
-  bf__cua_peer_sub_st *pstS = (bf__cua_peer_sub_st *)pstT->data;
+  bf__cua_peer_sub_st *pstS = (bf__cua_peer_sub_st *)pvUser;
   int iRc = DM_OK;
 
   if ((NULL == pstS) || (DM_FALSE == pstS->bUsed) || (DM_FALSE == pstS->bHasPending))
@@ -295,7 +299,8 @@ static void bf__ps_cua_drain_timer_cb(dm_io dm_timer_st *pstT)
                           pstS->u16PendingW, pstS->u16PendingH, pstS->u32PendingLatencyMs);
   if (DM_BUSY == iRc)
   {
-    (void)dm_timer_start(pstT, bf__ps_cua_drain_timer_cb, BF_CUA_DRAIN_RETRY_MS, 0u);
+    bf_sched_deadline_rearm(&pstS->stDrainDl, DM_TRUE,
+                            (uint64)bf_now_mono_ms() + BF_CUA_DRAIN_RETRY_MS);
     return;
   }
   if (NULL != pstS->pu8PendingJpeg)
@@ -310,23 +315,13 @@ static void bf__ps_cua_drain_timer_cb(dm_io dm_timer_st *pstT)
 
 static void bf__ps_cua_arm_drain(dm_io bf__cua_peer_sub_st *pstS)
 {
-  if (NULL == pstS->pstDrainTimer)
+  if (DM_FALSE == pstS->bDrainDlInit)
   {
-    dm_timer_st *pstT = (dm_timer_st *)dm_calloc_tag(1u, sizeof(*pstT), BF_RPC_MEM_TAG);
-    if (NULL == pstT)
-    {
-      return;
-    }
-    if (0 != dm_timer_init(dm_default_loop(), pstT))
-    {
-      dm_free_tag(pstT);
-      return;
-    }
-    pstT->data = pstS;
-    pstS->pstDrainTimer = pstT;
-    dm_unref((dm_handle_st *)pstT);
+    bf_sched_deadline_init(&pstS->stDrainDl, bf__ps_cua_drain_timer_cb, pstS);
+    pstS->bDrainDlInit = DM_TRUE;
   }
-  (void)dm_timer_start(pstS->pstDrainTimer, bf__ps_cua_drain_timer_cb, BF_CUA_DRAIN_RETRY_MS, 0u);
+  bf_sched_deadline_rearm(&pstS->stDrainDl, DM_TRUE,
+                          (uint64)bf_now_mono_ms() + BF_CUA_DRAIN_RETRY_MS);
 }
 
 int bf__rpc_peer_stream_cua_sub_add(dm_in const char *pcPeerID)
@@ -360,7 +355,7 @@ int bf__rpc_peer_stream_cua_sub_add(dm_in const char *pcPeerID)
   {
     return DM_BUSY;
   }
-  memset(pstFree, 0, sizeof(*pstFree));
+  bf__ps_cua_sub_reset_fields(pstFree);
   pstFree->bUsed = DM_TRUE;
   pstFree->u32StreamID = g_u32NextCuaStreamID++;
   bf_str_copy(pstFree->acPeerID, sizeof(pstFree->acPeerID), pcPeerID);

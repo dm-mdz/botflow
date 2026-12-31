@@ -1,0 +1,10 @@
+{
+  "name": "entry",
+  "version": "3.1.0",
+  "description": "BotFlow HarmonyOS NEXT ArkWeb thin shell entry module with native N-API AVCodec & ArkTS bridges",
+  "main": "",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "libh264_ohos_napi.so": "file:./src/main/cpp/types/libh264_ohos_napi"
+  }
+}

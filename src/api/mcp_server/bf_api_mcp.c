@@ -17,6 +17,7 @@
 #include "common/bf_common_util.h"
 #include "common/bf_dfx_log.h"
 #include "svc/sec/bf_svc_sec.h"
+#include "svc/sec/bf_svc_sec_ext.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -230,6 +231,7 @@ int bf_mcp__http_status_for_err(dm_in int iErrCode)
     return 401;
   case BF_MCP_E_FORBIDDEN:
   case DM_PERM:
+  case BF_SEC_E_FORBIDDEN_CMD:
   case BF_CLUSTER_E_REMOTE_EXEC_DENIED:
     return 403;
   case BF_MCP_E_RATE_LIMIT:
@@ -931,7 +933,7 @@ static void bf_mcp__dispatch_jsonrpc(dm_io bf_mcp_call_ctx_st *pstCtx,
   {
     bf_mcp__reply_rpc_ok(pstCtx->u64ConnID, pstCtx->acRpcIDRaw,
                          "{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{\"tools\":{}},"
-                         "\"serverInfo\":{\"name\":\"botflow-mcp\",\"version\":\"3.0.0\"}}");
+                         "\"serverInfo\":{\"name\":\"botflow-mcp\",\"version\":\"3.1.0\"}}");
   }
   else if (0 == strcmp(pcMethod, "ping"))
   {
@@ -1178,18 +1180,11 @@ int bf_api_mcp_start(dm_in const bf_api_mcp_opt_st *pstOpt)
   return DM_OK;
 }
 
-void bf_api_mcp_stop(void)
+uint32 bf_api_mcp_drop_all_sessions(void)
 {
   uint32 u32I = 0u;
+  uint32 u32Dropped = 0u;
 
-  if (DM_TRUE != bf_api_mcp_is_running())
-  {
-    return;
-  }
-  if (bf_api_mcp_sse_active_count() > 0u)
-  {
-    (void)bf_api_mcp_sse_broadcast("shutdown", "{}");
-  }
   for (u32I = 0u; u32I < BF_MCP_SSE_MAX_CONNS; u32I++)
   {
     if (DM_TRUE == g_stMcpSrv.astSse[u32I].bUsed)
@@ -1198,17 +1193,36 @@ void bf_api_mcp_stop(void)
       (void)dm_link_close(g_stMcpSrv.astSse[u32I].u64ConnID);
       g_stMcpSrv.astSse[u32I].bUsed = DM_FALSE;
       g_stMcpSrv.astSse[u32I].u64ConnID = DM_CONN_ID_INVALID;
+      g_stMcpSrv.astSse[u32I].i64ProjID = 0;
+      g_stMcpSrv.astSse[u32I].i64BotID = 0;
+      u32Dropped++;
     }
-  }
-  if (bf_mcp__sse_wait_active_count() > 0u)
-  {
-    BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = "MCP_STOP_DRAIN"}), "sse_waits=%u",
-                (unsigned)bf_mcp__sse_wait_active_count());
   }
   bf_mcp__sse_wait_cleanup_all();
   bf_mcp__term_waits_clear();
   bf_mcp__admin_gate_cleanup_all();
+  bf_mcp__exec_vault_clear();
   bf_mcp__sched_bot_reset();
+  return u32Dropped;
+}
+
+void bf_api_mcp_stop(void)
+{
+  if (DM_TRUE != bf_api_mcp_is_running())
+  {
+    return;
+  }
+  if (bf_api_mcp_sse_active_count() > 0u)
+  {
+    (void)bf_api_mcp_sse_broadcast("shutdown", "{}");
+  }
+  if ((bf_mcp__sse_wait_active_count() > 0u) || (gate_vault_card_active_count() > 0u))
+  {
+    BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = "MCP_STOP_DRAIN"}), "sse_waits=%u vault_cards=%u",
+                (unsigned)bf_mcp__sse_wait_active_count(),
+                (unsigned)gate_vault_card_active_count());
+  }
+  (void)bf_api_mcp_drop_all_sessions();
   g_stMcpSrv.bRunning = DM_FALSE;
   return;
 }
@@ -1386,6 +1400,7 @@ void bf_api_mcp_on_conn_close(dm_in dm_conn_id_t u64ConnID)
   bf_mcp__sse_wait_drop_conn(u64ConnID);
   bf_mcp__term_waits_drop_conn(u64ConnID);
   bf_mcp__admin_gate_drop_conn(u64ConnID);
+  bf_mcp__exec_vault_drop_conn(u64ConnID);
 
   for (u32I = 0u; u32I < BF_MCP_SSE_MAX_CONNS; u32I++)
   {

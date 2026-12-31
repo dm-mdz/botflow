@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "api.acp.lru"
 
 #include "bf_api_acp_priv.h"
+#include "bf_vendor_caps_gen.h"
 #include "common/bf_dfx_log.h"
 #include "biz/tool/bf_biz_tool.h"
 #include "svc/sec/bf_svc_sec_ext.h"
@@ -801,7 +802,7 @@ bf_acp_proc_st *bf_acp__proc_acquire_via_lru(dm_in const char *pcVendor, dm_in c
   bf_acp_proc_st *pstBestProc = NULL;
   bf_acp_slot_st *pstBestOldest = NULL;
   uint32 u32BestNeed = 1u;
-  bool_t bIsCodex = ((NULL != pcVendor) && (0 == strcmp(pcVendor, "codex"))) ? DM_TRUE : DM_FALSE;
+  bool_t bGlobalPool = bf_vendor_harness_uses_global_pool(pcVendor);
   uint32 u32P = 0u;
 
   for (u32P = 0u; u32P < BF_ACP_PROC_MAX; u32P++)
@@ -812,10 +813,10 @@ bf_acp_proc_st *bf_acp__proc_acquire_via_lru(dm_in const char *pcVendor, dm_in c
     uint32 u32Evictable = 0u;
     if ((DM_TRUE != pstCand->bUsed) || (DM_TRUE != pstCand->bSharedMux) ||
         (BF_ACP_ST_READY != pstCand->eState) ||
-        ((DM_FALSE == bIsCodex) && (pstCand->i64OwnerProjID != i64OwnerProjID)) ||
+        ((DM_FALSE == bGlobalPool) && (pstCand->i64OwnerProjID != i64OwnerProjID)) ||
         (pstCand->u32AttachedSlots < u32MuxLim) || (DM_TRUE == pstCand->bWriteCongested) ||
         (DM_TRUE == pstCand->bDraining) ||
-        ((DM_FALSE == bIsCodex) && (DM_TRUE == bf_acp__proc_has_cancelling_slot(pstCand))))
+        ((DM_FALSE == bGlobalPool) && (DM_TRUE == bf_acp__proc_has_cancelling_slot(pstCand))))
     {
       continue;
     }
@@ -824,7 +825,7 @@ bf_acp_proc_st *bf_acp__proc_acquire_via_lru(dm_in const char *pcVendor, dm_in c
     {
       continue;
     }
-    if (DM_TRUE == bIsCodex)
+    if (DM_TRUE == bGlobalPool)
     {
       u32NeedEvict = (pstCand->u32AttachedSlots >= u32MuxLim)
                          ? (pstCand->u32AttachedSlots - u32MuxLim + 1u)

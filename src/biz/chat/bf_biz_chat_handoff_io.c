@@ -13,6 +13,7 @@
 #include <dm.h>
 #include <dm/fs_util.h>
 #include <dm/json.h>
+#include <dm/utf8.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -100,37 +101,15 @@ static void bf_handoff__utf8_head_chars(dm_in const char *pcText, dm_in uint32 u
                                         dm_in size_t uMaxBytes, dm_out char *pcOut,
                                         dm_in size_t uCap)
 {
-  size_t uLen = 0u;
-  size_t uPos = 0u;
-  size_t uLimit = 0u;
-  uint32 u32Chars = 0u;
+  size_t uEffCap = 0u;
 
   if ((NULL == pcOut) || (0u == uCap))
     return;
   pcOut[0] = '\0';
   if ((NULL == pcText) || ('\0' == pcText[0]))
     return;
-  uLen = strlen(pcText);
-  uLimit = (uMaxBytes < (uCap - 1u)) ? uMaxBytes : (uCap - 1u);
-  if (uLen < uLimit)
-    uLimit = uLen;
-  while (uPos < uLimit)
-  {
-    unsigned char u8C = (unsigned char)pcText[uPos];
-    size_t uCharLen = 1u;
-    if ((u8C & 0xE0u) == 0xC0u)
-      uCharLen = 2u;
-    else if ((u8C & 0xF0u) == 0xE0u)
-      uCharLen = 3u;
-    else if ((u8C & 0xF8u) == 0xF0u)
-      uCharLen = 4u;
-    if ((u32Chars >= u32MaxChars) || ((uPos + uCharLen) > uLimit))
-      break;
-    uPos += uCharLen;
-    u32Chars++;
-  }
-  memcpy(pcOut, pcText, uPos);
-  pcOut[uPos] = '\0';
+  uEffCap = (uMaxBytes < (uCap - 1u)) ? (uMaxBytes + 1u) : uCap;
+  (void)dm_utf8_prefix_copy(pcText, strlen(pcText), (size_t)u32MaxChars, pcOut, uEffCap);
 }
 
 static void bf_handoff__utf8_tail_chars(dm_in const char *pcText, dm_in uint32 u32MaxChars,
@@ -138,9 +117,11 @@ static void bf_handoff__utf8_tail_chars(dm_in const char *pcText, dm_in uint32 u
                                         dm_in size_t uCap)
 {
   size_t uLen = 0u;
-  size_t uStart = 0u;
+  size_t uPos = 0u;
+  size_t uTotal = 0u;
+  size_t uSkip = 0u;
+  size_t uIdx = 0u;
   size_t uLimit = 0u;
-  uint32 u32Chars = 0u;
 
   if ((NULL == pcOut) || (0u == uCap))
     return;
@@ -148,26 +129,27 @@ static void bf_handoff__utf8_tail_chars(dm_in const char *pcText, dm_in uint32 u
   if ((NULL == pcText) || ('\0' == pcText[0]))
     return;
   uLen = strlen(pcText);
-  uStart = uLen;
-  while (uStart > 0u)
-  {
-    uStart--;
-    if (0x80u != (((unsigned char)pcText[uStart]) & 0xC0u))
-    {
-      u32Chars++;
-      if (u32Chars >= u32MaxChars)
-        break;
-    }
-  }
   uLimit = (uMaxBytes < (uCap - 1u)) ? uMaxBytes : (uCap - 1u);
-  if ((uLen - uStart) > uLimit)
+  while (uPos < uLen)
   {
-    uStart = uLen - uLimit;
-    while ((uStart < uLen) && (0x80u == (((unsigned char)pcText[uStart]) & 0xC0u)))
-      uStart++;
+    size_t uStep = 1u;
+    if (DM_OK != dm_utf8_decode_one(pcText + uPos, uLen - uPos, NULL, &uStep))
+      uStep = 1u;
+    uPos += uStep;
+    uTotal++;
   }
-  memcpy(pcOut, pcText + uStart, uLen - uStart);
-  pcOut[uLen - uStart] = '\0';
+  uSkip = (uTotal > (size_t)u32MaxChars) ? (uTotal - (size_t)u32MaxChars) : 0u;
+  uPos = 0u;
+  while ((uPos < uLen) && ((uIdx < uSkip) || ((uLen - uPos) > uLimit)))
+  {
+    size_t uStep = 1u;
+    if (DM_OK != dm_utf8_decode_one(pcText + uPos, uLen - uPos, NULL, &uStep))
+      uStep = 1u;
+    uPos += uStep;
+    uIdx++;
+  }
+  memcpy(pcOut, pcText + uPos, uLen - uPos);
+  pcOut[uLen - uPos] = '\0';
 }
 
 static void bf_handoff__append_active_tasks_db(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,

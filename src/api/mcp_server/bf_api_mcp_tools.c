@@ -22,6 +22,7 @@
 #include "biz/task/bf_biz_task.h"
 #include "biz/workspace/bf_biz_workspace.h"
 #include "svc/push/bf_dfx_log.h"
+#include "svc/push/bf_svc_push.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -32,6 +33,7 @@ typedef struct bf_mcp_async_ctx
 {
   dm_conn_id_t u64ConnID;
   int64 i64ConvID;
+  int64 i64BotID;
   char acRpcIDRaw[BF_MCP_ID_STR_CAP];
   char acIgnoredFields[256];
   bf_bot_exec_switch_resp_st stSwitchResp;
@@ -62,46 +64,8 @@ static const char *bf_mcp__bot_cap_str(dm_in bf_bot_dev_cap_et eCap)
   }
 }
 
-static int bf_mcp__hex_nibble(dm_in char cCh)
-{
-  if ((cCh >= '0') && (cCh <= '9'))
-  {
-    return (int)(cCh - '0');
-  }
-  if ((cCh >= 'a') && (cCh <= 'f'))
-  {
-    return 10 + (int)(cCh - 'a');
-  }
-  if ((cCh >= 'A') && (cCh <= 'F'))
-  {
-    return 10 + (int)(cCh - 'A');
-  }
-  return -1;
-}
-
-static bool_t bf_mcp__decode_hex64(dm_in const char *pcHex, dm_out uint8 au8Out[64])
-{
-  uint32 u32I = 0u;
-
-  if ((NULL == pcHex) || (128u != strlen(pcHex)))
-  {
-    return DM_FALSE;
-  }
-  for (u32I = 0u; u32I < 64u; u32I++)
-  {
-    int iHi = bf_mcp__hex_nibble(pcHex[u32I * 2u]);
-    int iLo = bf_mcp__hex_nibble(pcHex[u32I * 2u + 1u]);
-    if ((iHi < 0) || (iLo < 0))
-    {
-      return DM_FALSE;
-    }
-    au8Out[u32I] = (uint8)((iHi << 4) | iLo);
-  }
-  return DM_TRUE;
-}
-
 /* ========================================================================== */
-/* B5 集群与按 Bot 切换运行电脑 / 纳管 / 4 道安全关工具                        */
+/* B5 集群与按 Bot 切换运行电脑 / 纳管工具                                     */
 /* ========================================================================== */
 
 void bf_mcp__reply_switch_resp(dm_in dm_conn_id_t u64ConnID, dm_in const char *pcRpcIDRaw,
@@ -165,11 +129,51 @@ static void bf_mcp__on_switch_wake_done(dm_in int iRc, dm_in const bf_chat_dispa
   return;
 }
 
+static void bf_mcp__on_exec_switch_async_done(dm_in int iRc,
+                                              dm_in const bf_bot_exec_switch_resp_st *pstResp,
+                                              dm_io void *pvUser)
+{
+  bf_mcp_async_ctx_st *pstA = (bf_mcp_async_ctx_st *)pvUser;
+  bf_push_presence_st stPres;
+
+  if (NULL == pstA)
+    return;
+  if ((DM_OK != iRc) || (NULL == pstResp))
+  {
+    int iErr = (DM_OK != iRc) ? iRc : DM_FAILD;
+    bf_mcp__reply_rpc_err(pstA->u64ConnID, bf_mcp__http_status_for_err(iErr), pstA->acRpcIDRaw,
+                          iErr, bf_errno_name(iErr));
+    dm_free_tag(pstA);
+    return;
+  }
+  pstA->stSwitchResp = *pstResp;
+  if (NULL != g_stMcpSrv.stOpt.pfOnExecSwitched)
+  {
+    (void)g_stMcpSrv.stOpt.pfOnExecSwitched(pstResp->i64BotID, pstResp->acExecDeviceID,
+                                            pstResp->i64BindEpoch, pstResp->u32DispatchedQueued,
+                                            g_stMcpSrv.stOpt.pvUser);
+  }
+  memset(&stPres, 0, sizeof(stPres));
+  if ((pstA->i64ConvID > 0) && (0u == pstResp->u32DispatchedQueued) &&
+      (0 == strcmp(pstResp->acState, "committed")) &&
+      !((DM_OK == push_presence_get(pstA->i64BotID, &stPres)) &&
+        (BF_BOT_ST_ERROR == stPres.eState)))
+  {
+    if (DM_OK == bf_chat_wake_dispatch_queued(pstA->i64ConvID, pstA->i64BotID,
+                                              bf_mcp__on_switch_wake_done, pstA))
+    {
+      return;
+    }
+  }
+  bf_mcp__reply_switch_resp(pstA->u64ConnID, pstA->acRpcIDRaw, &pstA->stSwitchResp);
+  dm_free_tag(pstA);
+}
+
 static void bf_mcp__tool_switch_exec_device(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                             dm_in const dm_json_val_t *pstRoot)
 {
   bf_bot_exec_switch_req_st stReq;
-  bf_bot_exec_switch_resp_st stResp;
+  bf_mcp_async_ctx_st *pstA = NULL;
   const char *pcTarget = NULL;
   const char *pcMode = NULL;
   int64 i64BotID = 0;
@@ -199,7 +203,6 @@ static void bf_mcp__tool_switch_exec_device(dm_in const bf_mcp_call_ctx_st *pstC
   }
 
   memset(&stReq, 0, sizeof(stReq));
-  memset(&stResp, 0, sizeof(stResp));
   stReq.i64BotID = i64BotID;
   bf_str_copy(stReq.acTargetDeviceID, sizeof(stReq.acTargetDeviceID), pcTarget);
   if (i64Expected >= 0)
@@ -234,107 +237,21 @@ static void bf_mcp__tool_switch_exec_device(dm_in const bf_mcp_call_ctx_st *pstC
     }
   }
 
-  iRc = bf_cluster_bot_exec_device_switch(&stReq, &stResp);
+  pstA = bf_mcp__async_new(pstCtx);
+  if (NULL == pstA)
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 500, pstCtx->acRpcIDRaw, DM_ALLOC, "out of memory");
+    return;
+  }
+  pstA->i64ConvID = i64ConvID;
+  pstA->i64BotID = i64BotID;
+  iRc = bf_cluster_bot_exec_device_switch_async(&stReq, bf_mcp__on_exec_switch_async_done, pstA);
   if (DM_OK != iRc)
   {
+    dm_free_tag(pstA);
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
                           iRc, bf_errno_name(iRc));
-    return;
   }
-
-  if (NULL != g_stMcpSrv.stOpt.pfOnExecSwitched)
-  {
-    (void)g_stMcpSrv.stOpt.pfOnExecSwitched(stResp.i64BotID, stResp.acExecDeviceID,
-                                            stResp.i64BindEpoch, stResp.u32DispatchedQueued,
-                                            g_stMcpSrv.stOpt.pvUser);
-  }
-
-  /* 切主提交且显式指定了 conv_id 且 B5 未合并续跑时，主动联动 B2 续跑积压队列 */
-  if ((i64ConvID > 0) && (0u == stResp.u32DispatchedQueued) &&
-      (0 == strcmp(stResp.acState, "committed")))
-  {
-    bf_mcp_async_ctx_st *pstA = bf_mcp__async_new(pstCtx);
-    if (NULL != pstA)
-    {
-      pstA->stSwitchResp = stResp;
-      if (DM_OK == bf_chat_wake_dispatch_queued(i64ConvID, stReq.i64BotID,
-                                                bf_mcp__on_switch_wake_done, pstA))
-      {
-        return;
-      }
-      dm_free_tag(pstA);
-    }
-  }
-
-  bf_mcp__reply_switch_resp(pstCtx->u64ConnID, pstCtx->acRpcIDRaw, &stResp);
-  return;
-}
-
-static void bf_mcp__tool_set_managed_devices(dm_in const bf_mcp_call_ctx_st *pstCtx,
-                                             dm_in const dm_json_val_t *pstRoot)
-{
-  bf_bot_managed_item_st astItems[32];
-  uint32 u32Count = 0u;
-  uint32 u32Managed = 0u;
-  uint32 u32I = 0u;
-  int64 i64BotID = 0;
-  char acResp[96];
-  int iRc = DM_OK;
-
-  if (DM_TRUE != bf_mcp_tier_at_least(pstCtx, BF_MCP_TIER_DIRECTOR))
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 403, pstCtx->acRpcIDRaw, BF_MCP_E_FORBIDDEN,
-                          "botflow_bot_set_managed_devices requires director bot");
-    return;
-  }
-  i64BotID = dm_json_int(pstRoot, "/params/arguments/bot_id", 0);
-  if (i64BotID <= 0)
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
-                          "missing bot_id");
-    return;
-  }
-
-  memset(astItems, 0, sizeof(astItems));
-  for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(astItems); u32I++)
-  {
-    char acPtrDev[96];
-    char acPtrEn[96];
-    char acPtrMask[96];
-    const char *pcDev = NULL;
-
-    (void)snprintf(acPtrDev, sizeof(acPtrDev), "/params/arguments/items/%u/target_device_id", u32I);
-    pcDev = dm_json_str(pstRoot, acPtrDev, NULL);
-    if ((NULL == pcDev) || ('\0' == pcDev[0]))
-    {
-      break;
-    }
-    (void)snprintf(acPtrEn, sizeof(acPtrEn), "/params/arguments/items/%u/enabled", u32I);
-    (void)snprintf(acPtrMask, sizeof(acPtrMask), "/params/arguments/items/%u/scope_mask", u32I);
-    bf_str_copy(astItems[u32Count].acTargetDeviceID, sizeof(astItems[u32Count].acTargetDeviceID),
-                pcDev);
-    astItems[u32Count].bEnabled = dm_json_bool(pstRoot, acPtrEn, DM_TRUE);
-    astItems[u32Count].u32ScopeMask =
-        (uint32)dm_json_u64(pstRoot, acPtrMask, (uint64)BF_MANAGED_SCOPE_ALL);
-    u32Count++;
-  }
-
-  if (DM_TRUE ==
-      bf_mcp__try_fwd_set_managed_devices(pstCtx, i64BotID, astItems, u32Count,
-                                          dm_json_str(pstRoot, "/params/arguments/bot_uid", NULL)))
-  {
-    return;
-  }
-
-  iRc = bf_cluster_bot_managed_devices_set(i64BotID, astItems, u32Count, &u32Managed);
-  if (DM_OK != iRc)
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
-                          iRc, bf_errno_name(iRc));
-    return;
-  }
-  (void)snprintf(acResp, sizeof(acResp), "{\"ok\":true,\"managed_count\":%u}", u32Managed);
-  bf_mcp__reply_tool_ok(pstCtx->u64ConnID, pstCtx->acRpcIDRaw, acResp);
   return;
 }
 
@@ -435,83 +352,6 @@ static void bf_mcp__tool_list_devices(dm_in const bf_mcp_call_ctx_st *pstCtx,
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 500, pstCtx->acRpcIDRaw, DM_ALLOC, "out of memory");
   }
   dm_free_tag(pcBuf);
-  return;
-}
-
-static void bf_mcp__tool_exec_remote(dm_in const bf_mcp_call_ctx_st *pstCtx,
-                                     dm_in const dm_json_val_t *pstRoot)
-{
-  bf_tool_exec_req_st stReq;
-  bf_tool_exec_resp_st stResp;
-  const char *pcTarget = dm_json_str(pstRoot, "/params/arguments/target_device_id", NULL);
-  const char *pcOp = dm_json_str(pstRoot, "/params/arguments/op", NULL);
-  const char *pcSigHex = dm_json_str(pstRoot, "/params/arguments/sig_hex", NULL);
-  char acResp[256];
-  int iRc = DM_OK;
-
-  int64 i64ReqBot = dm_json_int(pstRoot, "/params/arguments/bot_id", -1);
-  int64 i64ReqProj = dm_json_int(pstRoot, "/params/arguments/proj_id", -1);
-
-  if ((NULL == pcTarget) || ('\0' == pcTarget[0]) || (NULL == pcOp) || ('\0' == pcOp[0]))
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
-                          "missing target_device_id or op");
-    return;
-  }
-  /* 强制以已鉴权主体执行；非一级项目管理伪造 bot_id/proj_id 一律拒返 -204003 */
-  bool_t bIsDirector = bf_mcp_tier_at_least(pstCtx, BF_MCP_TIER_DIRECTOR);
-  if (DM_TRUE != bIsDirector)
-  {
-    if (((i64ReqBot >= 0) && (i64ReqBot != pstCtx->i64BotID)) ||
-        ((i64ReqProj >= 0) && (i64ReqProj != pstCtx->i64ProjID)))
-    {
-      bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 403, pstCtx->acRpcIDRaw, BF_MCP_E_FORBIDDEN,
-                            "cannot spoof bot_id or proj_id in botflow_tool_exec");
-      return;
-    }
-  }
-  else if ((0 == i64ReqBot) || (0 == i64ReqProj))
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
-                          "invalid bot_id or proj_id");
-    return;
-  }
-  memset(&stReq, 0, sizeof(stReq));
-  memset(&stResp, 0, sizeof(stResp));
-  stReq.i64BotID = ((DM_TRUE == bIsDirector) && (i64ReqBot > 0)) ? i64ReqBot : pstCtx->i64BotID;
-  stReq.i64ProjID = ((DM_TRUE == bIsDirector) && (i64ReqProj > 0)) ? i64ReqProj : pstCtx->i64ProjID;
-  stReq.u64ClusterEpoch = dm_json_u64(pstRoot, "/params/arguments/cluster_epoch", 1u);
-  stReq.i64BindEpoch = dm_json_int(pstRoot, "/params/arguments/bind_epoch", 1);
-  bf_str_copy(stReq.acProjUID, sizeof(stReq.acProjUID),
-              dm_json_str(pstRoot, "/params/arguments/proj_uid", ""));
-  bf_str_copy(stReq.acOriginDeviceID, sizeof(stReq.acOriginDeviceID),
-              dm_json_str(pstRoot, "/params/arguments/origin_device_id", ""));
-  bf_str_copy(stReq.acTargetDeviceID, sizeof(stReq.acTargetDeviceID), pcTarget);
-  bf_str_copy(stReq.acOp, sizeof(stReq.acOp), pcOp);
-  bf_str_copy(stReq.acTargetPath, sizeof(stReq.acTargetPath),
-              dm_json_str(pstRoot, "/params/arguments/target_path", ""));
-  bf_str_copy(stReq.acPayloadSha256, sizeof(stReq.acPayloadSha256),
-              dm_json_str(pstRoot, "/params/arguments/payload_sha256", ""));
-  bf_str_copy(stReq.acNonce, sizeof(stReq.acNonce),
-              dm_json_str(pstRoot, "/params/arguments/nonce", ""));
-  if ((NULL != pcSigHex) && ('\0' != pcSigHex[0]))
-  {
-    stReq.bHasSig = bf_mcp__decode_hex64(pcSigHex, stReq.au8Sig);
-  }
-
-  /* 严格走 B5 dev.tool.exec 4 道安全关 */
-  iRc = bf_cluster_dev_tool_exec(&stReq, &stResp);
-  if (DM_OK != iRc)
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
-                          iRc, bf_errno_name(iRc));
-    return;
-  }
-  (void)snprintf(acResp, sizeof(acResp),
-                 "{\"ok\":true,\"allowed\":%s,\"pending_approval\":%s,\"todo_id\":\"%s\"}",
-                 (DM_TRUE == stResp.bAllowed) ? "true" : "false",
-                 (DM_TRUE == stResp.bPendingApproval) ? "true" : "false", stResp.acTodoID);
-  bf_mcp__reply_tool_ok(pstCtx->u64ConnID, pstCtx->acRpcIDRaw, acResp);
   return;
 }
 
@@ -843,11 +683,45 @@ static bool_t bf_mcp__json_find_obj_key(dm_in const char *pcS, dm_in size_t uLen
   return DM_FALSE;
 }
 
+bool_t bf_mcp__args_key_val_char(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in const char *pcKey,
+                                 dm_out char *pcFirstCharOut)
+{
+  size_t uParamsPos = 0u;
+  size_t uArgsPos = 0u;
+  size_t uValPos = 0u;
+
+  if ((NULL == pstCtx) || (NULL == pcKey) || ('\0' == pcKey[0]) || (NULL == pstCtx->pcRawBody) ||
+      (0u == pstCtx->uRawBodyLen))
+  {
+    return DM_FALSE;
+  }
+  if ((DM_TRUE != bf_mcp__json_find_obj_key(pstCtx->pcRawBody, pstCtx->uRawBodyLen, 0u, "params",
+                                            &uParamsPos)) ||
+      (DM_TRUE != bf_mcp__json_find_obj_key(pstCtx->pcRawBody, pstCtx->uRawBodyLen, uParamsPos,
+                                            "arguments", &uArgsPos)) ||
+      (DM_TRUE != bf_mcp__json_find_obj_key(pstCtx->pcRawBody, pstCtx->uRawBodyLen, uArgsPos, pcKey,
+                                            &uValPos)))
+  {
+    return DM_FALSE;
+  }
+  uValPos = bf_mcp__json_skip_ws(pstCtx->pcRawBody, pstCtx->uRawBodyLen, uValPos);
+  if (uValPos >= pstCtx->uRawBodyLen)
+  {
+    return DM_FALSE;
+  }
+  if (NULL != pcFirstCharOut)
+  {
+    *pcFirstCharOut = pstCtx->pcRawBody[uValPos];
+  }
+  return DM_TRUE;
+}
+
 static bool_t bf_mcp__task_create_known_arg(dm_in const char *pcKey, dm_in size_t uKeyLen)
 {
-  static const char *const apcKnown[] = {"title",           "description",     "desc",
-                                         "accept_criteria", "assignee_bot_id", "upstream_id",
-                                         "batch_id",        "stage",           "stage_name"};
+  static const char *const apcKnown[] = {
+      "title",           "description",     "desc",     "accept_criteria", "assignee_bot_id",
+      "upstream_id",     "batch_id",        "stage",    "stage_name",      "parent_task_id",
+      "parent_task_uid", "verbatim_intent", "ref_files"};
   uint32 u32I = 0u;
   for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(apcKnown); u32I++)
   {
@@ -855,6 +729,42 @@ static bool_t bf_mcp__task_create_known_arg(dm_in const char *pcKey, dm_in size_
       return DM_TRUE;
   }
   return DM_FALSE;
+}
+
+static int bf_mcp__dup_arg_subjson(dm_in const dm_json_val_t *pstRoot, dm_in const char *pcKey,
+                                   dm_in size_t uMaxBytes, dm_in dm_json_type_et eExpect,
+                                   dm_out char **ppcOut)
+{
+  const dm_json_val_t *pstP = dm_json_obj_get(pstRoot, "params");
+  const dm_json_val_t *pstA = (NULL != pstP) ? dm_json_obj_get(pstP, "arguments") : NULL;
+  const dm_json_val_t *pstV = (NULL != pstA) ? dm_json_obj_get(pstA, pcKey) : NULL;
+  dm_json_mut_doc_t *pstDoc = NULL;
+  dm_json_mut_val_t *pstCp = NULL;
+  char *pcRaw = NULL;
+  size_t uLen = 0u;
+  *ppcOut = NULL;
+  if (NULL == pstV)
+    return DM_OK;
+  if (dm_json_val_type(pstV) != eExpect)
+    return DM_INVALID;
+  pstDoc = dm_json_mut_new(DM_FALSE);
+  pstCp = (NULL != pstDoc) ? dm_json_mut_copy(pstDoc, pstV) : NULL;
+  if (NULL != pstCp)
+  {
+    dm_json_mut_set_root(pstDoc, pstCp);
+    pcRaw = dm_json_write(pstDoc, &uLen);
+  }
+  if (NULL != pstDoc)
+    dm_json_mut_free(pstDoc);
+  if (NULL == pcRaw)
+    return DM_ALLOC;
+  if (uLen > uMaxBytes)
+  {
+    dm_json_free(pcRaw);
+    return DM_RANGE;
+  }
+  *ppcOut = pcRaw;
+  return DM_OK;
 }
 
 static void bf_mcp__collect_unknown_args(dm_in const char *pcRawBody, dm_in size_t uRawLen,
@@ -988,6 +898,18 @@ static void bf_mcp__on_decision_create_done(dm_in int iRc,
   return;
 }
 
+static void bf_mcp__sb_append_opt_raw(dm_io int *piRc, dm_io char **ppcBuf, dm_io size_t *puLen,
+                                      dm_io size_t *puCap, dm_in const char *pcPrefix,
+                                      dm_in const char *pcRaw)
+{
+  if ((DM_OK == *piRc) && (NULL != pcRaw))
+  {
+    *piRc = bf_mcp__sb_append_cstr(ppcBuf, puLen, puCap, pcPrefix);
+    if (DM_OK == *piRc)
+      *piRc = bf_mcp__sb_append_cstr(ppcBuf, puLen, puCap, pcRaw);
+  }
+}
+
 static void bf_mcp__on_task_list_done(dm_in int iRc, dm_in const bf_task_list_res_st *pstRes,
                                       dm_io void *pvUser)
 {
@@ -1036,10 +958,28 @@ static void bf_mcp__on_task_list_done(dm_in int iRc, dm_in const bf_task_list_re
     {
       iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pstRes->pstItems[u32I].acTitle);
     }
-    if (DM_OK == iRc)
+    if ((DM_OK == iRc) && (pstRes->pstItems[u32I].i64ParentTaskID > 0))
     {
-      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, "}");
+      (void)snprintf(acPart, sizeof(acPart), ",\"parent_task_id\":%lld",
+                     (long long)pstRes->pstItems[u32I].i64ParentTaskID);
+      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, acPart);
     }
+    if ((DM_OK == iRc) && (NULL != pstRes->pstItems[u32I].pcVerbatimIntent) &&
+        ('\0' != pstRes->pstItems[u32I].pcVerbatimIntent[0]))
+    {
+      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"verbatim_intent\":");
+      if (DM_OK == iRc)
+        iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap,
+                                         pstRes->pstItems[u32I].pcVerbatimIntent);
+    }
+    bf_mcp__sb_append_opt_raw(&iRc, &pcBuf, &uLen, &uCap,
+                              ",\"ref_files\":", pstRes->pstItems[u32I].pcRefFilesJson);
+    bf_mcp__sb_append_opt_raw(&iRc, &pcBuf, &uLen, &uCap,
+                              ",\"raw_metrics\":", pstRes->pstItems[u32I].pcRawMetricsJson);
+    bf_mcp__sb_append_opt_raw(&iRc, &pcBuf, &uLen, &uCap,
+                              ",\"blindspots\":", pstRes->pstItems[u32I].pcBlindspotsJson);
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, "}");
   }
   if (DM_OK == iRc)
   {
@@ -1267,6 +1207,13 @@ static int bf_mcp__call_task_create(dm_in const bf_mcp_call_ctx_st *pstCtx,
   const char *pcDesc = dm_json_str(pstRoot, "/params/arguments/description", NULL);
   const char *pcStage = dm_json_str(pstRoot, "/params/arguments/stage", NULL);
   const char *pcCriteria = dm_json_str(pstRoot, "/params/arguments/accept_criteria", "");
+  const char *pcIntent = dm_json_str(pstRoot, "/params/arguments/verbatim_intent", NULL);
+  const dm_json_val_t *pstP = dm_json_obj_get(pstRoot, "params");
+  const dm_json_val_t *pstArgs = (NULL != pstP) ? dm_json_obj_get(pstP, "arguments") : NULL;
+  const dm_json_val_t *pstIV =
+      (NULL != pstArgs) ? dm_json_obj_get(pstArgs, "verbatim_intent") : NULL;
+  char *pcRefJson = NULL;
+  int iRc = DM_OK;
 
   *ppstAOut = NULL;
   *pbRepliedOut = DM_FALSE;
@@ -1288,6 +1235,20 @@ static int bf_mcp__call_task_create(dm_in const bf_mcp_call_ctx_st *pstCtx,
     *pbRepliedOut = DM_TRUE;
     return DM_OK;
   }
+  if ((NULL != pstIV) && (DM_JSON_STR != dm_json_val_type(pstIV)))
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
+                          "verbatim_intent must be string");
+    *pbRepliedOut = DM_TRUE;
+    return DM_OK;
+  }
+  if ((NULL != pcIntent) && (strlen(pcIntent) > BF_TASK_VERBATIM_INTENT_MAX))
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, DM_RANGE,
+                          "verbatim_intent exceeds 8192 bytes");
+    *pbRepliedOut = DM_TRUE;
+    return DM_OK;
+  }
   if ((DM_TRUE != bf_mcp__check_text_limit(pstCtx, "title", pcTitle, BF_TASK_TITLE_MAX)) ||
       (DM_TRUE != bf_mcp__check_text_limit(pstCtx, "desc", pcDesc, BF_TASK_DESC_MAX)) ||
       (DM_TRUE !=
@@ -1296,10 +1257,21 @@ static int bf_mcp__call_task_create(dm_in const bf_mcp_call_ctx_st *pstCtx,
     *pbRepliedOut = DM_TRUE;
     return DM_OK;
   }
+  iRc = bf_mcp__dup_arg_subjson(pstRoot, "ref_files", BF_TASK_REF_FILES_JSON_MAX, DM_JSON_ARR,
+                                &pcRefJson);
+  if (DM_OK != iRc)
+  {
+    bf_mcp__reply_rpc_err(
+        pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, (DM_RANGE == iRc) ? DM_RANGE : BF_MCP_E_BAD_REQ,
+        (DM_RANGE == iRc) ? "ref_files exceeds 2048 bytes" : "ref_files must be string array");
+    *pbRepliedOut = DM_TRUE;
+    return DM_OK;
+  }
   pstA = bf_mcp__async_new(pstCtx);
   *ppstAOut = pstA;
   if (NULL == pstA)
   {
+    dm_json_free(pcRefJson);
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 500, pstCtx->acRpcIDRaw, DM_ALLOC, "out of memory");
     *pbRepliedOut = DM_TRUE;
     return DM_ALLOC;
@@ -1319,6 +1291,8 @@ static int bf_mcp__call_task_create(dm_in const bf_mcp_call_ctx_st *pstCtx,
   stReq.i64ProjID = pstCtx->i64ProjID;
   stReq.i64BatchID = dm_json_int(pstRoot, "/params/arguments/batch_id", 0);
   stReq.i64UpstreamID = dm_json_int(pstRoot, "/params/arguments/upstream_id", 0);
+  stReq.i64ParentTaskID = dm_json_int(pstRoot, "/params/arguments/parent_task_id", 0);
+  stReq.pcParentTaskUIDOpt = dm_json_str(pstRoot, "/params/arguments/parent_task_uid", NULL);
   stReq.i64AssigneeBotID =
       dm_json_int(pstRoot, "/params/arguments/assignee_bot_id", pstCtx->i64BotID);
   stReq.i64CreatorBotID = pstCtx->i64BotID;
@@ -1326,7 +1300,11 @@ static int bf_mcp__call_task_create(dm_in const bf_mcp_call_ctx_st *pstCtx,
   stReq.pcTitle = pcTitle;
   stReq.pcDesc = pcDesc;
   stReq.pcAcceptCriteria = pcCriteria;
-  return bf_task_create(&stReq, bf_mcp__on_task_create_done, pstA);
+  stReq.pcVerbatimIntent = pcIntent;
+  stReq.pcRefFilesJson = pcRefJson;
+  iRc = bf_task_create(&stReq, bf_mcp__on_task_create_done, pstA);
+  dm_json_free(pcRefJson);
+  return iRc;
 }
 
 static bool_t bf_mcp__dispatch_b1_b3(dm_in const bf_mcp_call_ctx_st *pstCtx,
@@ -1449,6 +1427,13 @@ static bool_t bf_mcp__dispatch_b1_b3(dm_in const bf_mcp_call_ctx_st *pstCtx,
 /* 工具总路由入口（由 bf_api_mcp_tier_perm.c 解析调用方三档层级后分发）         */
 /* ========================================================================== */
 
+void bf_mcp__tool_semantic_judge(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                 dm_in const dm_json_val_t *pstRoot);
+bool_t bf_mcp__dispatch_role_mcp(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                 dm_in const char *pcToolName, dm_in const dm_json_val_t *pstRoot);
+void bf_mcp_tool_task_cancel(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                             dm_in const dm_json_val_t *pstRoot);
+
 void bf_mcp__dispatch_tool_call(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                 dm_in const char *pcToolName, dm_in const dm_json_val_t *pstRoot)
 {
@@ -1477,9 +1462,24 @@ void bf_mcp__dispatch_tool_call(dm_in const bf_mcp_call_ctx_st *pstCtx,
     bf_mcp__tool_exec_remote(pstCtx, pstRoot);
     return;
   }
+  if (0 == strcmp(pcToolName, "botflow_sec_vault_run"))
+  {
+    bf_mcp__tool_sec_vault_run(pstCtx, pstRoot);
+    return;
+  }
+  if (0 == strcmp(pcToolName, "botflow_sec_vault_request_access"))
+  {
+    bf_mcp__tool_sec_vault_request_access(pstCtx, pstRoot);
+    return;
+  }
   if (0 == strcmp(pcToolName, "botflow_chat_handoff_trigger"))
   {
     bf_mcp__chat_handoff_trigger(pstCtx, pstRoot);
+    return;
+  }
+  if (0 == strcmp(pcToolName, "botflow_semantic_judge"))
+  {
+    bf_mcp__tool_semantic_judge(pstCtx, pstRoot);
     return;
   }
   if (0 == strcmp(pcToolName, "botflow_chat_redline_set"))
@@ -1510,10 +1510,13 @@ void bf_mcp__dispatch_tool_call(dm_in const bf_mcp_call_ctx_st *pstCtx,
   {
     return;
   }
-  if (DM_TRUE == bf_mcp__dispatch_task_fwd(pstCtx, pcToolName, pstRoot))
+  if (0 == strcmp(pcToolName, "botflow_task_cancel"))
   {
+    bf_mcp_tool_task_cancel(pstCtx, pstRoot);
     return;
   }
+  if (DM_TRUE == bf_mcp__dispatch_task_fwd(pstCtx, pcToolName, pstRoot))
+    return;
   if (DM_TRUE == bf_mcp__dispatch_b1_b3(pstCtx, pcToolName, pstRoot))
   {
     return;
@@ -1538,7 +1541,10 @@ void bf_mcp__dispatch_tool_call(dm_in const bf_mcp_call_ctx_st *pstCtx,
   {
     return;
   }
+  if (DM_TRUE == bf_mcp__dispatch_role_mcp(pstCtx, pcToolName, pstRoot))
+  {
+    return;
+  }
 
   bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, -32601, "unknown MCP tool");
-  return;
 }

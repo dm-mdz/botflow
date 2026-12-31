@@ -16,8 +16,9 @@
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/task/bf_biz_task.h"
 #include "biz/workspace/bf_biz_workspace.h"
-#include "svc/gate/bf_svc_gate.h"
+#include "svc/cua/bf_svc_cua_mgr.h"
 #include "svc/push/bf_svc_push.h"
+#include "svc/sec/bf_svc_gate.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/sync/bf_svc_sync.h"
 #include "svc/usage/bf_svc_usage_ext.h"
@@ -120,10 +121,22 @@ static void bf__cext_emit_probe_array_ex(dm_in const char *pcArrayKey,
   bf__jbuf_append(&stB, "]");
   if (DM_TRUE == bWithRefreshMeta)
   {
+    bf_cua_status_res_st stCua;
     bf__jbuf_kv_bool(&stB, DM_TRUE, "models_refresh_triggered", bTriggered);
     bf__jbuf_kv_bool(&stB, DM_TRUE, "models_probing", bProbing);
     bf__jbuf_kv_bool(&stB, DM_TRUE, "models_throttled", bThrottled);
     bf__jbuf_kv_u64(&stB, DM_TRUE, "models_retry_after_ms", (uint64)u32RetryAfterMs);
+    memset(&stCua, 0, sizeof(stCua));
+    (void)bf_svc_cua_summary_get(&stCua);
+    bf__jbuf_append(&stB, ",\"cua_driver\":{");
+    bf__jbuf_kv_bool(&stB, DM_FALSE, "installed", stCua.bInstalled);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "source", stCua.acSource);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "path", stCua.acPath);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "version", stCua.acVersion);
+    bf__jbuf_kv_bool(&stB, DM_TRUE, "compat_ok", stCua.bCompatOk);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "upgrade_mode", stCua.acUpgradeMode);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "display_backend", stCua.acDisplayBackend);
+    bf__jbuf_append(&stB, "}");
   }
   bf__jbuf_append_n(&stB, "}", 1u);
   bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
@@ -212,24 +225,6 @@ static void bf__on_dev_probe_vendor_done(dm_in int iRc, dm_io void *pvUser)
                                         g_stLocalRpc.stOpt.pvModelReprobeUser);
   }
   bf__cext_emit_probe_array("results", pcVendorOpt, pstW->pfDone, pstW->pvUser);
-  dm_free_tag(pstW);
-}
-
-static void bf__on_cext_simple_op_done(dm_in int iRc, dm_io void *pvUser)
-{
-  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
-  if (NULL == pstW)
-  {
-    return;
-  }
-  if (DM_OK == iRc)
-  {
-    bf__rpc_emit_ok(pstW->pfDone, pstW->pvUser);
-  }
-  else
-  {
-    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, iRc, NULL);
-  }
   dm_free_tag(pstW);
 }
 
@@ -620,7 +615,7 @@ int bf__rpc_handle_dev_turn_cancel(dm_in const dm_json_val_t *pstRoot,
   }
   pstW->pfDone = pfDone;
   pstW->pvUser = pvUser;
-  iRc = bf_chat_turn_cancel(i64TurnID, i64BotID, bf__on_cext_simple_op_done, pstW);
+  iRc = bf_chat_turn_cancel(i64TurnID, i64BotID, bf__rpc_on_simple_rc, pstW);
   if (DM_OK != iRc)
   {
     dm_free_tag(pstW);
@@ -667,49 +662,34 @@ int bf__rpc_handle_dev_turn_steer(dm_in const dm_json_val_t *pstRoot,
 
 /* ======================== dev.sync.oplog_pull (6411) 真实 DB 查询 ======================== */
 
-typedef struct bf__oplog_pull_job
+typedef struct bf__oplog_pull_ctx
 {
-  char acPeerID[64];
-  int64 i64SinceMs;
-  int64 i64NowMs;
   uint64 u64Epoch;
-  char *pcRawResp;
   bf_api_rpc_done_cb pfDone;
   void *pvUser;
-} bf__oplog_pull_job_st;
+} bf__oplog_pull_ctx_st;
 
-static int bf__oplog_pull_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+static void bf__oplog_pull_done(dm_in int iRc, dm_in const char *pcRawResp, dm_io void *pvUser)
 {
-  bf__oplog_pull_job_st *pstJ = (bf__oplog_pull_job_st *)pvUser;
-  if ((NULL == pstDb) || (NULL == pstJ))
-    return DM_INVALID;
-  return sync_oplog_pull_db(pstDb, pstJ->acPeerID, pstJ->i64SinceMs, pstJ->i64NowMs,
-                            &pstJ->pcRawResp);
-}
-
-static void bf__oplog_pull_done(dm_in int iRc, dm_io void *pvUser)
-{
-  bf__oplog_pull_job_st *pstJ = (bf__oplog_pull_job_st *)pvUser;
+  bf__oplog_pull_ctx_st *pstC = (bf__oplog_pull_ctx_st *)pvUser;
   bf_jbuf_st stB;
   const char *pcItems = "[]";
   size_t uItemsLen = 2u;
 
-  if (NULL == pstJ)
+  if (NULL == pstC)
     return;
   if (DM_OK != iRc)
   {
-    bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iRc,
+    bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, iRc,
                      (BF_SYNC_E_SNAPSHOT_REQUIRED == iRc) ? "peer offline >30d tombstone window"
                                                           : NULL);
-    if (NULL != pstJ->pcRawResp)
-      dm_free_tag(pstJ->pcRawResp);
-    dm_free_tag(pstJ);
+    dm_free_tag(pstC);
     return;
   }
 
-  if (NULL != pstJ->pcRawResp)
+  if (NULL != pcRawResp)
   {
-    const char *pcArr = strstr(pstJ->pcRawResp, "\"tombstones\":");
+    const char *pcArr = strstr(pcRawResp, "\"tombstones\":");
     if (NULL != pcArr)
     {
       const char *pcStart = strchr(pcArr, '[');
@@ -725,18 +705,15 @@ static void bf__oplog_pull_done(dm_in int iRc, dm_io void *pvUser)
   bf__jbuf_init(&stB, uItemsLen + 160u);
   bf__jbuf_append(&stB, "{");
   bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
-  bf__jbuf_kv_u64(&stB, DM_TRUE, "epoch", pstJ->u64Epoch);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "epoch", pstC->u64Epoch);
   bf__jbuf_append(&stB, ",\"items\":");
   bf__jbuf_append_n(&stB, pcItems, uItemsLen);
   bf__jbuf_append(&stB, ",\"tombstones\":");
   bf__jbuf_append_n(&stB, pcItems, uItemsLen);
   bf__jbuf_kv_bool(&stB, DM_TRUE, "has_more", DM_FALSE);
   bf__jbuf_append(&stB, "}");
-  bf__rpc_emit_jbuf(pstJ->pfDone, pstJ->pvUser, DM_OK, &stB);
-
-  if (NULL != pstJ->pcRawResp)
-    dm_free_tag(pstJ->pcRawResp);
-  dm_free_tag(pstJ);
+  bf__rpc_emit_jbuf(pstC->pfDone, pstC->pvUser, DM_OK, &stB);
+  dm_free_tag(pstC);
 }
 
 int bf__rpc_handle_dev_sync_oplog_pull(dm_in const dm_json_val_t *pstRoot,
@@ -746,7 +723,7 @@ int bf__rpc_handle_dev_sync_oplog_pull(dm_in const dm_json_val_t *pstRoot,
   int64 i64Now = bf_now_utc_ms();
   const char *pcPeer = dm_json_str(pstRoot, "/peer_id", "");
   bf_cluster_status_st stS;
-  bf__oplog_pull_job_st *pstJ = NULL;
+  bf__oplog_pull_ctx_st *pstC = NULL;
   int iRc = DM_OK;
 
   memset(&stS, 0, sizeof(stS));
@@ -758,23 +735,20 @@ int bf__rpc_handle_dev_sync_oplog_pull(dm_in const dm_json_val_t *pstRoot,
     return BF_SYNC_E_SNAPSHOT_REQUIRED;
   }
 
-  pstJ = (bf__oplog_pull_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), BF_RPC_MEM_TAG);
-  if (NULL == pstJ)
+  pstC = (bf__oplog_pull_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), BF_RPC_MEM_TAG);
+  if (NULL == pstC)
   {
     bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
     return DM_ALLOC;
   }
-  bf_str_copy(pstJ->acPeerID, sizeof(pstJ->acPeerID), pcPeer);
-  pstJ->i64SinceMs = i64SinceMs;
-  pstJ->i64NowMs = i64Now;
-  pstJ->u64Epoch = stS.u64ClusterEpoch;
-  pstJ->pfDone = pfDone;
-  pstJ->pvUser = pvUser;
+  pstC->u64Epoch = stS.u64ClusterEpoch;
+  pstC->pfDone = pfDone;
+  pstC->pvUser = pvUser;
 
-  iRc = dm_db_submit(bf__oplog_pull_db_job, bf__oplog_pull_done, pstJ);
+  iRc = sync_oplog_pull_async(pcPeer, i64SinceMs, i64Now, bf__oplog_pull_done, pstC);
   if (DM_OK != iRc)
   {
-    dm_free_tag(pstJ);
+    dm_free_tag(pstC);
     bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
     return iRc;
   }
@@ -1015,7 +989,7 @@ static void bf__cext_refresh_stream_presence(dm_in int64 i64BotID, dm_in int64 i
 {
   bf_push_presence_st stCur;
   bf_push_presence_set_st stSet;
-  bool_t bIsChunk = ((NULL != pcTag) && (0 == strcmp(pcTag, "acp.chunk"))) ? DM_TRUE : DM_FALSE;
+  bool_t bIsChunk = ((NULL != pcTag) && (0 == strcmp(pcTag, "turn_delta"))) ? DM_TRUE : DM_FALSE;
 
   if ((i64BotID <= 0) && (NULL != pcPayload) && (uPLen > 0u))
   {
@@ -1041,7 +1015,8 @@ static void bf__cext_refresh_stream_presence(dm_in int64 i64BotID, dm_in int64 i
     return;
   }
   memset(&stCur, 0, sizeof(stCur));
-  if ((DM_OK == push_presence_get(i64BotID, &stCur)) && (BF_BOT_ST_IDLE != stCur.eState))
+  if ((DM_OK == push_presence_get(i64BotID, &stCur)) && (BF_BOT_ST_IDLE != stCur.eState) &&
+      (BF_BOT_ST_ERROR != stCur.eState) && (BF_BOT_ST_OFFLINE != stCur.eState))
   {
     if ((BF_BOT_ST_STARTING == stCur.eState) && (DM_TRUE == bIsChunk))
     {
@@ -1062,13 +1037,66 @@ static void bf__cext_refresh_stream_presence(dm_in int64 i64BotID, dm_in int64 i
   {
     return;
   }
-  memset(&stSet, 0, sizeof(stSet));
-  stSet.i64BotID = i64BotID;
-  stSet.eState = (DM_TRUE == bIsChunk) ? BF_BOT_ST_STREAMING : BF_BOT_ST_STARTING;
-  stSet.i64ActiveTurnID = i64TurnID;
-  stSet.i64ActiveConvID = i64ConvID;
-  stSet.pcExecDeviceID = "";
-  (void)push_presence_set_remote("remote", 0u, 0u, &stSet);
+  {
+    const char *pcExecPeer = ('\0' != stCur.acExecDeviceID[0]) ? stCur.acExecDeviceID : "remote";
+    memset(&stSet, 0, sizeof(stSet));
+    stSet.i64BotID = i64BotID;
+    stSet.eState = (DM_TRUE == bIsChunk) ? BF_BOT_ST_STREAMING : BF_BOT_ST_STARTING;
+    stSet.i64ActiveTurnID = i64TurnID;
+    stSet.i64ActiveConvID = i64ConvID;
+    stSet.pcExecDeviceID = ('\0' != stCur.acExecDeviceID[0]) ? stCur.acExecDeviceID : "";
+    (void)push_presence_set_remote(pcExecPeer, 0u, 0u, &stSet);
+  }
+}
+
+typedef struct bf__cext_reconcile_rpc_ctx
+{
+  int64 i64TurnID;
+  int64 i64ConvID;
+  int64 i64BotID;
+  bf_api_rpc_done_cb pfDone;
+  void *pvUser;
+} bf__cext_reconcile_rpc_ctx_st;
+
+static void bf__cext_on_reconcile_done(dm_in int iRc, dm_in bool_t bAlreadyTerminal,
+                                       dm_io void *pvUser)
+{
+  bf__cext_reconcile_rpc_ctx_st *pstC = (bf__cext_reconcile_rpc_ctx_st *)pvUser;
+  bf_cluster_status_st stS;
+  bf_jbuf_st stB;
+
+  if (NULL == pstC)
+  {
+    return;
+  }
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, iRc, "turn reconcile failed");
+    dm_free_tag(pstC);
+    return;
+  }
+  if (DM_TRUE == bAlreadyTerminal)
+  {
+    static const char s_acAf[] = "{\"ok\":true,\"reconciled\":false,\"already_faulted\":true}";
+    bf__rpc_emit_done(pstC->pfDone, pstC->pvUser, DM_OK, s_acAf, sizeof(s_acAf) - 1u);
+    dm_free_tag(pstC);
+    return;
+  }
+  if (NULL != g_stLocalRpc.stOpt.pfOnRemoteStreamEv)
+  {
+    g_stLocalRpc.stOpt.pfOnRemoteStreamEv(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, NULL,
+                                          NULL, 0u, g_stLocalRpc.stOpt.pvRemoteStreamEvUser);
+  }
+  memset(&stS, 0, sizeof(stS));
+  (void)bf_cluster_status_get(&stS);
+  bf__jbuf_init(&stB, 160u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "reconciled", DM_TRUE);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "epoch", stS.u64ClusterEpoch);
+  bf__jbuf_append(&stB, "}");
+  bf__rpc_emit_jbuf(pstC->pfDone, pstC->pvUser, DM_OK, &stB);
+  dm_free_tag(pstC);
 }
 
 int bf__rpc_handle_dev_turn_reconcile(dm_in const dm_json_val_t *pstRoot,
@@ -1089,7 +1117,7 @@ int bf__rpc_handle_dev_turn_reconcile(dm_in const dm_json_val_t *pstRoot,
 
   if (DM_TRUE == dm_json_bool(pstRoot, "/stream_event", DM_FALSE))
   {
-    const char *pcTag = dm_json_str(pstRoot, "/event_tag", "acp.chunk");
+    const char *pcTag = dm_json_str(pstRoot, "/event_tag", "turn_delta");
     const char *pcPayload = dm_json_str(pstRoot, "/payload_json", "");
     size_t uPLen = strlen(pcPayload);
     bf_cluster_rturn_note_stream_activity(i64TurnID, pcTag, pcPayload);
@@ -1103,12 +1131,12 @@ int bf__rpc_handle_dev_turn_reconcile(dm_in const dm_json_val_t *pstRoot,
       else
       {
         (void)push_emit_remote((uint16)BF_TOPIC_TURN_STREAM,
-                               ('\0' != pcTag[0]) ? pcTag : "acp.chunk", pcPayload, (uint32)uPLen);
+                               ('\0' != pcTag[0]) ? pcTag : "turn_delta", pcPayload, (uint32)uPLen);
         if (NULL != g_stLocalRpc.stOpt.pfOnRemoteStreamEv)
         {
-          g_stLocalRpc.stOpt.pfOnRemoteStreamEv(i64TurnID, i64ConvID, i64BotID,
-                                                ('\0' != pcTag[0]) ? pcTag : "acp.chunk", pcPayload,
-                                                uPLen, g_stLocalRpc.stOpt.pvRemoteStreamEvUser);
+          g_stLocalRpc.stOpt.pfOnRemoteStreamEv(
+              i64TurnID, i64ConvID, i64BotID, ('\0' != pcTag[0]) ? pcTag : "turn_delta", pcPayload,
+              uPLen, g_stLocalRpc.stOpt.pvRemoteStreamEvUser);
         }
       }
     }
@@ -1134,56 +1162,47 @@ int bf__rpc_handle_dev_turn_reconcile(dm_in const dm_json_val_t *pstRoot,
 
   if ((i64TurnID > 0) && (i64ConvID > 0) && (i64BotID > 0) && ('\0' != pcStatus[0]))
   {
-    bf_cluster_rturn_out_meta_st stOutMeta;
-    const char *pcExecDev = NULL;
-    const char *pcVendor = NULL;
-    memset(&stOutMeta, 0, sizeof(stOutMeta));
-    if (NULL != g_stLocalRpc.stOpt.pfOnRemoteStreamEv)
+    bf__cext_reconcile_rpc_ctx_st *pstC = NULL;
+    bf_cluster_rturn_reconcile_in_st stIn;
+    if (DM_TRUE == bf_cluster_rturn_is_faulted(i64TurnID))
     {
-      g_stLocalRpc.stOpt.pfOnRemoteStreamEv(i64TurnID, i64ConvID, i64BotID, NULL, NULL, 0u,
-                                            g_stLocalRpc.stOpt.pvRemoteStreamEvUser);
+      static const char s_acAf[] = "{\"ok\":true,\"reconciled\":false,\"already_faulted\":true}";
+      bf__rpc_emit_done(pfDone, pvUser, DM_OK, s_acAf, sizeof(s_acAf) - 1u);
+      return DM_OK;
     }
-    if ((0 == strcmp(pcStatus, "done")) || (0 == strcmp(pcStatus, "error")))
+    pstC = (bf__cext_reconcile_rpc_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), BF_RPC_MEM_TAG);
+    if (NULL == pstC)
     {
-      (void)bf_cluster_rturn_take_out_meta(i64TurnID, &stOutMeta);
+      bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+      return DM_ALLOC;
     }
-    else
+    pstC->i64TurnID = i64TurnID;
+    pstC->i64ConvID = i64ConvID;
+    pstC->i64BotID = i64BotID;
+    pstC->pfDone = pfDone;
+    pstC->pvUser = pvUser;
+    memset(&stIn, 0, sizeof(stIn));
+    stIn.i64TurnID = i64TurnID;
+    stIn.i64ConvID = i64ConvID;
+    stIn.i64BotID = i64BotID;
+    stIn.pcStatus = pcStatus;
+    stIn.pcReplyText = pcReply;
+    stIn.pcThinkingText = pcThinking;
+    stIn.i64ThinkingMs = i64ThinkingMs;
+    stIn.pcUsageJson = pcUsage;
+    stIn.pcExecDev = dm_json_str(pstRoot, "/exec_device_id", "");
+    stIn.pcVendor = dm_json_str(pstRoot, "/vendor", "");
+    stIn.pcErrCode = dm_json_str(pstRoot, "/error_code", "");
+    stIn.u32CooldownSec = (uint32)dm_json_u64(pstRoot, "/cooldown_sec", 0u);
+    stIn.i64CooldownResetAtMs = dm_json_int(pstRoot, "/cooldown_reset_at_ms", 0);
+    stIn.pcTtlSource = dm_json_str(pstRoot, "/ttl_source", "default_ttl");
+    iRc = bf_cluster_rturn_reconcile_finish_async(&stIn, bf__cext_on_reconcile_done, pstC);
+    if (DM_OK != iRc)
     {
-      bf_cluster_rturn_on_reconciled(i64TurnID);
+      dm_free_tag(pstC);
+      bf__rpc_emit_err(pfDone, pvUser, iRc, "turn reconcile submit failed");
     }
-    pcExecDev = dm_json_str(pstRoot, "/exec_device_id", "");
-    if ('\0' == pcExecDev[0])
-      pcExecDev = stOutMeta.acTargetDev;
-    pcVendor = dm_json_str(pstRoot, "/vendor", "");
-    if ('\0' == pcVendor[0])
-      pcVendor = stOutMeta.acVendor;
-    if ((0 == strcmp(pcStatus, "done")) && ('\0' != pcExecDev[0]) && ('\0' != pcVendor[0]))
-    {
-      (void)bf_cluster_cooldown_clear(pcExecDev, pcVendor);
-    }
-    else if (0 == strcmp(pcStatus, "error"))
-    {
-      const char *pcErrCode = dm_json_str(pstRoot, "/error_code", "");
-      uint32 u32CdSec = (uint32)dm_json_u64(pstRoot, "/cooldown_sec", 0u);
-      int64 i64CdResetMs = dm_json_int(pstRoot, "/cooldown_reset_at_ms", 0);
-      const char *pcTtlSrc = dm_json_str(pstRoot, "/ttl_source", "default_ttl");
-      if (((u32CdSec > 0u) || (i64CdResetMs > 0)) && ('\0' != pcExecDev[0]) &&
-          ('\0' != pcVendor[0]))
-      {
-        bf_cluster_cooldown_mark(pcExecDev, pcVendor,
-                                 ('\0' != pcErrCode[0]) ? pcErrCode : "QUOTA_EXHAUSTED", pcReply,
-                                 u32CdSec * 1000u, i64CdResetMs, pcTtlSrc);
-      }
-      if ((0 == strcmp(pcErrCode, "TURN_SILENCE_TIMEOUT")) ||
-          (0 == strcmp(pcErrCode, "QUOTA_EXHAUSTED")) ||
-          (0 == strcmp(pcErrCode, "RATE_LIMIT_HARD")) || (0 == strcmp(pcErrCode, "AUTH_REQUIRED")))
-      {
-        (void)bf_task_on_bot_turn_failed(stOutMeta.i64ProjID, i64BotID, i64TurnID, pcErrCode,
-                                         pcReply);
-      }
-    }
-    (void)bf_chat_turn_finish_ex(i64TurnID, i64ConvID, i64BotID, pcReply, pcThinking, i64ThinkingMs,
-                                 ('\0' != pcUsage[0]) ? pcUsage : "{}", pcStatus, NULL, NULL);
+    return iRc;
   }
 
   memset(&stS, 0, sizeof(stS));

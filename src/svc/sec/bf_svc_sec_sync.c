@@ -11,6 +11,7 @@
 #include "common/bf_dfx_log.h"
 #include "svc/sync/bf_svc_sync.h"
 
+#include <dm/codec.h>
 #include <dm/db.h>
 #include <dm/json.h>
 #include <dm/log.h>
@@ -32,6 +33,22 @@ static uint32 g_u32SecSyncEvCnt = 0u;
 static char g_aacSecUnmappedSeen[BF_SEC_SYNC_UNMAPPED_SEEN_MAX][BF_SEC_ID_CAP];
 static uint32 g_u32SecUnmappedHead = 0u;
 static uint32 g_u32SecUnmappedCnt = 0u;
+static bf_sync_ref_resolver_vtbl_st g_stSecRefRes;
+static bool_t g_bSecRefResSet = DM_FALSE;
+
+void bf_svc_sec_set_ref_resolver(dm_in const bf_sync_ref_resolver_vtbl_st *pstVtbl)
+{
+  if (NULL != pstVtbl)
+  {
+    g_stSecRefRes = *pstVtbl;
+    g_bSecRefResSet = DM_TRUE;
+  }
+  else
+  {
+    memset(&g_stSecRefRes, 0, sizeof(g_stSecRefRes));
+    g_bSecRefResSet = DM_FALSE;
+  }
+}
 
 char *sec__dup_capped(dm_in const char *pcSrc, dm_in size_t uCap)
 {
@@ -108,51 +125,35 @@ const char *sec__slot_detail_get(dm_in const char *pcHeap, dm_in const char *pcI
 
 void sec__bytes_to_hex(dm_in const uint8 *pu8In, dm_in size_t uLen, dm_out char *pcOut)
 {
-  static const char s_acHex[] = "0123456789abcdef";
-  size_t uI = 0u;
-
-  for (uI = 0u; uI < uLen; uI++)
+  if ((NULL == pcOut) || ((NULL == pu8In) && (uLen > 0u)))
   {
-    pcOut[uI * 2u] = s_acHex[(pu8In[uI] >> 4u) & 0x0Fu];
-    pcOut[(uI * 2u) + 1u] = s_acHex[pu8In[uI] & 0x0Fu];
+    return;
   }
-  pcOut[uLen * 2u] = '\0';
-}
-
-static int sec__hex_nibble(dm_in char cCh)
-{
-  if ((cCh >= '0') && (cCh <= '9'))
+  if (uLen > ((SIZE_MAX - 1u) / 2u))
   {
-    return (int)(cCh - '0');
+    pcOut[0] = '\0';
+    return;
   }
-  if ((cCh >= 'a') && (cCh <= 'f'))
-  {
-    return 10 + (int)(cCh - 'a');
-  }
-  if ((cCh >= 'A') && (cCh <= 'F'))
-  {
-    return 10 + (int)(cCh - 'A');
-  }
-  return -1;
+  (void)dm_hex_encode(pu8In, uLen, pcOut, (uLen * 2u) + 1u, DM_HEX_FLAG_LOWER);
 }
 
 bool_t sec__hex_to_bytes(dm_in const char *pcHex, dm_out uint8 *pu8Out, dm_in size_t uOutBytes)
 {
-  size_t uI = 0u;
+  size_t uHexLen = 0u;
+  size_t uDecoded = uOutBytes;
 
-  if ((NULL == pcHex) || (NULL == pu8Out) || (strlen(pcHex) != (uOutBytes * 2u)))
+  if ((NULL == pcHex) || (NULL == pu8Out))
   {
     return DM_FALSE;
   }
-  for (uI = 0u; uI < uOutBytes; uI++)
+  uHexLen = strlen(pcHex);
+  if (uHexLen != (uOutBytes * 2u))
   {
-    int iHi = sec__hex_nibble(pcHex[uI * 2u]);
-    int iLo = sec__hex_nibble(pcHex[(uI * 2u) + 1u]);
-    if ((iHi < 0) || (iLo < 0))
-    {
-      return DM_FALSE;
-    }
-    pu8Out[uI] = (uint8)(((uint)iHi << 4u) | (uint)iLo);
+    return DM_FALSE;
+  }
+  if ((DM_OK != dm_hex_decode(pcHex, uHexLen, pu8Out, &uDecoded)) || (uDecoded != uOutBytes))
+  {
+    return DM_FALSE;
   }
   return DM_TRUE;
 }
@@ -225,76 +226,60 @@ void bf_svc_sec_flush_synced_events(void)
   }
 }
 
-static bool_t sec_sync__table_exists_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable)
+static bool_t sec_sync__ref_ready_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind)
 {
-  dm_stmt_st *pstS = NULL;
-  bool_t bExists = DM_FALSE;
-
-  if ((NULL == pstDb) || (NULL == pcTable) || ('\0' == pcTable[0]))
+  if ((DM_FALSE == g_bSecRefResSet) || (NULL == g_stSecRefRes.pfTableReadyDb) || (NULL == pstDb))
   {
     return DM_FALSE;
   }
-  if (DM_OK !=
-      dm_db_prep(pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1;", &pstS))
-  {
-    return DM_FALSE;
-  }
-  (void)dm_db_bind_text(pstS, 1, pcTable, -1);
-  bExists = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
-  dm_db_finalize(pstS);
-  return bExists;
+  return g_stSecRefRes.pfTableReadyDb(pstDb, eKind);
 }
 
-static bool_t sec_sync__uid_by_id_db(dm_in dm_db_st *pstDb, dm_in const char *pcSql,
-                                     dm_in int64 i64ID, dm_out char *pcUidOut, dm_in size_t uCap)
+static bool_t sec_sync__ref_uid_by_id_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                         dm_in int64 i64ID, dm_out char *pcUidOut,
+                                         dm_in size_t uCap)
 {
-  dm_stmt_st *pstS = NULL;
-  bool_t bFound = DM_FALSE;
-
-  if ((NULL == pstDb) || (NULL == pcSql) || (i64ID <= 0) || (NULL == pcUidOut) || (0u == uCap))
+  if ((NULL != pcUidOut) && (uCap > 0u))
+  {
+    pcUidOut[0] = '\0';
+  }
+  if ((DM_FALSE == g_bSecRefResSet) || (NULL == g_stSecRefRes.pfUidByIdDb) || (NULL == pstDb) ||
+      (i64ID <= 0) || (NULL == pcUidOut) || (0u == uCap))
   {
     return DM_FALSE;
   }
-  pcUidOut[0] = '\0';
-  if (DM_OK != dm_db_prep(pstDb, pcSql, &pstS))
-  {
-    return DM_FALSE;
-  }
-  (void)dm_db_bind_int64(pstS, 1, i64ID);
-  if (DM_DB_ROW == dm_db_step(pstS))
-  {
-    const char *pcUid = dm_db_col_text(pstS, 0);
-    if ((NULL != pcUid) && ('\0' != pcUid[0]))
-    {
-      bf_str_copy(pcUidOut, uCap, pcUid);
-      bFound = DM_TRUE;
-    }
-  }
-  dm_db_finalize(pstS);
-  return bFound;
+  return g_stSecRefRes.pfUidByIdDb(pstDb, eKind, i64ID, pcUidOut, uCap);
 }
 
-static int64 sec_sync__id_by_uid_db(dm_in dm_db_st *pstDb, dm_in const char *pcSql,
-                                    dm_in const char *pcUid)
+static int64 sec_sync__ref_id_by_uid_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                        dm_in const char *pcUid)
 {
-  dm_stmt_st *pstS = NULL;
   int64 i64ID = 0;
 
-  if ((NULL == pstDb) || (NULL == pcSql) || (NULL == pcUid) || ('\0' == pcUid[0]))
+  if ((DM_FALSE == g_bSecRefResSet) || (NULL == g_stSecRefRes.pfIdByUidDb) || (NULL == pstDb) ||
+      (NULL == pcUid) || ('\0' == pcUid[0]))
   {
     return 0;
   }
-  if (DM_OK != dm_db_prep(pstDb, pcSql, &pstS))
+  if (DM_TRUE == g_stSecRefRes.pfIdByUidDb(pstDb, eKind, pcUid, &i64ID))
   {
-    return 0;
+    return (i64ID > 0) ? i64ID : 0;
   }
-  (void)dm_db_bind_text(pstS, 1, pcUid, -1);
-  if (DM_DB_ROW == dm_db_step(pstS))
+  return 0;
+}
+
+static bool_t sec_sync__ref_exists_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                      dm_in int64 i64ID)
+{
+  if (i64ID <= 0)
   {
-    i64ID = dm_db_col_int64(pstS, 0);
+    return DM_TRUE;
   }
-  dm_db_finalize(pstS);
-  return i64ID;
+  if ((DM_FALSE == g_bSecRefResSet) || (NULL == g_stSecRefRes.pfExistsByIdDb) || (NULL == pstDb))
+  {
+    return DM_TRUE;
+  }
+  return g_stSecRefRes.pfExistsByIdDb(pstDb, eKind, i64ID);
 }
 
 static bool_t sec_sync__unmapped_seen_check_add(dm_in const char *pcTodoID)
@@ -342,13 +327,13 @@ typedef struct sec_sync_ref_tbls
 
 static void sec_sync__probe_ref_tbls_db(dm_in dm_db_st *pstDb, dm_out sec_sync_ref_tbls_st *pstOut)
 {
-  pstOut->bHasProj = sec_sync__table_exists_db(pstDb, "chat_proj");
-  pstOut->bHasConv = sec_sync__table_exists_db(pstDb, "chat_conv");
-  pstOut->bHasBot = sec_sync__table_exists_db(pstDb, "chat_bot");
+  pstOut->bHasProj = sec_sync__ref_ready_db(pstDb, BF_SYNC_REF_PROJ);
+  pstOut->bHasConv = sec_sync__ref_ready_db(pstDb, BF_SYNC_REF_CONV);
+  pstOut->bHasBot = sec_sync__ref_ready_db(pstDb, BF_SYNC_REF_BOT);
 }
 
 static bool_t sec_sync__fk_resolve_export_db(dm_in dm_db_st *pstDb, dm_in bool_t bTableExists,
-                                             dm_in const char *pcSql, dm_in int64 i64ID,
+                                             dm_in bf_sync_ref_kind_et eKind, dm_in int64 i64ID,
                                              dm_out char *pcUidOut, dm_in size_t uCap)
 {
   if ((NULL != pcUidOut) && (uCap > 0u))
@@ -359,17 +344,41 @@ static bool_t sec_sync__fk_resolve_export_db(dm_in dm_db_st *pstDb, dm_in bool_t
   {
     return DM_TRUE;
   }
-  return sec_sync__uid_by_id_db(pstDb, pcSql, i64ID, pcUidOut, uCap);
+  return sec_sync__ref_uid_by_id_db(pstDb, eKind, i64ID, pcUidOut, uCap);
+}
+
+static bool_t sec_sync__row_refs_valid_db(dm_in dm_db_st *pstDb,
+                                          dm_in const sec_sync_ref_tbls_st *pstTbls,
+                                          dm_in int64 i64ProjID, dm_in int64 i64ConvID,
+                                          dm_in int64 i64BotID)
+{
+  if ((DM_TRUE == pstTbls->bHasProj) && (i64ProjID > 0) &&
+      (DM_FALSE == sec_sync__ref_exists_db(pstDb, BF_SYNC_REF_PROJ, i64ProjID)))
+  {
+    return DM_FALSE;
+  }
+  if ((DM_TRUE == pstTbls->bHasConv) && (i64ConvID > 0) &&
+      (DM_FALSE == sec_sync__ref_exists_db(pstDb, BF_SYNC_REF_CONV, i64ConvID)))
+  {
+    return DM_FALSE;
+  }
+  if ((DM_TRUE == pstTbls->bHasBot) && (i64BotID > 0) &&
+      (DM_FALSE == sec_sync__ref_exists_db(pstDb, BF_SYNC_REF_BOT, i64BotID)))
+  {
+    return DM_FALSE;
+  }
+  return DM_TRUE;
 }
 
 void sec__sync_prune_orphan_nonpending_db(dm_in dm_db_st *pstDb)
 {
   sec_sync_ref_tbls_st stTbls;
-  char acSql[512];
-  size_t uOff = 0u;
-  bool_t bAny = DM_FALSE;
   dm_stmt_st *pstS = NULL;
-  int iRc = DM_OK;
+  char (*pacOrphans)[BF_SEC_ID_CAP] = NULL;
+  uint32 u32Cnt = 0u;
+  uint32 u32Cap = 0u;
+  uint32 u32I = 0u;
+  int iDeleted = 0;
 
   if (NULL == pstDb)
   {
@@ -381,59 +390,78 @@ void sec__sync_prune_orphan_nonpending_db(dm_in dm_db_st *pstDb)
   {
     return;
   }
-  uOff = (size_t)snprintf(acSql, sizeof(acSql),
-                          "DELETE FROM sec_gate_pending WHERE status!='pending' AND (");
-  if (DM_TRUE == stTbls.bHasProj)
-  {
-    uOff += (size_t)snprintf(acSql + uOff, sizeof(acSql) - uOff,
-                             "(proj_id>0 AND NOT EXISTS(SELECT 1 FROM chat_proj p "
-                             "WHERE p.id=sec_gate_pending.proj_id AND p.proj_uid!=''))");
-    bAny = DM_TRUE;
-  }
-  if (DM_TRUE == stTbls.bHasConv)
-  {
-    uOff += (size_t)snprintf(acSql + uOff, sizeof(acSql) - uOff,
-                             "%s(conv_id>0 AND NOT EXISTS(SELECT 1 FROM chat_conv c "
-                             "WHERE c.id=sec_gate_pending.conv_id AND c.conv_uid!=''))",
-                             (DM_TRUE == bAny) ? " OR " : "");
-    bAny = DM_TRUE;
-  }
-  if (DM_TRUE == stTbls.bHasBot)
-  {
-    uOff += (size_t)snprintf(acSql + uOff, sizeof(acSql) - uOff,
-                             "%s(bot_id>0 AND NOT EXISTS(SELECT 1 FROM chat_bot b "
-                             "WHERE b.id=sec_gate_pending.bot_id AND b.bot_uid!=''))",
-                             (DM_TRUE == bAny) ? " OR " : "");
-  }
-  (void)snprintf(acSql + uOff, sizeof(acSql) - uOff, ");");
-  iRc = dm_db_prep(pstDb, acSql, &pstS);
-  if (DM_OK != iRc)
+  if (DM_OK != dm_db_prep(pstDb,
+                          "SELECT todo_id, proj_id, conv_id, bot_id FROM sec_gate_pending "
+                          "WHERE status!='pending';",
+                          &pstS))
   {
     return;
   }
-  iRc = dm_db_step(pstS);
-  dm_db_finalize(pstS);
-  if (DM_OK == iRc)
+  while (DM_DB_ROW == dm_db_step(pstS))
   {
-    int iDeleted = dm_db_changes(pstDb);
-    if (iDeleted > 0)
+    const char *pcTodoID = dm_db_col_text(pstS, 0);
+    if ((NULL == pcTodoID) || ('\0' == pcTodoID[0]) ||
+        (DM_TRUE == sec_sync__row_refs_valid_db(pstDb, &stTbls, dm_db_col_int64(pstS, 1),
+                                                dm_db_col_int64(pstS, 2),
+                                                dm_db_col_int64(pstS, 3))))
     {
-      bf_dfx_ctx_st stDfx = {.pcOp = "SEC_SYNC_APPLY", .i32Rc = DM_OK};
-      BF_DFX_INFO_RL(&g_stSecSyncApplyRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx,
-                     "action=prune deleted=%d msg=\"pruned %d orphaned non-pending\"", iDeleted,
-                     iDeleted);
+      continue;
     }
+    if (u32Cnt >= u32Cap)
+    {
+      uint32 u32NC = (0u == u32Cap) ? 16u : (u32Cap * 2u);
+      char (*pacN)[BF_SEC_ID_CAP] =
+          (NULL == pacOrphans)
+              ? (char (*)[BF_SEC_ID_CAP])dm_malloc_tag((size_t)u32NC * BF_SEC_ID_CAP,
+                                                       DM_MEM_TAG_SCENARIO)
+              : (char (*)[BF_SEC_ID_CAP])dm_realloc_tag(pacOrphans, (size_t)u32NC * BF_SEC_ID_CAP);
+      if (NULL == pacN)
+      {
+        break;
+      }
+      pacOrphans = pacN;
+      u32Cap = u32NC;
+    }
+    bf_str_copy(pacOrphans[u32Cnt++], BF_SEC_ID_CAP, pcTodoID);
+  }
+  dm_db_finalize(pstS);
+  pstS = NULL;
+
+  if ((u32Cnt > 0u) &&
+      (DM_OK == dm_db_prep(pstDb, "DELETE FROM sec_gate_pending WHERE todo_id=?1;", &pstS)))
+  {
+    for (u32I = 0u; u32I < u32Cnt; u32I++)
+    {
+      (void)dm_db_reset(pstS);
+      (void)dm_db_bind_text(pstS, 1, pacOrphans[u32I], -1);
+      if (DM_OK == dm_db_step(pstS))
+      {
+        iDeleted += dm_db_changes(pstDb);
+      }
+    }
+    dm_db_finalize(pstS);
+  }
+  if (NULL != pacOrphans)
+  {
+    dm_free_tag(pacOrphans);
+  }
+  if (iDeleted > 0)
+  {
+    bf_dfx_ctx_st stDfx = {.pcOp = "SEC_SYNC_APPLY", .i32Rc = DM_OK};
+    BF_DFX_INFO_RL(&g_stSecSyncApplyRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx,
+                   "action=prune deleted=%d msg=\"pruned %d orphaned non-pending\"", iDeleted,
+                   iDeleted);
   }
 }
 
-static bool_t sec_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable,
-                                    dm_in const char *pcSelSql, dm_in const char *pcUid,
-                                    dm_in int64 i64RawID, dm_out int64 *pi64LocalOut)
+static bool_t sec_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                    dm_in const char *pcUid, dm_in int64 i64RawID,
+                                    dm_out int64 *pi64LocalOut)
 {
   *pi64LocalOut = 0;
   if ((NULL != pcUid) && ('\0' != pcUid[0]))
   {
-    int64 i64Local = sec_sync__id_by_uid_db(pstDb, pcSelSql, pcUid);
+    int64 i64Local = sec_sync__ref_id_by_uid_db(pstDb, eKind, pcUid);
     if (i64Local <= 0)
     {
       return DM_FALSE;
@@ -446,7 +474,7 @@ static bool_t sec_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in const char *pcT
     *pi64LocalOut = 0;
     return DM_TRUE;
   }
-  if (DM_TRUE == sec_sync__table_exists_db(pstDb, pcTable))
+  if (DM_TRUE == sec_sync__ref_ready_db(pstDb, eKind))
   {
     return DM_FALSE;
   }
@@ -491,8 +519,7 @@ static void sec_sync__maybe_grant_always_db(dm_in dm_db_st *pstDb,
 static bool_t sec_sync__lookup_proj_uid_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID,
                                            dm_out char *pcProjUidOut, dm_in size_t uCap)
 {
-  return sec_sync__uid_by_id_db(pstDb, "SELECT proj_uid FROM chat_proj WHERE id=?1;", i64ProjID,
-                                pcProjUidOut, uCap);
+  return sec_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_PROJ, i64ProjID, pcProjUidOut, uCap);
 }
 
 static bool_t sec_sync__resolve_proj_uid_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
@@ -590,15 +617,12 @@ static int sec_sync__ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_o
   i64BotID = dm_db_col_int64(pstS, 5);
   i64ActorBotID = dm_db_col_int64(pstS, 16);
   sec_sync__probe_ref_tbls_db(pstDb, &stTbls);
-  if ((DM_FALSE == sec_sync__fk_resolve_export_db(pstDb, stTbls.bHasProj,
-                                                  "SELECT proj_uid FROM chat_proj WHERE id=?1;",
+  if ((DM_FALSE == sec_sync__fk_resolve_export_db(pstDb, stTbls.bHasProj, BF_SYNC_REF_PROJ,
                                                   i64ProjID, acProjUid, sizeof(acProjUid))) ||
-      (DM_FALSE == sec_sync__fk_resolve_export_db(pstDb, stTbls.bHasConv,
-                                                  "SELECT conv_uid FROM chat_conv WHERE id=?1;",
+      (DM_FALSE == sec_sync__fk_resolve_export_db(pstDb, stTbls.bHasConv, BF_SYNC_REF_CONV,
                                                   i64ConvID, acConvUid, sizeof(acConvUid))) ||
-      (DM_FALSE == sec_sync__fk_resolve_export_db(pstDb, stTbls.bHasBot,
-                                                  "SELECT bot_uid FROM chat_bot WHERE id=?1;",
-                                                  i64BotID, acBotUid, sizeof(acBotUid))))
+      (DM_FALSE == sec_sync__fk_resolve_export_db(pstDb, stTbls.bHasBot, BF_SYNC_REF_BOT, i64BotID,
+                                                  acBotUid, sizeof(acBotUid))))
   {
     DM_LOG_DEBUG("sec_gate_pending skip export unmapped todo=%s proj=%lld conv=%lld bot=%lld",
                  pcUid, (long long)i64ProjID, (long long)i64ConvID, (long long)i64BotID);
@@ -649,8 +673,8 @@ static int sec_sync__ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_o
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "ref_id", dm_db_col_text(pstS, 14));
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "note", dm_db_col_text(pstS, 15));
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "actor_bot_id", i64ActorBotID);
-  if (DM_TRUE == sec_sync__uid_by_id_db(pstDb, "SELECT bot_uid FROM chat_bot WHERE id=?1;",
-                                        i64ActorBotID, acActorUid, sizeof(acActorUid)))
+  if (DM_TRUE == sec_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_BOT, i64ActorBotID, acActorUid,
+                                            sizeof(acActorUid)))
   {
     (void)dm_json_mut_obj_add_str(pstDoc, pstO, "actor_bot_uid", acActorUid);
   }
@@ -703,17 +727,13 @@ static int sec_sync__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   bf_str_copy(stEv.acTodoID, sizeof(stEv.acTodoID), dm_json_str(pstR, "/todo_id", pcUid));
   bf_str_copy(stEv.acKind, sizeof(stEv.acKind), dm_json_str(pstR, "/kind", "acp_perm"));
   bf_str_copy(stEv.acStatus, sizeof(stEv.acStatus), dm_json_str(pstR, "/status", "pending"));
-  if ((DM_FALSE == sec_sync__remap_fk_db(pstDb, "chat_proj",
-                                         "SELECT id FROM chat_proj WHERE proj_uid=?1;",
+  if ((DM_FALSE == sec_sync__remap_fk_db(pstDb, BF_SYNC_REF_PROJ,
                                          dm_json_str(pstR, "/proj_uid", ""),
                                          dm_json_int(pstR, "/proj_id", 0), &stEv.i64ProjID)) ||
-      (DM_FALSE == sec_sync__remap_fk_db(pstDb, "chat_conv",
-                                         "SELECT id FROM chat_conv WHERE conv_uid=?1;",
+      (DM_FALSE == sec_sync__remap_fk_db(pstDb, BF_SYNC_REF_CONV,
                                          dm_json_str(pstR, "/conv_uid", ""),
                                          dm_json_int(pstR, "/conv_id", 0), &stEv.i64ConvID)) ||
-      (DM_FALSE == sec_sync__remap_fk_db(pstDb, "chat_bot",
-                                         "SELECT id FROM chat_bot WHERE bot_uid=?1;",
-                                         dm_json_str(pstR, "/bot_uid", ""),
+      (DM_FALSE == sec_sync__remap_fk_db(pstDb, BF_SYNC_REF_BOT, dm_json_str(pstR, "/bot_uid", ""),
                                          dm_json_int(pstR, "/bot_id", 0), &stEv.i64BotID)))
   {
     if (DM_FALSE == sec_sync__unmapped_seen_check_add(stEv.acTodoID))
@@ -736,11 +756,6 @@ static int sec_sync__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   }
   bf_str_copy(stEv.acTurnUID, sizeof(stEv.acTurnUID), dm_json_str(pstR, "/turn_uid", ""));
   stEv.i64TurnID = 0;
-  if ('\0' != stEv.acTurnUID[0])
-  {
-    (void)sec_sync__remap_fk_db(pstDb, "chat_turn", "SELECT id FROM chat_turn WHERE turn_uid=?1;",
-                                stEv.acTurnUID, 0, &stEv.i64TurnID);
-  }
   bf_str_copy(stEv.acTitle, sizeof(stEv.acTitle), dm_json_str(pstR, "/title", ""));
   pcScope = dm_json_str(pstR, "/scope", "");
   bf_str_copy(stEv.acScopeRaw, sizeof(stEv.acScopeRaw), dm_json_str(pstR, "/scope_pattern", ""));
@@ -751,8 +766,7 @@ static int sec_sync__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   stEv.pcAnswerJson = sec__dup_capped(dm_json_str(pstR, "/answer_json", ""), BF_SEC_OPT_CAP);
   pcRefID = dm_json_str(pstR, "/ref_id", "");
   pcNote = dm_json_str(pstR, "/note", "");
-  (void)sec_sync__remap_fk_db(pstDb, "chat_bot", "SELECT id FROM chat_bot WHERE bot_uid=?1;",
-                              dm_json_str(pstR, "/actor_bot_uid", ""),
+  (void)sec_sync__remap_fk_db(pstDb, BF_SYNC_REF_BOT, dm_json_str(pstR, "/actor_bot_uid", ""),
                               dm_json_int(pstR, "/actor_bot_id", 0), &i64ActorBot);
   i64Ver = dm_json_int(pstR, "/version", 1);
   stEv.i64CreatedMs = dm_json_int(pstR, "/created_ms", bf_now_utc_ms());
@@ -898,8 +912,6 @@ static int sec_sync__dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *pst
   uint8 au8Dig[DM_SHA256_DIGEST_SIZE];
   uint32 u32Cnt = 0u;
   sec_sync_ref_tbls_st stTbls;
-  char acSql[512];
-  size_t uSqlOff = 0u;
   int iRc = DM_OK;
 
   (void)pvCtx;
@@ -914,29 +926,10 @@ static int sec_sync__dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *pst
   pcBuf[1] = '\0';
   dm_sha256_init(&stSha);
   sec_sync__probe_ref_tbls_db(pstDb, &stTbls);
-  uSqlOff = (size_t)snprintf(acSql, sizeof(acSql),
-                             "SELECT s.todo_id, s.status, s.version FROM sec_gate_pending s "
-                             "WHERE 1=1");
-  if (DM_TRUE == stTbls.bHasProj)
-  {
-    uSqlOff += (size_t)snprintf(acSql + uSqlOff, sizeof(acSql) - uSqlOff,
-                                " AND (s.proj_id<=0 OR EXISTS(SELECT 1 FROM chat_proj p "
-                                "WHERE p.id=s.proj_id AND p.proj_uid!=''))");
-  }
-  if (DM_TRUE == stTbls.bHasConv)
-  {
-    uSqlOff += (size_t)snprintf(acSql + uSqlOff, sizeof(acSql) - uSqlOff,
-                                " AND (s.conv_id<=0 OR EXISTS(SELECT 1 FROM chat_conv c "
-                                "WHERE c.id=s.conv_id AND c.conv_uid!=''))");
-  }
-  if (DM_TRUE == stTbls.bHasBot)
-  {
-    uSqlOff += (size_t)snprintf(acSql + uSqlOff, sizeof(acSql) - uSqlOff,
-                                " AND (s.bot_id<=0 OR EXISTS(SELECT 1 FROM chat_bot b "
-                                "WHERE b.id=s.bot_id AND b.bot_uid!=''))");
-  }
-  (void)snprintf(acSql + uSqlOff, sizeof(acSql) - uSqlOff, " ORDER BY s.todo_id;");
-  iRc = dm_db_prep(pstDb, acSql, &pstS);
+  iRc = dm_db_prep(pstDb,
+                   "SELECT todo_id, status, version, proj_id, conv_id, bot_id "
+                   "FROM sec_gate_pending ORDER BY todo_id;",
+                   &pstS);
   if (DM_OK != iRc)
   {
     dm_free_tag(pcBuf);
@@ -946,8 +939,15 @@ static int sec_sync__dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *pst
   {
     const char *pcTodoID = dm_db_col_text(pstS, 0);
     char acLine[128];
-    int iN = snprintf(acLine, sizeof(acLine), "%s:%s:%lld\n", (NULL != pcTodoID) ? pcTodoID : "",
-                      dm_db_col_text(pstS, 1), (long long)dm_db_col_int64(pstS, 2));
+    int iN = 0;
+
+    if (DM_FALSE == sec_sync__row_refs_valid_db(pstDb, &stTbls, dm_db_col_int64(pstS, 3),
+                                                dm_db_col_int64(pstS, 4), dm_db_col_int64(pstS, 5)))
+    {
+      continue;
+    }
+    iN = snprintf(acLine, sizeof(acLine), "%s:%s:%lld\n", (NULL != pcTodoID) ? pcTodoID : "",
+                  dm_db_col_text(pstS, 1), (long long)dm_db_col_int64(pstS, 2));
     if (iN > 0)
     {
       dm_sha256_update(&stSha, (const uint8 *)acLine, (size_t)iN);
@@ -995,8 +995,8 @@ static int sec_vault__ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_
     return DM_INVALID;
   }
   iRc = dm_db_prep(pstDb,
-                   "SELECT ref_id, scope, username, note, updated_ms "
-                   "FROM sec_vault_item WHERE ref_id=?1;",
+                   "SELECT ref_id, scope, username, note, owner_device_id, secret_kind, "
+                   "meta_json, updated_ms FROM sec_vault_item WHERE ref_id=?1;",
                    &pstS);
   if (DM_OK != iRc)
   {
@@ -1009,6 +1009,7 @@ static int sec_vault__ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_
     return (DM_OK == iRc) ? DM_NOT_FOUND : iRc;
   }
 
+  /* BF-660: sync_delta STRICTLY serializes non-sensitive metadata ONLY (0B ciphertext/secret!) */
   pstDoc = dm_json_mut_new(DM_FALSE);
   if (NULL == pstDoc)
   {
@@ -1021,7 +1022,10 @@ static int sec_vault__ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "scope", dm_db_col_text(pstS, 1));
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "username", dm_db_col_text(pstS, 2));
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "note", dm_db_col_text(pstS, 3));
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "updated_ms", dm_db_col_int64(pstS, 4));
+  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "owner_device_id", dm_db_col_text(pstS, 4));
+  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "secret_kind", dm_db_col_text(pstS, 5));
+  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "meta_json", dm_db_col_text(pstS, 6));
+  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "updated_ms", dm_db_col_int64(pstS, 7));
   dm_db_finalize(pstS);
 
   pcRaw = dm_json_write(pstDoc, &uLen);
@@ -1052,6 +1056,9 @@ static int sec_vault__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   const char *pcScope = "";
   const char *pcUser = "";
   const char *pcNote = "";
+  const char *pcOwnerDev = "";
+  const char *pcSecretKind = "credential";
+  const char *pcMetaJson = "{}";
   int64 i64UpdMs = 0;
   dm_stmt_st *pstS = NULL;
   int iRc = DM_OK;
@@ -1076,14 +1083,19 @@ static int sec_vault__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   pcScope = dm_json_str(pstR, "/scope", "");
   pcUser = dm_json_str(pstR, "/username", "");
   pcNote = dm_json_str(pstR, "/note", "");
+  pcOwnerDev = dm_json_str(pstR, "/owner_device_id", "");
+  pcSecretKind = dm_json_str(pstR, "/secret_kind", "credential");
+  pcMetaJson = dm_json_str(pstR, "/meta_json", "{}");
   i64UpdMs = dm_json_int(pstR, "/updated_ms", 0);
 
   iRc = dm_db_prep(pstDb,
-                   "INSERT INTO sec_vault_item(ref_id, scope, username, note, updated_ms) "
-                   "VALUES(?1, ?2, ?3, ?4, ?5) "
+                   "INSERT INTO sec_vault_item(ref_id, scope, username, note, owner_device_id, "
+                   "secret_kind, meta_json, updated_ms) "
+                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) "
                    "ON CONFLICT(ref_id) DO UPDATE SET "
                    "scope=excluded.scope, username=excluded.username, note=excluded.note, "
-                   "updated_ms=excluded.updated_ms "
+                   "owner_device_id=excluded.owner_device_id, secret_kind=excluded.secret_kind, "
+                   "meta_json=excluded.meta_json, updated_ms=excluded.updated_ms "
                    "WHERE excluded.updated_ms >= sec_vault_item.updated_ms;",
                    &pstS);
   if (DM_OK == iRc)
@@ -1092,13 +1104,17 @@ static int sec_vault__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
     (void)dm_db_bind_text(pstS, 2, pcScope, -1);
     (void)dm_db_bind_text(pstS, 3, pcUser, -1);
     (void)dm_db_bind_text(pstS, 4, pcNote, -1);
-    (void)dm_db_bind_int64(pstS, 5, i64UpdMs);
+    (void)dm_db_bind_text(pstS, 5, pcOwnerDev, -1);
+    (void)dm_db_bind_text(pstS, 6, pcSecretKind, -1);
+    (void)dm_db_bind_text(pstS, 7, pcMetaJson, -1);
+    (void)dm_db_bind_int64(pstS, 8, i64UpdMs);
     iRc = dm_db_step(pstS);
     dm_db_finalize(pstS);
   }
   if (DM_OK == iRc)
   {
-    sec__vault_sync_meta_upsert_mem(pcRefID, pcScope, pcUser, pcNote, i64UpdMs);
+    sec__vault_sync_meta_upsert_mem(pcRefID, pcScope, pcUser, pcNote, pcOwnerDev, pcSecretKind,
+                                    pcMetaJson, i64UpdMs);
   }
   dm_json_doc_free(pstDoc);
   return iRc;
@@ -1152,8 +1168,8 @@ static int sec_vault__dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *ps
   pcBuf[1] = '\0';
   dm_sha256_init(&stSha);
   iRc = dm_db_prep(pstDb,
-                   "SELECT ref_id, scope, username, note, updated_ms "
-                   "FROM sec_vault_item ORDER BY ref_id ASC;",
+                   "SELECT ref_id, scope, username, note, owner_device_id, secret_kind, "
+                   "meta_json, updated_ms FROM sec_vault_item ORDER BY ref_id ASC;",
                    &pstS);
   if (DM_OK != iRc)
   {
@@ -1166,11 +1182,15 @@ static int sec_vault__dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *ps
     const char *pcScope = dm_db_col_text(pstS, 1);
     const char *pcUser = dm_db_col_text(pstS, 2);
     const char *pcNote = dm_db_col_text(pstS, 3);
-    char acLine[768];
-    int iN = snprintf(acLine, sizeof(acLine), "%s\x1f%s\x1f%s\x1f%s\x1f%lld\n",
+    const char *pcOwner = dm_db_col_text(pstS, 4);
+    const char *pcKind = dm_db_col_text(pstS, 5);
+    const char *pcMeta = dm_db_col_text(pstS, 6);
+    char acLine[1536];
+    int iN = snprintf(acLine, sizeof(acLine), "%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%s\x1f%lld\n",
                       (NULL != pcRefID) ? pcRefID : "", (NULL != pcScope) ? pcScope : "",
                       (NULL != pcUser) ? pcUser : "", (NULL != pcNote) ? pcNote : "",
-                      (long long)dm_db_col_int64(pstS, 4));
+                      (NULL != pcOwner) ? pcOwner : "", (NULL != pcKind) ? pcKind : "",
+                      (NULL != pcMeta) ? pcMeta : "", (long long)dm_db_col_int64(pstS, 7));
     if (iN > 0)
     {
       size_t uUse = ((size_t)iN < sizeof(acLine)) ? (size_t)iN : (sizeof(acLine) - 1u);

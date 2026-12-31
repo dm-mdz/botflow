@@ -1,0 +1,200 @@
+@import './compact_chrome.css';
+
+/* 1:1 Phone UI Solid Opaque Tokens, Shared Cards & Sheets (BF-651 / BF-840 / BF-841)
+ * Redlines:
+ * - ZERO backdrop-filter on compact_shell.css (Sheets, TopBar, Drawer, ModalShell)
+ * - ZERO hardcoded z-index outside 6-tier tokens (--z-base..--z-toast)
+ * - ZERO green outer ring around avatars or center dock mascot
+ * - Pure neutral obsidian dark & light surface tokens live in styles/tokens.css
+ */
+
+.bf-phone-shell {
+  /* BF-840: Calibrated f03e761b compact geometry tokens (scoped strictly to .bf-phone-shell) */
+  --ph-topbar-pill-h: 36px;
+  --ph-circle-btn-sz: 36px;
+  --ph-topbar-proj-fs: 13.5px;
+  --ph-dock-h: 58px;
+  --ph-dock-item-h: 48px;
+  --ph-cap-min-h: 44px;
+  --ph-cap-btn-sz: 32px;
+  --ph-cap-input-fs: 16px;
+  --ph-chat-name-fs: 14.5px;
+  --ph-chat-body-fs: 14.5px;
+  --ph-search-h: 38px;
+  --ph-card-radius: 16px;
+  --ph-bot-name-fs: 14px;
+  --ph-act-btn-h: 38px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--ph-bg);
+  color: var(--ph-text);
+  font-family: var(--font-sans);
+  padding-left: var(--bf-safe-left, 0px);
+  padding-right: var(--bf-safe-right, 0px);
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html[data-host-platform='android'] .bf-phone-shell,
+html[data-host-platform='harmonyos'] .bf-phone-shell {
+  --ph-cap-input-fs: 14.5px;
+}
+
+/* T4-ISS-03: Converge iPad portrait typography/density toward wide desktop (0 phone/desktop regression) */
+html[data-host-platform='ipad'] .bf-phone-shell {
+  --ph-topbar-pill-h: 34px; --ph-circle-btn-sz: 34px; --ph-topbar-proj-fs: 13px;
+  --ph-dock-h: 54px; --ph-dock-item-h: 44px; --ph-cap-min-h: 40px; --ph-cap-btn-sz: 30px;
+  --ph-cap-input-fs: 14px; --ph-chat-name-fs: 13.5px; --ph-chat-body-fs: 13.5px;
+  --ph-bot-name-fs: 13px; --ph-card-radius: 14px;
+}
+
+@media (max-width: 365px) {
+  .bf-phone-shell {
+    --ph-dock-h: 56px;
+    --ph-topbar-pill-h: 34px;
+  }
+}
+
+/* Main scrolling stage (no z-index stacking-context trap so tab sheets sit above BottomDock) */
+.ph-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ph-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 14px calc(80px + max(8px, calc(var(--bf-safe-bottom, 0px) - 18px)));
+  padding-bottom: calc(104px + var(--bf-safe-bottom, 0px));
+  box-sizing: border-box;
+}
+/* P0 BF-992: Prevent flexbox column crush of overflow-x:auto / overflow:hidden children inside any portrait scroll view */
+.ph-scroll > * { flex-shrink: 0; }
+
+/* BF-902 / BF-989: Full safe-bottom clearance on Android/HarmonyOS 3-button nav bar (scroll; .ph-dock-host lives solely in compact_chrome.css) */
+html[data-host-platform='android'] .ph-scroll,
+html[data-host-platform='harmonyos'] .ph-scroll {
+  contain: layout style;
+  padding-bottom: calc(80px + var(--bf-safe-bottom, 0px) + 8px);
+  padding-bottom: calc(104px + var(--bf-safe-bottom, 0px) + 8px);
+}
+
+/* Shared Cards, Pills & Empty States */
+.ph-card {
+  background: var(--ph-surface);
+  border: 1px solid var(--ph-border);
+  border-radius: var(--ph-card-radius, 16px);
+  box-shadow: var(--ph-shadow-card);
+  box-sizing: border-box;
+}
+
+.ph-card.is-selected,
+.ph-card.is-primary-highlight {
+  border-color: var(--ph-amber-border);
+}
+
+.ph-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ph-pill.is-green { background: var(--ph-green-bg); color: var(--ph-green); }
+.ph-pill.is-blue { background: var(--ph-blue-bg); color: var(--ph-blue); }
+.ph-pill.is-amber { background: var(--ph-amber-bg); color: var(--ph-amber-text); }
+.ph-pill.is-muted { background: var(--ph-surface-2); color: var(--ph-text-2); }
+
+.ph-empty {
+  padding: 40px 20px;
+  text-align: center;
+  color: var(--ph-text-muted);
+  font-size: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Overlays & Sheets (using strict 6-tier --z-* ladder) */
+.ph-scrim {
+  position: absolute; inset: 0;
+  background: var(--ph-scrim-bg, var(--color-backdrop));
+  z-index: var(--z-drawer);
+  animation: ph-scrim-in 240ms ease both;
+}
+.ph-scrim.is-closing { pointer-events: none; animation: ph-scrim-out 220ms cubic-bezier(0.4, 0, 0.2, 1) both; }
+
+.ph-sheet-scrim {
+  position: fixed; inset: 0;
+  background: var(--ph-sheet-scrim-bg, var(--color-backdrop));
+  display: flex; align-items: flex-end; justify-content: center;
+  z-index: var(--z-modal);
+  animation: ph-scrim-in 220ms ease both;
+}
+
+.ph-sheet-card {
+  width: 100%; max-height: 82%;
+  background: var(--ph-surface);
+  border-top-left-radius: 24px; border-top-right-radius: 24px;
+  border-top: 1px solid var(--ph-border-strong);
+  padding: 10px 16px calc(18px + var(--bf-safe-bottom, 0px));
+  box-sizing: border-box; overflow-y: auto;
+  box-shadow: var(--ph-shadow-dock);
+  animation: ph-sheet-up 260ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.ph-sheet-card.ph-util-sheet {
+  display: flex; flex-direction: column;
+  max-height: min(82vh, 82dvh);
+  overflow: hidden;
+  padding-bottom: 0;
+}
+
+@keyframes ph-scrim-in { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ph-scrim-out { from { opacity: 1; } to { opacity: 0; } }
+@keyframes ph-sheet-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@media (prefers-reduced-motion: reduce) {
+  .ph-scrim, .ph-scrim.is-closing, .ph-sheet-scrim, .ph-sheet-card { animation: none; }
+}
+
+.ph-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ph-border-strong);
+  margin: 0 auto 12px;
+}
+
+.ph-tab-pane { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.ph-tab-pane.is-hidden { display: none; }
+/* BF-1120: Pause CSS animations inside hidden cached tabs & mobile inactive lifecycle (0 visible/blur downgrade) */
+.ph-tab-pane.is-hidden, .ph-tab-pane.is-hidden *, .ph-tab-pane.is-hidden *::before, .ph-tab-pane.is-hidden *::after, html.bf-lifecycle-inactive .bf-phone-shell *, html.bf-lifecycle-inactive .bf-phone-shell *::before, html.bf-lifecycle-inactive .bf-phone-shell *::after { animation-play-state: paused !important; }
+.ph-takeover-host { position: absolute; inset: 0; z-index: var(--z-modal); }
+
+/* BF-1040 / BF-1103: Global mobile touch ergonomics & >=40px comfortable topbar tap targets (preserve dock mascot touch-action:none on Blink!) */
+.bf-phone-shell button:not(.ph-dock-center-btn), .bf-phone-shell a, .bf-phone-shell [role='button'], .bf-phone-shell [role='tab'] { touch-action: manipulation; }
+.bf-phone-shell .ph-dock-center-btn { touch-action: none; }
+.bf-phone-shell .ph-topbar .ph-circle-btn { min-width: 40px; min-height: 40px; }
+
+/* BF-1039: Lightweight loading skeleton replacing cold-load empty-state flicker */
+.ph-skel-card { display: flex; flex-direction: column; gap: 10px; padding: 14px; flex-shrink: 0; }
+.ph-skel-line { height: 14px; border-radius: 6px; background: var(--ph-surface-2); }
+.ph-skel-line.is-wide { width: 88%; }
+.ph-skel-line.is-mid { width: 64%; }
+.ph-skel-line.is-short { width: 42%; }

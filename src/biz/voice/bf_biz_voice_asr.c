@@ -17,12 +17,14 @@
 #include "svc/sec/bf_svc_sec_ext.h"
 
 #include <dm.h>
+#include <dm/codec.h>
 #include <dm/crypto.h>
 #include <dm/frame.h>
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include "common/bf_dfx_log.h"
 #include <dm/mem.h>
+#include <dm/utf8.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -405,6 +407,35 @@ static int voice__apply_patch_fields(dm_io bf_voice_asr_cfg_st *pstNext,
   {
     pstNext->bFormatBullets = pstPatch->bFormatBullets;
   }
+  if (DM_TRUE == pstPatch->bHasPreferredMic)
+  {
+    bf_str_copy(pstNext->acPreferredMic, sizeof(pstNext->acPreferredMic),
+                (NULL != pstPatch->pcPreferredMic) ? pstPatch->pcPreferredMic : "");
+  }
+  if (DM_TRUE == pstPatch->bHasPauseShortMs)
+  {
+    if ((pstPatch->u32PauseShortMs < 200u) || (pstPatch->u32PauseShortMs > 3000u))
+      return DM_INVALID;
+    pstNext->u32PauseShortMs = pstPatch->u32PauseShortMs;
+  }
+  if (DM_TRUE == pstPatch->bHasPauseLongMs)
+  {
+    if ((pstPatch->u32PauseLongMs < 300u) || (pstPatch->u32PauseLongMs > 5000u))
+      return DM_INVALID;
+    pstNext->u32PauseLongMs = pstPatch->u32PauseLongMs;
+  }
+  if (DM_TRUE == pstPatch->bHasSnrOnDb)
+  {
+    if ((pstPatch->fSnrOnDb < 2.0f) || (pstPatch->fSnrOnDb > 24.0f))
+      return DM_INVALID;
+    pstNext->fSnrOnDb = pstPatch->fSnrOnDb;
+  }
+  if (DM_TRUE == pstPatch->bHasSnrOffDb)
+  {
+    if ((pstPatch->fSnrOffDb < 1.0f) || (pstPatch->fSnrOffDb > 20.0f))
+      return DM_INVALID;
+    pstNext->fSnrOffDb = pstPatch->fSnrOffDb;
+  }
   if (DM_TRUE == pstPatch->bHasProxyDeviceID)
   {
     bf_str_copy(pstNext->acProxyDeviceID, sizeof(pstNext->acProxyDeviceID),
@@ -471,7 +502,8 @@ int bf_voice_asr_cfg_set(dm_in const bf_voice_asr_cfg_patch_st *pstPatch,
   {
     return iRc;
   }
-  if ((DM_TRUE == stNext.bEnabled) || ('\0' != stNext.acEndpointUrl[0]))
+  if (('\0' != stNext.acEndpointUrl[0]) ||
+      ((DM_TRUE == stNext.bEnabled) && ('\0' == stNext.acProxyDeviceID[0])))
   {
     iRc = bf_voice_check_asr_url(stNext.acEndpointUrl);
     if (DM_OK != iRc)
@@ -641,11 +673,28 @@ int bf_voice__cfg_apply_remote_sync(dm_in const bf_voice_asr_cfg_st *pstRemote,
   stNext.bEnabled = pstRemote->bEnabled;
   bf_str_copy(stNext.acMode, sizeof(stNext.acMode),
               (0 == strcmp(pstRemote->acMode, "cloud")) ? "cloud" : "local");
-  bf_str_copy(stNext.acEndpointUrl, sizeof(stNext.acEndpointUrl), pstRemote->acEndpointUrl);
+  if (('\0' != pstRemote->acEndpointUrl[0]) || ('\0' == pstRemote->acProxyDeviceID[0]))
+  {
+    bf_str_copy(stNext.acEndpointUrl, sizeof(stNext.acEndpointUrl), pstRemote->acEndpointUrl);
+  }
   bf_str_copy(stNext.acModel, sizeof(stNext.acModel), pstRemote->acModel);
   bf_str_copy(stNext.acLanguage, sizeof(stNext.acLanguage), pstRemote->acLanguage);
   stNext.u32TimeoutMs = bf_voice__clamp_timeout(pstRemote->u32TimeoutMs);
   stNext.bFormatBullets = pstRemote->bFormatBullets;
+  stNext.u32PauseShortMs =
+      ((pstRemote->u32PauseShortMs >= 200u) && (pstRemote->u32PauseShortMs <= 3000u))
+          ? pstRemote->u32PauseShortMs
+          : BF_VOICE_PAUSE_SHORT_DEFAULT_MS;
+  stNext.u32PauseLongMs =
+      ((pstRemote->u32PauseLongMs >= 300u) && (pstRemote->u32PauseLongMs <= 5000u))
+          ? pstRemote->u32PauseLongMs
+          : BF_VOICE_PAUSE_LONG_DEFAULT_MS;
+  stNext.fSnrOnDb = ((pstRemote->fSnrOnDb >= 2.0f) && (pstRemote->fSnrOnDb <= 24.0f))
+                        ? pstRemote->fSnrOnDb
+                        : BF_VOICE_SNR_ON_DEFAULT_DB;
+  stNext.fSnrOffDb = ((pstRemote->fSnrOffDb >= 1.0f) && (pstRemote->fSnrOffDb <= 20.0f))
+                         ? pstRemote->fSnrOffDb
+                         : BF_VOICE_SNR_OFF_DEFAULT_DB;
   bf_str_copy(stNext.acProxyDeviceID, sizeof(stNext.acProxyDeviceID), pstRemote->acProxyDeviceID);
   bf_str_copy(stNext.acProxyPolicy, sizeof(stNext.acProxyPolicy),
               (DM_TRUE == bf_voice__policy_is_valid(pstRemote->acProxyPolicy))
@@ -677,22 +726,15 @@ int bf_voice__cfg_apply_remote_sync(dm_in const bf_voice_asr_cfg_st *pstRemote,
 
 static void voice__gen_boundary(dm_out char acOut[BF_VOICE_BOUNDARY_CAP])
 {
-  static const char s_acHex[] = "0123456789abcdef";
   uint8 au8Rand[8] = {0};
   char acHex[17] = {0};
-  size_t uI = 0u;
 
   if (DM_OK != dm_crypto_random(au8Rand, sizeof(au8Rand)))
   {
     uint64 u64Now = dm_hrtime();
     memcpy(au8Rand, &u64Now, sizeof(au8Rand));
   }
-  for (uI = 0u; uI < sizeof(au8Rand); uI++)
-  {
-    acHex[uI * 2u] = s_acHex[(au8Rand[uI] >> 4u) & 0x0Fu];
-    acHex[uI * 2u + 1u] = s_acHex[au8Rand[uI] & 0x0Fu];
-  }
-  acHex[16] = '\0';
+  (void)dm_hex_encode(au8Rand, sizeof(au8Rand), acHex, sizeof(acHex), DM_HEX_FLAG_LOWER);
   (void)snprintf(acOut, BF_VOICE_BOUNDARY_CAP, "----BotFlowASRBoundary%s", acHex);
 }
 
@@ -738,35 +780,7 @@ static void voice__append_sanitized_err(dm_in const char *pcIn, dm_in size_t uIn
   {
     uOut--;
   }
-  if ((uOut > 0u) && (0u != ((uint8)pcOut[uOut - 1u] & 0x80u)))
-  {
-    size_t uBack = uOut;
-    while ((uBack > 0u) && (((uint8)pcOut[uBack - 1u] & 0xC0u) == 0x80u))
-    {
-      uBack--;
-    }
-    if (uBack > 0u)
-    {
-      uint8 u8Lead = (uint8)pcOut[uBack - 1u];
-      size_t uNeed = 1u;
-      if ((u8Lead & 0xE0u) == 0xC0u)
-      {
-        uNeed = 2u;
-      }
-      else if ((u8Lead & 0xF0u) == 0xE0u)
-      {
-        uNeed = 3u;
-      }
-      else if ((u8Lead & 0xF8u) == 0xF0u)
-      {
-        uNeed = 4u;
-      }
-      if ((uOut - (uBack - 1u)) < uNeed)
-      {
-        uOut = uBack - 1u;
-      }
-    }
-  }
+  uOut = dm_utf8_safe_len(pcOut, uOut, uOut);
   pcOut[uOut] = '\0';
 }
 
@@ -1061,15 +1075,62 @@ static void voice__on_transcribe_http_done(dm_in int iRc, dm_in int32 i32HttpSta
   dm_free_tag(pstC);
 }
 
+static int voice__wrap_pcm16_wav(dm_in const int16 *pi16Samples, dm_in size_t uSampleCount,
+                                 dm_in uint32 u32SampleRate, dm_in bool_t bBypassSilenceGate,
+                                 dm_out uint8 **ppu8AudioOut, dm_out size_t *puAudioLenOut,
+                                 dm_out bool_t *pbSkippedSilenceOut)
+{
+  uint32 u32Rate = (0u == u32SampleRate) ? BF_VOICE_SAMPLE_RATE : u32SampleRate;
+  size_t uRawLen = uSampleCount * sizeof(int16);
+  size_t uMaxPcm = (size_t)u32Rate * 2u * BF_VOICE_MAX_SECONDS;
+  size_t uMinPcm = (size_t)u32Rate * 2u / 10u;
+  uint8 *pu8Wav = NULL;
+  int iRc = DM_OK;
+
+  *pbSkippedSilenceOut = DM_FALSE;
+  if ((NULL == pi16Samples) || (uRawLen < uMinPcm))
+  {
+    return DM_INVALID;
+  }
+  if ((uRawLen > BF_VOICE_MAX_PCM_BYTES) || (uRawLen > uMaxPcm))
+  {
+    return DM_OVERFLOW;
+  }
+  /* BF-867/T4-ISS-01: 唯一只读有声门控（在线 VAD 已确认开口时尾段软放行），绝不二次裁切 PCM */
+  if ((DM_FALSE == bBypassSilenceGate) && (BF_VOICE_SAMPLE_RATE == u32Rate) &&
+      (DM_FALSE == bf_svc_audio_vad_has_speech_pcm(pi16Samples, uSampleCount)))
+  {
+    *pbSkippedSilenceOut = DM_TRUE;
+    return DM_OK;
+  }
+  pu8Wav = (uint8 *)dm_malloc_tag(BF_VOICE_WAV_HDR_LEN + uRawLen, BF_MEM_TAG_HTTP);
+  if (NULL == pu8Wav)
+  {
+    return DM_ALLOC;
+  }
+  iRc = bf_voice_encode_wav_hdr(uRawLen, u32Rate, pu8Wav);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pu8Wav);
+    return iRc;
+  }
+  memcpy(pu8Wav + BF_VOICE_WAV_HDR_LEN, pi16Samples, uRawLen);
+  *ppu8AudioOut = pu8Wav;
+  *puAudioLenOut = BF_VOICE_WAV_HDR_LEN + uRawLen;
+  return DM_OK;
+}
+
 static int voice__prepare_audio_payload(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
                                         dm_out uint8 **ppu8AudioOut, dm_out size_t *puAudioLenOut,
                                         dm_out const char **ppcFileOut,
-                                        dm_out const char **ppcMimeOut)
+                                        dm_out const char **ppcMimeOut,
+                                        dm_out bool_t *pbSkippedSilenceOut)
 {
   uint8 *pu8Raw = NULL;
   size_t uRawLen = 0u;
   int iRc = DM_OK;
 
+  *pbSkippedSilenceOut = DM_FALSE;
   if ((NULL == pstReq->pcAudioB64) || (0u == pstReq->uAudioB64Len) || (NULL == pstReq->pcFormat))
   {
     return DM_INVALID;
@@ -1078,19 +1139,14 @@ static int voice__prepare_audio_payload(dm_in const bf_voice_asr_transcribe_req_
   {
     return DM_OVERFLOW;
   }
-
   {
     size_t uMaxDec = ((pstReq->uAudioB64Len + 3u) / 4u) * 3u;
     size_t uAllocCap = (uMaxDec < BF_VOICE_MAX_AUDIO_BYTES) ? uMaxDec : BF_VOICE_MAX_AUDIO_BYTES;
     if (uAllocCap < 64u)
-    {
       uAllocCap = 64u;
-    }
     pu8Raw = (uint8 *)dm_malloc_tag(uAllocCap + 4u, BF_MEM_TAG_HTTP);
     if (NULL == pu8Raw)
-    {
       return DM_ALLOC;
-    }
     iRc =
         bf_voice_b64_decode(pstReq->pcAudioB64, pstReq->uAudioB64Len, pu8Raw, uAllocCap, &uRawLen);
   }
@@ -1102,41 +1158,17 @@ static int voice__prepare_audio_payload(dm_in const bf_voice_asr_transcribe_req_
 
   if (0 == strcmp(pstReq->pcFormat, "pcm16le"))
   {
-    uint32 u32Rate = (0u == pstReq->u32SampleRate) ? BF_VOICE_SAMPLE_RATE : pstReq->u32SampleRate;
-    size_t uMaxPcm = (size_t)u32Rate * 2u * BF_VOICE_MAX_SECONDS;
-    size_t uMinPcm = (size_t)u32Rate * 2u / 10u;
-    uint8 *pu8Wav = NULL;
-
-    if ((0u != (uRawLen & 1u)) || (uRawLen < uMinPcm))
+    if (0u != (uRawLen & 1u))
     {
       dm_free_tag(pu8Raw);
       return DM_INVALID;
     }
-    if ((uRawLen > BF_VOICE_MAX_PCM_BYTES) || (uRawLen > uMaxPcm))
-    {
-      dm_free_tag(pu8Raw);
-      return DM_OVERFLOW;
-    }
-    pu8Wav = (uint8 *)dm_malloc_tag(BF_VOICE_WAV_HDR_LEN + uRawLen, BF_MEM_TAG_HTTP);
-    if (NULL == pu8Wav)
-    {
-      dm_free_tag(pu8Raw);
-      return DM_ALLOC;
-    }
-    iRc = bf_voice_encode_wav_hdr(uRawLen, u32Rate, pu8Wav);
-    if (DM_OK != iRc)
-    {
-      dm_free_tag(pu8Wav);
-      dm_free_tag(pu8Raw);
-      return iRc;
-    }
-    memcpy(pu8Wav + BF_VOICE_WAV_HDR_LEN, pu8Raw, uRawLen);
+    iRc = voice__wrap_pcm16_wav((const int16 *)pu8Raw, uRawLen / 2u, pstReq->u32SampleRate,
+                                DM_FALSE, ppu8AudioOut, puAudioLenOut, pbSkippedSilenceOut);
     dm_free_tag(pu8Raw);
-    *ppu8AudioOut = pu8Wav;
-    *puAudioLenOut = BF_VOICE_WAV_HDR_LEN + uRawLen;
     *ppcFileOut = "audio.wav";
     *ppcMimeOut = "audio/wav";
-    return DM_OK;
+    return iRc;
   }
 
   if (0 == strcmp(pstReq->pcFormat, "wav"))
@@ -1145,6 +1177,19 @@ static int voice__prepare_audio_payload(dm_in const bf_voice_asr_transcribe_req_
     {
       dm_free_tag(pu8Raw);
       return DM_INVALID;
+    }
+    /* BF-867: 只读有声门控，绝不回写/截断 WAV 载荷 */
+    if ((uRawLen > BF_VOICE_WAV_HDR_LEN) && (0u == ((uRawLen - BF_VOICE_WAV_HDR_LEN) & 1u)) &&
+        (1u == pu8Raw[22]) && (16u == pu8Raw[34]) && (0x80u == pu8Raw[24]) && (0x3Eu == pu8Raw[25]))
+    {
+      if (DM_FALSE ==
+          bf_svc_audio_vad_has_speech_pcm((const int16 *)(pu8Raw + BF_VOICE_WAV_HDR_LEN),
+                                          (uRawLen - BF_VOICE_WAV_HDR_LEN) / 2u))
+      {
+        dm_free_tag(pu8Raw);
+        *pbSkippedSilenceOut = DM_TRUE;
+        return DM_OK;
+      }
     }
     *ppu8AudioOut = pu8Raw;
     *puAudioLenOut = uRawLen;
@@ -1165,24 +1210,22 @@ static int voice__prepare_audio_payload(dm_in const bf_voice_asr_transcribe_req_
     *ppcMimeOut = (0 == strcmp(pstReq->pcFormat, "webm")) ? "audio/webm" : "audio/mpeg";
     return DM_OK;
   }
-
   dm_free_tag(pu8Raw);
   return DM_INVALID;
 }
 
-int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
-                            dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser)
+static int voice__submit_audio_http(dm_in const bf_voice_asr_cfg_st *pstCfg,
+                                    dm_in const char *pcUrl, dm_in const char *pcLangOpt,
+                                    dm_in const char *pcPromptOpt, dm_in bool_t bFormatBullets,
+                                    dm_in const uint8 *pu8Audio, dm_in size_t uAudioLen,
+                                    dm_in const char *pcFile, dm_in const char *pcMime,
+                                    dm_in bool_t bSkippedSilence, dm_in uint64 u64StartNs,
+                                    dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser)
 {
-  const char *pcUrl = NULL;
   const char *pcLang = NULL;
-  uint8 *pu8Audio = NULL;
-  size_t uAudioLen = 0u;
-  const char *pcFile = NULL;
-  const char *pcMime = NULL;
   char acBoundary[BF_VOICE_BOUNDARY_CAP];
   char acContentType[128];
   char acKey[BF_VOICE_KEY_PLAIN_CAP];
-  bf_voice_asr_cfg_st stCfg;
   size_t uKeyLen = 0u;
   bf_voice_mp_in_st stMp;
   uint8 *pu8Body = NULL;
@@ -1191,38 +1234,22 @@ int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
   voice_transcribe_ctx_st *pstC = NULL;
   int iRc = DM_OK;
 
-  if ((NULL == pstReq) || (NULL == pfDone))
+  if (DM_TRUE == bSkippedSilence)
   {
-    return DM_INVALID;
-  }
-  voice__cfg_snapshot_locked_reload(&stCfg);
-  if ((NULL != pstReq->pcEndpointUrlOpt) && ('\0' != pstReq->pcEndpointUrlOpt[0]))
-  {
-    pcUrl = pstReq->pcEndpointUrlOpt;
-  }
-  else
-  {
-    if (DM_FALSE == stCfg.bEnabled)
-    {
-      return DM_PERM;
-    }
-    pcUrl = stCfg.acEndpointUrl;
+    bf_voice_asr_transcribe_res_st *pstRes =
+        (bf_voice_asr_transcribe_res_st *)dm_calloc_tag(1u, sizeof(*pstRes), DM_MEM_TAG_SCENARIO);
+    if (NULL == pstRes)
+      return DM_ALLOC;
+    pstRes->bOk = DM_TRUE;
+    pstRes->bSkippedSilence = DM_TRUE;
+    pstRes->i64LatencyMs = (int64)((dm_hrtime() - u64StartNs) / 1000000u);
+    bf_str_copy(pstRes->acModel, sizeof(pstRes->acModel), pstCfg->acModel);
+    pfDone(DM_OK, pstRes, pvUser);
+    dm_free_tag(pstRes);
+    return DM_OK;
   }
 
-  iRc = bf_voice_check_asr_url(pcUrl);
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  iRc = voice__prepare_audio_payload(pstReq, &pu8Audio, &uAudioLen, &pcFile, &pcMime);
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-
-  pcLang = ((NULL != pstReq->pcLanguageOpt) && ('\0' != pstReq->pcLanguageOpt[0]))
-               ? pstReq->pcLanguageOpt
-               : stCfg.acLanguage;
+  pcLang = ((NULL != pcLangOpt) && ('\0' != pcLangOpt[0])) ? pcLangOpt : pstCfg->acLanguage;
   voice__gen_boundary(acBoundary);
   (void)snprintf(acContentType, sizeof(acContentType), "multipart/form-data; boundary=%s",
                  acBoundary);
@@ -1231,17 +1258,14 @@ int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
   stMp.uAudioLen = uAudioLen;
   stMp.pcFilename = pcFile;
   stMp.pcMimeType = pcMime;
-  stMp.pcModel = stCfg.acModel;
+  stMp.pcModel = pstCfg->acModel;
   stMp.pcLanguage = pcLang;
-  stMp.pcPrompt = pstReq->pcPromptOpt;
+  stMp.pcPrompt = pcPromptOpt;
   stMp.pcBoundary = acBoundary;
 
   iRc = bf_voice_build_multipart(&stMp, &pu8Body, &uBodyLen);
-  dm_free_tag(pu8Audio);
   if (DM_OK != iRc)
-  {
     return iRc;
-  }
 
   pstC = (voice_transcribe_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
   if (NULL == pstC)
@@ -1250,14 +1274,13 @@ int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
     return DM_ALLOC;
   }
   pstC->u64StartNs = dm_hrtime();
-  pstC->bFormatBullets =
-      (DM_TRUE == pstReq->bHasFormatBullets) ? pstReq->bFormatBullets : stCfg.bFormatBullets;
-  bf_str_copy(pstC->acModel, sizeof(pstC->acModel), stCfg.acModel);
+  pstC->bFormatBullets = bFormatBullets;
+  bf_str_copy(pstC->acModel, sizeof(pstC->acModel), pstCfg->acModel);
   pstC->pfDone = pfDone;
   pstC->pvUser = pvUser;
 
   memset(acKey, 0, sizeof(acKey));
-  (void)gate_vault_fetch_for_fill(voice__effective_vault_ref(&stCfg), acKey, sizeof(acKey),
+  (void)gate_vault_fetch_for_fill(voice__effective_vault_ref(pstCfg), acKey, sizeof(acKey),
                                   &uKeyLen);
   memset(&stHttp, 0, sizeof(stHttp));
   stHttp.pcUrl = pcUrl;
@@ -1265,14 +1288,94 @@ int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
   stHttp.pcContentType = acContentType;
   stHttp.pu8Body = pu8Body;
   stHttp.uBodyLen = uBodyLen;
-  stHttp.u32TimeoutMs = bf_voice__clamp_timeout(stCfg.u32TimeoutMs);
+  stHttp.u32TimeoutMs = bf_voice__clamp_timeout(pstCfg->u32TimeoutMs);
 
   iRc = bf_voice_http_post(&stHttp, voice__on_transcribe_http_done, pstC);
   dm_mem_zeroize(acKey, sizeof(acKey));
   dm_free_tag(pu8Body);
   if (DM_OK != iRc)
-  {
     dm_free_tag(pstC);
-  }
   return iRc;
+}
+
+int bf_voice_asr_transcribe(dm_in const bf_voice_asr_transcribe_req_st *pstReq,
+                            dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser)
+{
+  const char *pcUrl = NULL;
+  uint8 *pu8Audio = NULL;
+  size_t uAudioLen = 0u;
+  const char *pcFile = NULL;
+  const char *pcMime = NULL;
+  bf_voice_asr_cfg_st stCfg;
+  bool_t bSkipped = DM_FALSE;
+  uint64 u64StartNs = dm_hrtime();
+  int iRc = DM_OK;
+
+  if ((NULL == pstReq) || (NULL == pfDone))
+    return DM_INVALID;
+  voice__cfg_snapshot_locked_reload(&stCfg);
+  if ((NULL != pstReq->pcEndpointUrlOpt) && ('\0' != pstReq->pcEndpointUrlOpt[0]))
+    pcUrl = pstReq->pcEndpointUrlOpt;
+  else
+  {
+    if (DM_FALSE == stCfg.bEnabled)
+      return DM_PERM;
+    pcUrl = stCfg.acEndpointUrl;
+  }
+  iRc = bf_voice_check_asr_url(pcUrl);
+  if (DM_OK != iRc)
+    return iRc;
+  iRc = voice__prepare_audio_payload(pstReq, &pu8Audio, &uAudioLen, &pcFile, &pcMime, &bSkipped);
+  if (DM_OK != iRc)
+    return iRc;
+  iRc = voice__submit_audio_http(
+      &stCfg, pcUrl, pstReq->pcLanguageOpt, pstReq->pcPromptOpt,
+      (DM_TRUE == pstReq->bHasFormatBullets) ? pstReq->bFormatBullets : stCfg.bFormatBullets,
+      pu8Audio, uAudioLen, pcFile, pcMime, bSkipped, u64StartNs, pfDone, pvUser);
+  dm_free_tag(pu8Audio);
+  return iRc;
+}
+
+int bf_voice__asr_transcribe_pcm_ex(dm_in const bf_voice_asr_pcm_req_st *pstReq,
+                                    dm_in bool_t bBypassSilenceGate,
+                                    dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser)
+{
+  const char *pcUrl = NULL;
+  uint8 *pu8Wav = NULL;
+  size_t uWavLen = 0u;
+  bf_voice_asr_cfg_st stCfg;
+  bool_t bSkipped = DM_FALSE;
+  uint64 u64StartNs = dm_hrtime();
+  int iRc = DM_OK;
+
+  if ((NULL == pstReq) || (NULL == pfDone))
+    return DM_INVALID;
+  voice__cfg_snapshot_locked_reload(&stCfg);
+  if ((NULL != pstReq->pcEndpointUrlOpt) && ('\0' != pstReq->pcEndpointUrlOpt[0]))
+    pcUrl = pstReq->pcEndpointUrlOpt;
+  else
+  {
+    if (DM_FALSE == stCfg.bEnabled)
+      return DM_PERM;
+    pcUrl = stCfg.acEndpointUrl;
+  }
+  iRc = bf_voice_check_asr_url(pcUrl);
+  if (DM_OK != iRc)
+    return iRc;
+  iRc = voice__wrap_pcm16_wav(pstReq->pi16Samples, pstReq->uSampleCount, pstReq->u32SampleRate,
+                              bBypassSilenceGate, &pu8Wav, &uWavLen, &bSkipped);
+  if (DM_OK != iRc)
+    return iRc;
+  iRc = voice__submit_audio_http(
+      &stCfg, pcUrl, pstReq->pcLanguageOpt, pstReq->pcPromptOpt,
+      (DM_TRUE == pstReq->bHasFormatBullets) ? pstReq->bFormatBullets : stCfg.bFormatBullets,
+      pu8Wav, uWavLen, "audio.wav", "audio/wav", bSkipped, u64StartNs, pfDone, pvUser);
+  dm_free_tag(pu8Wav);
+  return iRc;
+}
+
+int bf_voice_asr_transcribe_pcm(dm_in const bf_voice_asr_pcm_req_st *pstReq,
+                                dm_in bf_voice_asr_transcribe_cb pfDone, dm_io void *pvUser)
+{
+  return bf_voice__asr_transcribe_pcm_ex(pstReq, DM_FALSE, pfDone, pvUser);
 }

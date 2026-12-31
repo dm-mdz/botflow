@@ -139,6 +139,10 @@ static void bf__proc_persist_after_cb(dm_in dm_work_st *pstWork, dm_in int iStat
       (bf__proc_persist_req_st *)dm_req_get_data((const dm_req_st *)pstWork);
 
   (void)iStatus;
+  if (g_stProcMgr.u32PersistInFlight > 0u)
+  {
+    g_stProcMgr.u32PersistInFlight--;
+  }
   if (NULL != pstReq)
   {
     if (NULL != pstReq->pcJson)
@@ -147,6 +151,21 @@ static void bf__proc_persist_after_cb(dm_in dm_work_st *pstWork, dm_in int iStat
       pstReq->pcJson = NULL;
     }
     dm_free_tag(pstReq);
+  }
+  return;
+}
+
+void bf__proc_pids_persist_drain(void)
+{
+  uint32 u32Spins = 0u;
+
+  while ((g_stProcMgr.u32PersistInFlight > 0u) && (u32Spins < 2000u))
+  {
+    if (0 == dm_run(dm_default_loop(), DM_RUN_ONCE))
+    {
+      break;
+    }
+    u32Spins++;
   }
   return;
 }
@@ -189,6 +208,10 @@ void bf__proc_pids_persist(void)
   {
     dm_free_tag(pstReq->pcJson);
     dm_free_tag(pstReq);
+  }
+  else
+  {
+    g_stProcMgr.u32PersistInFlight++;
   }
   return;
 }

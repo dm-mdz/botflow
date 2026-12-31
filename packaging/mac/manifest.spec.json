@@ -1,6 +1,6 @@
 {
   "platform": "mac-arm64",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "release_manifest": "BotFlow.app/Contents/Resources/release-manifest.json",
   "required_entries": [
     {
@@ -22,6 +22,25 @@
       "path": "BotFlow.app/Contents/Resources/bin/codex-acp",
       "min_bytes": 32768,
       "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Resources/bin/botflow-macos-asr",
+      "min_bytes": 32768,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Helpers/cua-driver",
+      "min_bytes": 2000000,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Helpers/afar-host",
+      "min_bytes": 65536,
+      "arch": "macho-arm64"
+    },
+    {
+      "path": "BotFlow.app/Contents/Helpers/afar-host.sha256",
+      "min_bytes": 64
     },
     {
       "path": "BotFlow.app/Contents/Resources/app/package.json",

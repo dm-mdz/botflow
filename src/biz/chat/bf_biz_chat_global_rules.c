@@ -14,6 +14,7 @@
 
 #include <dm.h>
 #include <dm/mem.h>
+#include <dm/utf8.h>
 
 #include <ctype.h>
 #include <stdio.h>
@@ -113,67 +114,15 @@ static void bf_rules__snap_set(dm_io bf_rules_snap_st *pstDst, dm_in const char 
 static bool_t bf_rules__is_valid_utf8_and_ctrl(dm_in const char *pcS, dm_in size_t uLen)
 {
   size_t uI = 0u;
-  while (uI < uLen)
+
+  if (DM_FALSE == dm_utf8_is_valid(pcS, uLen))
+  {
+    return DM_FALSE;
+  }
+  for (uI = 0u; uI < uLen; uI++)
   {
     uint8 u8C = (uint8)pcS[uI];
-    if (0u == u8C)
-    {
-      return DM_FALSE;
-    }
-    if (u8C < 0x20u)
-    {
-      if (('\t' != u8C) && ('\n' != u8C) && ('\r' != u8C))
-      {
-        return DM_FALSE;
-      }
-      uI++;
-      continue;
-    }
-    if (u8C < 0x80u)
-    {
-      uI++;
-      continue;
-    }
-    if ((u8C >= 0xC2u) && (u8C <= 0xDFu))
-    {
-      if (((uI + 1u) >= uLen) || (0x80u != (((uint8)pcS[uI + 1u]) & 0xC0u)))
-      {
-        return DM_FALSE;
-      }
-      uI += 2u;
-    }
-    else if ((u8C >= 0xE0u) && (u8C <= 0xEFu))
-    {
-      uint8 u8B1 = 0u;
-      if ((uI + 2u) >= uLen)
-      {
-        return DM_FALSE;
-      }
-      u8B1 = (uint8)pcS[uI + 1u];
-      if ((0x80u != (u8B1 & 0xC0u)) || (0x80u != (((uint8)pcS[uI + 2u]) & 0xC0u)) ||
-          ((0xE0u == u8C) && (u8B1 < 0xA0u)) || ((0xEDu == u8C) && (u8B1 >= 0xA0u)))
-      {
-        return DM_FALSE;
-      }
-      uI += 3u;
-    }
-    else if ((u8C >= 0xF0u) && (u8C <= 0xF4u))
-    {
-      uint8 u8B1 = 0u;
-      if ((uI + 3u) >= uLen)
-      {
-        return DM_FALSE;
-      }
-      u8B1 = (uint8)pcS[uI + 1u];
-      if ((0x80u != (u8B1 & 0xC0u)) || (0x80u != (((uint8)pcS[uI + 2u]) & 0xC0u)) ||
-          (0x80u != (((uint8)pcS[uI + 3u]) & 0xC0u)) || ((0xF0u == u8C) && (u8B1 < 0x90u)) ||
-          ((0xF4u == u8C) && (u8B1 > 0x8Fu)))
-      {
-        return DM_FALSE;
-      }
-      uI += 4u;
-    }
-    else
+    if ((u8C < 0x20u) && ('\t' != u8C) && ('\n' != u8C) && ('\r' != u8C))
     {
       return DM_FALSE;
     }

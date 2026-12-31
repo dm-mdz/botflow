@@ -11,6 +11,7 @@
 #include "bf_rpc_priv.h"
 #include "bf_rpc_proxy_chat.h"
 #include "biz/chat/bf_biz_chat.h"
+#include "biz/chat/bf_biz_chat_uid.h"
 #include "biz/workspace/bf_biz_workspace.h"
 
 #include <stdio.h>
@@ -24,23 +25,22 @@ extern bool_t bf__rpc_try_proxy_chat_promote(dm_in uint32 u32Role, dm_in const c
                                              dm_in const dm_json_val_t *pstRoot,
                                              dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
                                              dm_out int *piRcOut);
+extern bool_t bf__rpc_try_proxy_chat_bot_write(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                               dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                               dm_in const dm_json_val_t *pstRoot,
+                                               dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                               dm_out int *piRcOut);
 
 /* 公共简单 op 回调 */
 static void bf__biz_on_rc(dm_in int iRc, dm_io void *pvUser)
 {
   bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
   if (NULL == pstW)
-  {
     return;
-  }
   if (DM_OK == iRc)
-  {
     bf__rpc_emit_ok(pstW->pfDone, pstW->pvUser);
-  }
   else
-  {
     bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, iRc, NULL);
-  }
   dm_free_tag(pstW);
 }
 
@@ -586,42 +586,6 @@ static void bf__chat_on_bot_list(dm_in int iRc, dm_in const bf_chat_bot_st *past
   dm_free_tag(pstW);
 }
 
-static void bf__chat_on_role_list(dm_in int iRc, dm_in const bf_chat_role_st *pastRoles,
-                                  dm_in uint32 u32Count, dm_io void *pvUser)
-{
-  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
-  bf_jbuf_st stB;
-  uint32 u32I = 0u;
-  if (NULL == pstW)
-  {
-    return;
-  }
-  if (DM_OK != iRc)
-  {
-    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, iRc, NULL);
-    dm_free_tag(pstW);
-    return;
-  }
-  bf__jbuf_init(&stB, 256u);
-  bf__jbuf_append(&stB, "{\"items\":[");
-  for (u32I = 0u; u32I < u32Count; u32I++)
-  {
-    if (u32I > 0u)
-    {
-      bf__jbuf_append_n(&stB, ",", 1u);
-    }
-    bf__jbuf_append(&stB, "{");
-    bf__jbuf_kv_i64(&stB, DM_FALSE, "id", pastRoles[u32I].i64ID);
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "proj_id", pastRoles[u32I].i64ProjID);
-    bf__jbuf_kv_str(&stB, DM_TRUE, "name", pastRoles[u32I].acName);
-    bf__jbuf_kv_str(&stB, DM_TRUE, "role_prompt", pastRoles[u32I].acRolePrompt);
-    bf__jbuf_append(&stB, "}");
-  }
-  bf__jbuf_append(&stB, "]}");
-  bf__rpc_emit_jbuf(pstW->pfDone, pstW->pvUser, DM_OK, &stB);
-  dm_free_tag(pstW);
-}
-
 static void bf__chat_on_group_list(dm_in int iRc, dm_in const bf_chat_group_st *pastGroups,
                                    dm_in uint32 u32Count, dm_io void *pvUser)
 {
@@ -729,47 +693,35 @@ static void bf__chat_on_conv_list(dm_in int iRc, dm_in const bf_chat_conv_st *pa
   dm_free_tag(pstW);
 }
 
-static const char *bf__rpc_qstate_str(dm_in bf_queue_state_en eState)
-{
-  switch (eState)
-  {
-  case BF_QSTATE_QUEUED:
-    return "QUEUED";
-  case BF_QSTATE_DISPATCHED:
-    return "DISPATCHED";
-  case BF_QSTATE_WITHDRAWN:
-    return "WITHDRAWN";
-  case BF_QSTATE_SENT:
-  default:
-    return "SENT";
-  }
-}
-
 static void bf__chat_on_msg_send(dm_in int iRc, dm_in const bf_chat_msg_send_out_st *pstOut,
                                  dm_io void *pvUser)
 {
   bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
   bf_jbuf_st stB;
+  bool_t bCanW = DM_FALSE;
+  bool_t bCanP = DM_FALSE;
+  const char *pcEff = NULL;
   if (NULL == pstW)
-  {
     return;
-  }
   if ((DM_OK != iRc) || (NULL == pstOut))
   {
     bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, (DM_OK != iRc) ? iRc : DM_FAILD, NULL);
     dm_free_tag(pstW);
     return;
   }
-  bf__jbuf_init(&stB, 256u);
+  pcEff = bf_chat_project_effective_qstate(pstOut->eQueueState, 0, 0, NULL,
+                                           pstOut->bExecDeviceOffline, &bCanW, &bCanP);
+  bf__jbuf_init(&stB, 320u);
   bf__jbuf_append(&stB, "{");
   bf__jbuf_kv_i64(&stB, DM_FALSE, "msg_id", pstOut->i64MsgID);
   bf__jbuf_kv_str(&stB, DM_TRUE, "msg_uid", pstOut->acMsgUID);
   if ('\0' != pstOut->acClientMsgID[0])
-  {
     bf__jbuf_kv_str(&stB, DM_TRUE, "client_msg_id", pstOut->acClientMsgID);
-  }
   bf__jbuf_kv_i64(&stB, DM_TRUE, "conv_seq", pstOut->i64ConvSeq);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "queue_state", bf__rpc_qstate_str(pstOut->eQueueState));
+  bf__jbuf_kv_str(&stB, DM_TRUE, "queue_state", pcEff);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "effective_queue_state", pcEff);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "can_withdraw", bCanW);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "can_promote", bCanP);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "turn_id", pstOut->i64TurnID);
   bf__jbuf_kv_str(&stB, DM_TRUE, "turn_uid", pstOut->acTurnUID);
   bf__jbuf_kv_bool(&stB, DM_TRUE, "dedup_hit", pstOut->bDedupHit);
@@ -782,18 +734,42 @@ static void bf__chat_on_msg_send(dm_in int iRc, dm_in const bf_chat_msg_send_out
   dm_free_tag(pstW);
 }
 
+static void bf__chat_on_raw_json(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                                 dm_io void *pvUser)
+{
+  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
+  if (NULL == pstW)
+    return;
+  if ((DM_OK != iRc) || (NULL == pcJson))
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, (DM_OK != iRc) ? iRc : DM_FAILD, NULL);
+  else if (NULL != pstW->pfDone)
+    pstW->pfDone(DM_OK, pcJson, uLen, pstW->pvUser);
+  dm_free_tag(pstW);
+}
+
 static void bf__chat_on_msg_history_ex(dm_in int iRc, dm_in const bf_chat_msg_st *pastMsgs,
                                        dm_in uint32 u32Count, dm_in bool_t bHasMore,
                                        dm_in const bf_chat_conv_telemetry_st *pstTelOpt,
                                        dm_io void *pvUser)
 {
-  if ((DM_OK == iRc) && (u32Count > 0u) && (NULL != pastMsgs))
+  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
+  bf_jbuf_st stB;
+  if (DM_OK != iRc)
   {
-    bf__rpc_proxy_chat_emit_history_ex(pastMsgs, u32Count, bHasMore, pstTelOpt,
-                                       (bf__rpc_async_wrap_st *)pvUser);
+    bf__rpc_chat_on_msg_history_ex(iRc, pastMsgs, u32Count, bHasMore, pstTelOpt, pvUser);
     return;
   }
-  bf__rpc_chat_on_msg_history_ex(iRc, pastMsgs, u32Count, bHasMore, pstTelOpt, pvUser);
+  if (NULL == pstW)
+    return;
+  bf__jbuf_init(&stB, 512u);
+  if (DM_OK != bf_chat_history_serialize_json(pastMsgs, u32Count, bHasMore, pstTelOpt, &stB))
+  {
+    bf__jbuf_fini(&stB);
+    bf__rpc_proxy_chat_emit_history_ex(pastMsgs, u32Count, bHasMore, pstTelOpt, pstW);
+    return;
+  }
+  bf__rpc_emit_jbuf(pstW->pfDone, pstW->pvUser, DM_OK, &stB);
+  dm_free_tag(pstW);
 }
 
 static void bf__chat_on_msg_list(dm_in int iRc, dm_in const bf_chat_msg_st *pastMsgs,
@@ -809,9 +785,7 @@ static void bf__chat_on_search(dm_in int iRc, dm_in const bf_chat_search_item_st
   bf_jbuf_st stB;
   uint32 u32I = 0u;
   if (NULL == pstW)
-  {
     return;
-  }
   if (DM_OK != iRc)
   {
     bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, iRc, NULL);
@@ -825,9 +799,7 @@ static void bf__chat_on_search(dm_in int iRc, dm_in const bf_chat_search_item_st
   for (u32I = 0u; u32I < u32Count; u32I++)
   {
     if (u32I > 0u)
-    {
       bf__jbuf_append_n(&stB, ",", 1u);
-    }
     bf__jbuf_append(&stB, "{");
     bf__jbuf_kv_i64(&stB, DM_FALSE, "msg_id", pastItems[u32I].i64MsgID);
     bf__jbuf_kv_i64(&stB, DM_TRUE, "conv_id", pastItems[u32I].i64ConvID);
@@ -888,7 +860,9 @@ static void bf__chat_on_promote(dm_in int iRc, dm_in const bf_chat_promote_out_s
   bf__jbuf_kv_str(&stB, DM_TRUE, "action", pstOut->acAction);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "turn_id", pstOut->i64TurnID);
   bf__jbuf_kv_str(&stB, DM_TRUE, "turn_uid", pstOut->acTurnUID);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "queue_state", bf__rpc_qstate_str(pstOut->eQueueState));
+  bf__jbuf_kv_str(
+      &stB, DM_TRUE, "queue_state",
+      bf_chat_project_effective_qstate(pstOut->eQueueState, 0, 0, NULL, DM_FALSE, NULL, NULL));
   bf__jbuf_append(&stB, "}");
   bf__rpc_emit_jbuf(pstW->pfDone, pstW->pvUser, DM_OK, &stB);
   dm_free_tag(pstW);
@@ -1007,15 +981,20 @@ static void bf__chat_on_slash_exec(dm_in int iRc, dm_in const bf_chat_slash_exec
   dm_free_tag(pstW);
 }
 
-static int bf__rpc_parse_bot_update(dm_in const dm_json_val_t *pstRoot,
+static int bf__rpc_parse_bot_update(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
                                     dm_out bf_chat_bot_update_in_st *pstIn)
 {
+  const char *pcUid = dm_json_str(pstRoot, "/bot_uid", "");
   memset(pstIn, 0, sizeof(*pstIn));
-  pstIn->i64BotID = dm_json_int(pstRoot, "/id", 0);
-  if (0 == pstIn->i64BotID)
+  pstIn->i64BotID = dm_json_int(pstRoot, "/id", dm_json_int(pstRoot, "/bot_id", 0));
+  if (('\0' != pcUid[0]) && ((pstIn->i64BotID <= 0) || (0u != (u32Role & DM_ROLE_PEER))))
   {
-    pstIn->i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
+    pstIn->i64BotID = bf_chat_bot_find_id_by_uid_cached(pcUid);
+    if (pstIn->i64BotID <= 0)
+      return DM_NOT_FOUND;
   }
+  else if (0u != (u32Role & DM_ROLE_PEER))
+    return DM_NOT_FOUND;
   if (DM_TRUE == bf__json_has_str(pstRoot, "/name"))
   {
     pstIn->u32BotMask |= BF_BOT_UPD_NAME;
@@ -1218,34 +1197,13 @@ static int bf__rpc_parse_bot_create_vault(dm_in const dm_json_val_t *pstRoot,
   return DM_OK;
 }
 
-static int bf__rpc_chat_org_bot(dm_in uint32 u32LinkID, dm_in const dm_json_val_t *pstRoot,
+static int bf__rpc_chat_org_bot(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                dm_in const dm_json_val_t *pstRoot,
                                 dm_io bf__rpc_async_wrap_st *pstW)
 {
   int iRc = DM_LINK_ERR_NOT_FOUND;
   switch (u32LinkID)
   {
-  case BF_RPC_CHAT_ROLE_LIST:
-    iRc = bf_chat_role_list(dm_json_int(pstRoot, "/proj_id", 0), bf__chat_on_role_list, pstW);
-    break;
-  case BF_RPC_CHAT_ROLE_UPSERT:
-  {
-    bf_chat_role_st stR;
-    memset(&stR, 0, sizeof(stR));
-    stR.i64ID = dm_json_int(pstRoot, "/id", 0);
-    stR.i64ProjID = dm_json_int(pstRoot, "/proj_id", 0);
-    bf_str_copy(stR.acName, sizeof(stR.acName), dm_json_str(pstRoot, "/name", ""));
-    if (DM_TRUE == bf__json_has_str(pstRoot, "/role_prompt"))
-    {
-      bf_str_copy(stR.acRolePrompt, sizeof(stR.acRolePrompt),
-                  dm_json_str(pstRoot, "/role_prompt", ""));
-    }
-    else if (stR.i64ID > 0)
-    {
-      stR.bKeepExistingPrompt = DM_TRUE;
-    }
-    iRc = bf_chat_role_upsert(&stR, bf__chat_on_id, pstW);
-    break;
-  }
   case BF_RPC_CHAT_BOT_LIST:
     iRc = bf_chat_bot_list(dm_json_int(pstRoot, "/proj_id", 0),
                            dm_json_bool(pstRoot, "/include_hidden", DM_FALSE), bf__chat_on_bot_list,
@@ -1281,11 +1239,9 @@ static int bf__rpc_chat_org_bot(dm_in uint32 u32LinkID, dm_in const dm_json_val_
   case BF_RPC_CHAT_BOT_UPDATE:
   {
     bf_chat_bot_update_in_st stIn;
-    iRc = bf__rpc_parse_bot_update(pstRoot, &stIn);
+    iRc = bf__rpc_parse_bot_update(u32Role, pstRoot, &stIn);
     if (DM_OK == iRc)
-    {
       iRc = bf_chat_bot_update(&stIn, bf__chat_on_bot_get, pstW);
-    }
     break;
   }
   case BF_RPC_CHAT_BOT_DELETE:
@@ -1295,8 +1251,18 @@ static int bf__rpc_chat_org_bot(dm_in uint32 u32LinkID, dm_in const dm_json_val_
   case BF_RPC_CHAT_BOT_BIND_DEVICE:
   {
     bf_bot_bind_patch_st stP;
+    const char *pcUid = dm_json_str(pstRoot, "/bot_uid", "");
     memset(&stP, 0, sizeof(stP));
     stP.i64BotID = dm_json_int(pstRoot, "/bot_id", dm_json_int(pstRoot, "/id", 0));
+    if (('\0' != pcUid[0]) && ((stP.i64BotID <= 0) || (0u != (u32Role & DM_ROLE_PEER))))
+      stP.i64BotID = bf_chat_bot_find_id_by_uid_cached(pcUid);
+    else if (0u != (u32Role & DM_ROLE_PEER))
+      stP.i64BotID = 0;
+    if (stP.i64BotID <= 0)
+    {
+      iRc = DM_NOT_FOUND;
+      break;
+    }
     bf_str_copy(stP.acDeviceID, sizeof(stP.acDeviceID),
                 dm_json_str(pstRoot, "/device_id", g_stLocalRpc.acLocalDeviceID));
     if (DM_TRUE == bf__json_has_str(pstRoot, "/vendor"))
@@ -1489,20 +1455,21 @@ static int bf__rpc_chat_msg_sess(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
   {
     int64 i64Cid = 0;
     int64 i64Bid = 0;
+    int64 i64TargetStartedMs = 0;
     const char *pcTargetTurnUid = NULL;
     iRc = bf__rpc_proxy_chat_resolve_continue(u32Role, pstRoot, &i64Cid, &i64Bid, &pcTargetTurnUid);
     if (DM_OK != iRc)
-    {
       break;
-    }
-    if ((NULL != pcTargetTurnUid) && ('\0' != pcTargetTurnUid[0]))
-    {
+    if ((0u != (u32Role & DM_ROLE_PEER)) && (NULL != pcTargetTurnUid) &&
+        ('\0' != pcTargetTurnUid[0]))
+      i64TargetStartedMs = dm_json_int(pstRoot, "/target_turn_started_ms", 0);
+    if (i64TargetStartedMs > 0)
+      iRc = bf_chat_msg_continue_with_ts(i64Cid, i64Bid, pcTargetTurnUid, i64TargetStartedMs,
+                                         bf__chat_on_dispatch, pstW);
+    else if ((NULL != pcTargetTurnUid) && ('\0' != pcTargetTurnUid[0]))
       iRc = bf_chat_msg_continue_ex(i64Cid, i64Bid, pcTargetTurnUid, bf__chat_on_dispatch, pstW);
-    }
     else
-    {
       iRc = bf_chat_msg_continue(i64Cid, i64Bid, bf__chat_on_dispatch, pstW);
-    }
     break;
   }
   case BF_RPC_CHAT_MEM_GET:
@@ -1529,21 +1496,15 @@ static int bf__rpc_chat_msg_sess(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
   {
     const char *pcAct = dm_json_str(pstRoot, "/client_msg_id", NULL);
     if ((NULL == pcAct) || ('\0' == pcAct[0]))
-    {
       pcAct = dm_json_str(pstRoot, "/action_id", NULL);
-    }
     if ((NULL != pcAct) && ('\0' != pcAct[0]))
-    {
       iRc = bf_chat_session_new_ex(
           dm_json_int(pstRoot, "/bot_id", 0), dm_json_int(pstRoot, "/conv_id", 0),
           dm_json_bool(pstRoot, "/write_handoff", DM_FALSE), pcAct, bf__biz_on_rc, pstW);
-    }
     else
-    {
       iRc = bf_chat_session_new(
           dm_json_int(pstRoot, "/bot_id", 0), dm_json_int(pstRoot, "/conv_id", 0),
           dm_json_bool(pstRoot, "/write_handoff", DM_FALSE), bf__biz_on_rc, pstW);
-    }
     break;
   }
   case BF_RPC_CHAT_MSG_WITHDRAW:
@@ -1560,23 +1521,17 @@ static int bf__rpc_chat_msg_sess(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
   {
     const char *pcAct = dm_json_str(pstRoot, "/client_msg_id", NULL);
     if ((NULL == pcAct) || ('\0' == pcAct[0]))
-    {
       pcAct = dm_json_str(pstRoot, "/action_id", NULL);
-    }
     if ((NULL != pcAct) && ('\0' != pcAct[0]))
-    {
       iRc = bf_chat_slash_exec_ex(
           dm_json_int(pstRoot, "/proj_id", 0), dm_json_int(pstRoot, "/conv_id", 0),
           dm_json_int(pstRoot, "/bot_id", 0), dm_json_str(pstRoot, "/cmd", ""),
           dm_json_str(pstRoot, "/args", ""), pcAct, bf__chat_on_slash_exec, pstW);
-    }
     else
-    {
       iRc = bf_chat_slash_exec(dm_json_int(pstRoot, "/proj_id", 0),
                                dm_json_int(pstRoot, "/conv_id", 0),
                                dm_json_int(pstRoot, "/bot_id", 0), dm_json_str(pstRoot, "/cmd", ""),
                                dm_json_str(pstRoot, "/args", ""), bf__chat_on_slash_exec, pstW);
-    }
     break;
   }
   default:
@@ -1594,31 +1549,27 @@ static int bf__rpc_handle_chat(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
   int iRc = DM_OK;
 
   if (BF_RPC_CHAT_SLASH_LIST == u32LinkID)
-  {
     return bf__rpc_chat_slash_list(pstRoot, pfDone, pvUser);
-  }
+  if ((BF_RPC_CHAT_ROLE_LIST == u32LinkID) || (BF_RPC_CHAT_ROLE_UPSERT == u32LinkID))
+    return bf__rpc_dispatch_bootstrap(u32Role, 0u, u32LinkID, pcReqJson, uReqLen, pfDone, pvUser);
   if (BF_RPC_CHAT_SNAPSHOT == u32LinkID)
-  {
     return bf__rpc_dispatch_chat_snapshot(pstRoot, pfDone, pvUser);
-  }
   if ((BF_RPC_CHAT_MSG_SEND == u32LinkID) &&
       (DM_TRUE ==
        bf__rpc_try_proxy_chat_msg_send(u32Role, pcReqJson, uReqLen, pstRoot, pfDone, pvUser, &iRc)))
-  {
     return iRc;
-  }
   if ((BF_RPC_CHAT_MSG_CONTINUE == u32LinkID) &&
       (DM_TRUE ==
        bf__rpc_try_proxy_chat_continue(u32Role, pcReqJson, uReqLen, pstRoot, pfDone, pvUser, &iRc)))
-  {
     return iRc;
-  }
   if ((BF_RPC_CHAT_MSG_PROMOTE == u32LinkID) &&
       (DM_TRUE ==
        bf__rpc_try_proxy_chat_promote(u32Role, pcReqJson, uReqLen, pstRoot, pfDone, pvUser, &iRc)))
-  {
     return iRc;
-  }
+  if (((BF_RPC_CHAT_BOT_UPDATE == u32LinkID) || (BF_RPC_CHAT_BOT_BIND_DEVICE == u32LinkID)) &&
+      (DM_TRUE == bf__rpc_try_proxy_chat_bot_write(u32Role, u32LinkID, pcReqJson, uReqLen, pstRoot,
+                                                   pfDone, pvUser, &iRc)))
+    return iRc;
 
   pstW = bf__biz_alloc_wrap(pfDone, pvUser);
   if (NULL == pstW)
@@ -1627,14 +1578,15 @@ static int bf__rpc_handle_chat(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
     return DM_ALLOC;
   }
 
-  iRc = bf__rpc_chat_org_bot(u32LinkID, pstRoot, pstW);
-  if (DM_LINK_ERR_NOT_FOUND == iRc)
+  if (BF_RPC_CHAT_BOT_TIMELINE_LIST == u32LinkID)
+    iRc = bf_chat_bot_timeline_list_from_json(pcReqJson, uReqLen, bf__chat_on_raw_json, pstW);
+  else
   {
-    iRc = bf__rpc_chat_conv(u32LinkID, pstRoot, pstW);
-  }
-  if (DM_LINK_ERR_NOT_FOUND == iRc)
-  {
-    iRc = bf__rpc_chat_msg_sess(u32Role, u32LinkID, pstRoot, pstW);
+    iRc = bf__rpc_chat_org_bot(u32Role, u32LinkID, pstRoot, pstW);
+    if (DM_LINK_ERR_NOT_FOUND == iRc)
+      iRc = bf__rpc_chat_conv(u32LinkID, pstRoot, pstW);
+    if (DM_LINK_ERR_NOT_FOUND == iRc)
+      iRc = bf__rpc_chat_msg_sess(u32Role, u32LinkID, pstRoot, pstW);
   }
   if (DM_OK != iRc)
   {
@@ -1672,7 +1624,7 @@ int bf__rpc_dispatch_biz(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32
   {
     iRc = bf__rpc_handle_workspace(u32Role, u32LinkID, pcReqJson, uReqLen, pstRoot, pfDone, pvUser);
   }
-  else if ((u32LinkID >= BF_RPC_TASK_LIST) && (u32LinkID <= BF_RPC_TASK_BATCH_CREATE))
+  else if ((u32LinkID >= BF_RPC_TASK_LIST) && (u32LinkID <= BF_RPC_TASK_CANCEL))
   {
     iRc = bf__rpc_dispatch_task(u32LinkID, pcReqJson, uReqLen, pstRoot, pfDone, pvUser);
   }

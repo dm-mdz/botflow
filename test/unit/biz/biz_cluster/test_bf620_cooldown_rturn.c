@@ -18,9 +18,8 @@
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/cluster/bf_biz_cluster.h"
@@ -357,8 +356,10 @@ static int tc_cd_02_primary_rturn_watchdog(void)
   CHECK_EQ(DM_TRUE, bf_cluster_rturn_dispatch(&stDisp, NULL));
   pump_ms(40u);
 
-  /* Send only acp.heartbeat: MUST NOT reset silence clock */
-  bf_cluster_rturn_note_stream_activity(603, "acp.heartbeat", "{}");
+  /* Send only silent heartbeat turn_snapshot: MUST NOT reset silence clock */
+  bf_cluster_rturn_note_stream_activity(
+      603, "turn_snapshot",
+      "{\"event\":\"turn_snapshot\",\"reason\":\"heartbeat\",\"working_silent\":true}");
   cd_sleep_ms(160u);
   pump_ms(80u);
 
@@ -373,18 +374,26 @@ static int tc_cd_02_primary_rturn_watchdog(void)
                                  sizeof(acStatus)));
   CHECK_EQ(0, strcmp(acStatus, "BLOCKED"));
 
-  /* Turn 604 receiving acp.chunk keeps timer reset and stays active */
+  /* Turn 604 receiving turn_delta keeps timer reset and stays active */
   stDisp.i64TurnID = 604;
   CHECK_EQ(DM_TRUE, bf_cluster_rturn_dispatch(&stDisp, NULL));
   pump_ms(50u);
-  bf_cluster_rturn_note_stream_activity(604, "acp.chunk", "{\"text\":\"ok\"}");
+  bf_cluster_rturn_note_stream_activity(
+      604, "turn_delta", "{\"event\":\"turn_delta\",\"delta_kind\":\"text\",\"text\":\"ok\"}");
   pump_ms(70u);
-  bf_cluster_rturn_note_stream_activity(604, "acp.chunk", "{\"text\":\"ok2\"}");
+  bf_cluster_rturn_note_stream_activity(
+      604, "turn_delta", "{\"event\":\"turn_delta\",\"delta_kind\":\"text\",\"text\":\"ok2\"}");
   pump_ms(60u);
   CHECK_EQ(DM_TRUE, bf_cluster_rturn_has_active());
   bf_cluster_rturn_on_reconciled(604);
   bf_cluster_rturn_set_watchdog_cfg(0u, 0u);
   return 0;
+}
+
+static void test__noop_in_exec(dm_in const bf_cluster_rturn_exec_st *pstReq, dm_io void *pvUser)
+{
+  (void)pstReq;
+  (void)pvUser;
 }
 
 static int tc_cd_03_reconcile_fault_and_recovery(void)
@@ -399,10 +408,17 @@ static int tc_cd_03_reconcile_fault_and_recovery(void)
                "chat_turn(id,turn_uid,proj_id,conv_id,bot_id,status,started_ms,finished_ms) "
                "VALUES(605,'tu_605',1,120,12,'streaming',1000,0);"
                "INSERT OR REPLACE INTO "
+               "chat_turn(id,turn_uid,proj_id,conv_id,bot_id,status,started_ms,finished_ms) "
+               "VALUES(606,'tu_606',1,120,12,'streaming',1000,0);"
+               "INSERT OR REPLACE INTO "
                "task_item(id,task_uid,proj_id,assignee_bot_id,title,status,created_ms,updated_ms) "
                "VALUES(802,'tk_cd3',1,12,'Remote Quota','DOING',1000,1000);"));
 
-  /* 1) Outbound bf_cluster_rturn_finish serializes cooldown metadata into 6410 JSON */
+  /* 1) Outbound bf_cluster_rturn_finish serializes cooldown metadata into 6410 JSON
+   *    (register legacy E=0 inbound slot per BF-845 Matrix:280 before finish) */
+  bf_cluster_rturn_on_incoming("dev_origin", 605, 120, 12, "bot_rem_cd", "conv_rem_cd", "hi", "[]",
+                               test__noop_in_exec, NULL);
+  pump_ms(40u);
   g_u32RpcReconcileCalls = 0u;
   g_acLastReconcileJson[0] = '\0';
   memset(&stRf, 0, sizeof(stRf));
@@ -439,10 +455,11 @@ static int tc_cd_03_reconcile_fault_and_recovery(void)
   CHECK(NULL != strstr(acResp, "\"vendor_cooldowns\""));
   CHECK(NULL != strstr(acResp, "\"dev_mac\""));
 
-  /* 4) Reconcile with status="done" auto-clears cooldown (R-2) */
+  /* 4) Reconcile with status="done" on fresh turn_id=606 auto-clears cooldown (R-2; faulted 605
+   *    is guarded by F2 already_faulted=true) */
   CHECK_EQ(DM_OK, call_local_rpc(
                       DM_ROLE_PEER, 6410u,
-                      "{\"turn_id\":605,\"conv_id\":120,\"bot_id\":12,\"status\":\"done\","
+                      "{\"turn_id\":606,\"conv_id\":120,\"bot_id\":12,\"status\":\"done\","
                       "\"reply_text\":\"ok\",\"exec_device_id\":\"dev_mac\",\"vendor\":\"agy\"}",
                       acResp, sizeof(acResp)));
   CHECK_EQ(DM_FALSE, bf_cluster_cooldown_check("dev_mac", "agy", NULL));

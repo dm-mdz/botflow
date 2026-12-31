@@ -10,7 +10,7 @@
 
 #include "bf_api_acp_priv.h"
 #include "common/bf_dfx_log.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/usage/bf_svc_usage.h"
 
@@ -253,7 +253,7 @@ int bf_acp__send_initialize_proc(dm_io bf_acp_proc_st *pstProc)
   iN = snprintf(acReq, sizeof(acReq),
                 "{\"jsonrpc\":\"2.0\",\"id\":%llu,\"method\":\"initialize\",\"params\":{"
                 "\"protocolVersion\":1,\"clientCapabilities\":{},"
-                "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.0.0\"}}}",
+                "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.1.0\"}}}",
                 (unsigned long long)pstProc->u64InitReqID);
   if ((iN <= 0) || ((size_t)iN >= sizeof(acReq)))
   {
@@ -1030,11 +1030,7 @@ void bf_acp__handle_prompt_resp_id(dm_io bf_acp_slot_st *pstSlot, dm_in uint64 u
       stU.pcVendor = pstSlot->acVendor;
       stU.pcModel = pstSlot->acModel;
       stU.pcSessionKey = pstSlot->acNativeSessID;
-      stU.i64RawInputTokens = (int64)pstSlot->u64LastRawIn;
-      stU.i64RawOutputTokens = (int64)pstSlot->u64LastRawOut;
-      stU.i64RawCacheReadTokens = (int64)pstSlot->u64LastRawCacheRead;
-      stU.i64RawCacheCreateTokens = (int64)pstSlot->u64LastRawCacheCreate;
-      stU.i64RawReasoningTokens = (int64)pstSlot->u64LastRawReasoning;
+      bf_acp__billing_apply_to_usage_rec(pstSlot, &stU);
       stU.dUpstreamCostUsd = pstSlot->dLastCostUsd;
       stU.i64StartMs = pstSlot->i64TurnStartMs;
       stU.i64FirstChunkMs = pstSlot->i64FirstChunkMs;

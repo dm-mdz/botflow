@@ -202,12 +202,14 @@ static void bridge__map_model(dm_in const char *pcInModel, dm_in const char *pcM
 {
   dm_json_doc_t *pstMapDoc = NULL;
   const dm_json_val_t *pstMapRoot = NULL;
-  char acPtr[160];
+  char acClean[160];
+  char acPtr[256];
   const char *pcMapped = NULL;
 
-  bf_str_copy(pcOut, uOutCap, (NULL != pcInModel) ? pcInModel : "");
-  if ((NULL == pcInModel) || ('\0' == pcInModel[0]) || (NULL == pcModelMapJson) ||
-      ('\0' == pcModelMapJson[0]))
+  bf_str_copy(acClean, sizeof(acClean), (NULL != pcInModel) ? pcInModel : "");
+  bf__proxy_strip_1m_suffix(acClean);
+  bf_str_copy(pcOut, uOutCap, acClean);
+  if (('\0' == acClean[0]) || (NULL == pcModelMapJson) || ('\0' == pcModelMapJson[0]))
   {
     return;
   }
@@ -217,11 +219,16 @@ static void bridge__map_model(dm_in const char *pcInModel, dm_in const char *pcM
     return;
   }
   pstMapRoot = dm_json_doc_root(pstMapDoc);
-  (void)snprintf(acPtr, sizeof(acPtr), "/%s", pcInModel);
+  (void)snprintf(acPtr, sizeof(acPtr), "/%s", acClean);
   pcMapped = dm_json_str(pstMapRoot, acPtr, NULL);
+  if ((NULL == pcMapped) || ('\0' == pcMapped[0]))
+  {
+    pcMapped = dm_json_str(pstMapRoot, "/*", NULL);
+  }
   if ((NULL != pcMapped) && ('\0' != pcMapped[0]))
   {
     bf_str_copy(pcOut, uOutCap, pcMapped);
+    bf__proxy_strip_1m_suffix(pcOut);
   }
   dm_json_doc_free(pstMapDoc);
 }
@@ -265,33 +272,7 @@ static void bridge__extract_gemini_model(dm_in const char *pcPath, dm_out char *
 
 static bool_t bridge__is_valid_model_id(dm_in const char *pcModel)
 {
-  size_t i = 0u;
-  size_t uLen = 0u;
-
-  if ((NULL == pcModel) || ('\0' == pcModel[0]))
-  {
-    return DM_FALSE;
-  }
-  uLen = strlen(pcModel);
-  if (uLen >= 128u)
-  {
-    return DM_FALSE;
-  }
-  if (NULL != strstr(pcModel, ".."))
-  {
-    return DM_FALSE;
-  }
-  for (i = 0u; i < uLen; i++)
-  {
-    char c = pcModel[i];
-    bool_t bOk = ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')) ||
-                 ((c >= '0') && (c <= '9')) || ('.' == c) || ('_' == c) || ('-' == c);
-    if (DM_FALSE == bOk)
-    {
-      return DM_FALSE;
-    }
-  }
-  return DM_TRUE;
+  return bf__proxy_is_valid_model_id_ext(pcModel);
 }
 
 /* ==================== Anthropic -> Gemini Request Translation ==================== */

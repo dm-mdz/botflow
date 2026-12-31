@@ -30,11 +30,6 @@ static bool_t g_bPrivMuInit = DM_FALSE;
 static sync__priv_cache_ent_st g_astPrivCache[BF_SYNC_PRIV_CACHE_MAX];
 static uint32 g_u32PrivCacheHead = 0u;
 
-static const char *const g_apcProjectScopedTypes[13] = {
-    "proj",          "role",       "group",           "bot",  "conv",
-    "msg",           "mem_bot",    "task_batch",      "task", "task_decision",
-    "task_schedule", "task_pause", "sec_gate_pending"};
-
 static void sync__priv_ensure_mu(void)
 {
   if (DM_FALSE == g_bPrivMuInit)
@@ -116,26 +111,7 @@ static bool_t sync__priv_cache_get(dm_in const char *pcType, dm_in const char *p
 
 bool_t sync__entity_is_project_scoped(dm_in const bf__sync_entity_st *pstEnt)
 {
-  uint32 u32I = 0u;
-
-  if (NULL == pstEnt)
-  {
-    return DM_FALSE;
-  }
-  if (DM_TRUE == pstEnt->stReg.bProjectScoped)
-  {
-    return DM_TRUE;
-  }
-  for (u32I = 0u;
-       u32I < (uint32)(sizeof(g_apcProjectScopedTypes) / sizeof(g_apcProjectScopedTypes[0]));
-       u32I++)
-  {
-    if (0 == strcmp(pstEnt->acType, g_apcProjectScopedTypes[u32I]))
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
+  return (NULL != pstEnt) ? pstEnt->stReg.bProjectScoped : DM_FALSE;
 }
 
 static bool_t sync__extract_proj_uid_json(dm_in const char *pcJson, dm_out char *pcOut,

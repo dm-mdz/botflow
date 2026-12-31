@@ -25,8 +25,11 @@
 
 typedef struct bf_chat_resume_cand
 {
-  int64 i64ConvID, i64BotID;
+  int64 i64ConvID, i64BotID, i64TaskID, i64MsgID;
+  bool_t bIsWakeReplay;
+  char acIntentUid[96];
   char acOrigTurnUID[128], acBotUID[BF_CHAT_UID_CAP], acConvUID[BF_CHAT_UID_CAP];
+  char acExecDeviceID[BF_CHAT_DEV_CAP];
   char acOrigTrigger[32], acFedIdsJson[256];
 } bf_chat_resume_cand_st;
 
@@ -97,42 +100,82 @@ static void bf_chat__resume_arm(dm_in uint32 u32DelayMs)
   g_stRM.u32SchedJobID = 0u;
   (void)sched_schedule(&stReq, &g_stRM.u32SchedJobID);
 }
+static bool_t bf_chat__resume_has_cand(dm_in int64 i64ConvID, dm_in int64 i64BotID)
+{
+  uint32 u32I = 0u;
+  for (u32I = 0u; u32I < g_stRM.u32Count; u32I++)
+  {
+    if ((g_stRM.astCands[u32I].i64ConvID == i64ConvID) &&
+        (g_stRM.astCands[u32I].i64BotID == i64BotID))
+    {
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
+}
+
 void bf_chat__resume_collect_candidates_db(dm_in dm_db_st *pstDb, dm_in const char *pcLocalDeviceID,
                                            dm_in int64 i64NowMs)
 {
   static const char *const kSql =
       "SELECT t.conv_id,t.bot_id,COALESCE(t.trigger_by,''),COALESCE(t.fed_msg_ids_json,'[]'),"
-      "COALESCE(t.turn_uid,''),COALESCE(b.bot_uid,''),COALESCE(c.conv_uid,'') "
+      "COALESCE(t.turn_uid,''),COALESCE(b.bot_uid,''),COALESCE(c.conv_uid,''),"
+      "COALESCE(b.exec_device_id,t.exec_device_id,'') "
       "FROM chat_turn t JOIN chat_conv c ON c.id=t.conv_id "
       "LEFT JOIN chat_bot b ON b.id=t.bot_id "
       "WHERE t.id IN ("
       " SELECT MAX(t2.id) FROM chat_turn t2"
-      " WHERE (t2.exec_device_id=?1 OR t2.exec_device_id='' OR t2.exec_device_id='local')"
-      " AND t2.bot_id>0 GROUP BY t2.bot_id)"
-      " AND c.dissolved=0 AND t.started_ms>0 AND t.started_ms>=?2"
+      " WHERE t2.bot_id>0 GROUP BY t2.bot_id)"
+      " AND c.dissolved=0 AND t.started_ms>0 AND t.started_ms>=?1"
       " AND (t.status IN ('queued','starting','running','streaming')"
       "  OR (t.status='interrupted' AND t.error_msg='core shutdown before turn finished'))"
       " ORDER BY t.started_ms ASC,t.id ASC LIMIT 128;";
   dm_stmt_st *pstS = NULL;
-  const char *pcDev =
-      ((NULL != pcLocalDeviceID) && ('\0' != pcLocalDeviceID[0])) ? pcLocalDeviceID : "local";
+  bf_chat_wake_replay_cand_st astWakes[BF_WAKE_REPLAY_MAX_BOOT];
+  uint32 u32Wakes = 0u, u32I = 0u;
+  (void)pcLocalDeviceID;
   memset(&g_stRM, 0, sizeof(g_stRM));
-  if ((NULL == pstDb) || (DM_OK != dm_db_prep(pstDb, kSql, &pstS)))
+  if ((NULL == pstDb) || (DM_TRUE == bf_chat__resume_is_follower()))
     return;
-  (void)dm_db_bind_text(pstS, 1, pcDev, -1);
-  (void)dm_db_bind_int64(pstS, 2, i64NowMs - BR_WIN_MS);
-  while ((DM_DB_ROW == dm_db_step(pstS)) && (g_stRM.u32Count < BR_MAX_CANDS))
+  if (DM_OK == dm_db_prep(pstDb, kSql, &pstS))
   {
-    bf_chat_resume_cand_st *pstC = &g_stRM.astCands[g_stRM.u32Count++];
-    pstC->i64ConvID = dm_db_col_int64(pstS, 0);
-    pstC->i64BotID = dm_db_col_int64(pstS, 1);
-    bf_chat__copy_str(pstC->acOrigTrigger, sizeof(pstC->acOrigTrigger), dm_db_col_text(pstS, 2));
-    bf_chat__copy_str(pstC->acFedIdsJson, sizeof(pstC->acFedIdsJson), dm_db_col_text(pstS, 3));
-    bf_chat__copy_str(pstC->acOrigTurnUID, sizeof(pstC->acOrigTurnUID), dm_db_col_text(pstS, 4));
-    bf_chat__copy_str(pstC->acBotUID, sizeof(pstC->acBotUID), dm_db_col_text(pstS, 5));
-    bf_chat__copy_str(pstC->acConvUID, sizeof(pstC->acConvUID), dm_db_col_text(pstS, 6));
+    (void)dm_db_bind_int64(pstS, 1, i64NowMs - BR_WIN_MS);
+    while ((DM_DB_ROW == dm_db_step(pstS)) && (g_stRM.u32Count < BR_MAX_CANDS))
+    {
+      bf_chat_resume_cand_st *pstC = &g_stRM.astCands[g_stRM.u32Count++];
+      pstC->i64ConvID = dm_db_col_int64(pstS, 0);
+      pstC->i64BotID = dm_db_col_int64(pstS, 1);
+      bf_chat__copy_str(pstC->acOrigTrigger, sizeof(pstC->acOrigTrigger), dm_db_col_text(pstS, 2));
+      bf_chat__copy_str(pstC->acFedIdsJson, sizeof(pstC->acFedIdsJson), dm_db_col_text(pstS, 3));
+      bf_chat__copy_str(pstC->acOrigTurnUID, sizeof(pstC->acOrigTurnUID), dm_db_col_text(pstS, 4));
+      bf_chat__copy_str(pstC->acBotUID, sizeof(pstC->acBotUID), dm_db_col_text(pstS, 5));
+      bf_chat__copy_str(pstC->acConvUID, sizeof(pstC->acConvUID), dm_db_col_text(pstS, 6));
+      bf_chat__copy_str(pstC->acExecDeviceID, sizeof(pstC->acExecDeviceID),
+                        dm_db_col_text(pstS, 7));
+    }
+    dm_db_finalize(pstS);
   }
-  dm_db_finalize(pstS);
+  u32Wakes = bf_chat__wake_replay_collect_db(pstDb, i64NowMs, astWakes, BF_WAKE_REPLAY_MAX_BOOT);
+  for (u32I = 0u; (u32I < u32Wakes) && (g_stRM.u32Count < BR_MAX_CANDS); u32I++)
+  {
+    bf_chat_resume_cand_st *pstC = NULL;
+    if (bf_chat__resume_has_cand(astWakes[u32I].i64ConvID, astWakes[u32I].i64BotID))
+      continue;
+    pstC = &g_stRM.astCands[g_stRM.u32Count++];
+    memset(pstC, 0, sizeof(*pstC));
+    pstC->i64ConvID = astWakes[u32I].i64ConvID;
+    pstC->i64BotID = astWakes[u32I].i64BotID;
+    pstC->i64TaskID = astWakes[u32I].i64TaskID;
+    pstC->i64MsgID = astWakes[u32I].i64MsgID;
+    pstC->bIsWakeReplay = DM_TRUE;
+    bf_chat__copy_str(pstC->acIntentUid, sizeof(pstC->acIntentUid), astWakes[u32I].acIntentUid);
+    bf_chat__copy_str(pstC->acBotUID, sizeof(pstC->acBotUID), astWakes[u32I].acBotUID);
+    bf_chat__copy_str(pstC->acConvUID, sizeof(pstC->acConvUID), astWakes[u32I].acConvUID);
+    bf_chat__copy_str(pstC->acExecDeviceID, sizeof(pstC->acExecDeviceID),
+                      astWakes[u32I].acExecDeviceID);
+    bf_chat__copy_str(pstC->acOrigTrigger, sizeof(pstC->acOrigTrigger), astWakes[u32I].acKind);
+    bf_chat__copy_str(pstC->acFedIdsJson, sizeof(pstC->acFedIdsJson), astWakes[u32I].acFedIdsJson);
+  }
 }
 static int bf_chat__resume_db_build_disp(dm_in dm_db_st *pstDb, dm_io bf_chat_resume_job_st *pstJ,
                                          dm_in const bf_chat_bot_st *pstBot)
@@ -155,10 +198,16 @@ static int bf_chat__resume_db_build_disp(dm_in dm_db_st *pstDb, dm_io bf_chat_re
   }
   if (NULL == (pcBuf = (char *)dm_malloc_tag(1024u, DM_MEM_TAG_SCENARIO)))
     return DM_ALLOC;
-  (void)snprintf(pcBuf, 1024u,
-                 "[系统自动续跑] 上次执行因程序重启意外中断。请先核查已落盘文件与工作状态，"
-                 "避免重复产生副作用，从断点继续完成以下原请求：\n%s",
-                 ('\0' != acOrig[0]) ? acOrig : "继续上次未完成任务");
+  if (DM_TRUE == pstC->bIsWakeReplay)
+    (void)snprintf(pcBuf, 1024u,
+                   "[系统自动续跑] 检测到重启前未送达的唤醒/排队消息，请先核查最新状态并继续"
+                   "处理：\n%s",
+                   ('\0' != acOrig[0]) ? acOrig : "继续处理待执行唤醒");
+  else
+    (void)snprintf(pcBuf, 1024u,
+                   "[系统自动续跑] 上次执行因程序重启意外中断。请先核查已落盘文件与工作状态，"
+                   "避免重复产生副作用，从断点继续完成以下原请求：\n%s",
+                   ('\0' != acOrig[0]) ? acOrig : "继续上次未完成任务");
   pstJ->stDisp.i64ConvID = pstC->i64ConvID;
   pstJ->stDisp.i64BotID = pstC->i64BotID;
   bf_chat__copy_str(pstJ->stDisp.acBotUID, sizeof(pstJ->stDisp.acBotUID),
@@ -173,40 +222,15 @@ static int bf_chat__resume_db_build_disp(dm_in dm_db_st *pstDb, dm_io bf_chat_re
   return DM_OK;
 }
 
-static int bf_chat__boot_resume_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+static bool_t bf_chat__resume_db_check_breaker(dm_in dm_db_st *pstDb,
+                                               dm_in const bf_chat_resume_cand_st *pstC,
+                                               dm_in int64 i64Now)
 {
   static const char *const kBrk = "SELECT 1 FROM chat_turn WHERE conv_id=?1 AND bot_id=?2 "
                                   "AND trigger_by='boot_resume' AND started_ms>=?3 LIMIT 1;";
-  static const char *const kIns =
-      "INSERT INTO chat_turn (turn_uid,proj_id,conv_id,bot_id,exec_device_id,bind_epoch,"
-      "trigger_by,chain_depth,chain_count,fed_msg_ids_json,status,started_ms) "
-      "VALUES (?1,?2,?3,?4,?5,?6,'boot_resume',0,0,?7,'starting',?8);";
-  bf_chat_resume_job_st *pstJ = (bf_chat_resume_job_st *)pvUser;
-  const bf_chat_resume_cand_st *pstC = &pstJ->stCand;
   dm_stmt_st *pstS = NULL;
-  bf_chat_bot_st stBot = {0};
-  bf_chat_mb_admit_out_st stAdmit = {0};
-  bool_t bDis = DM_FALSE,
-         bHit = (0 == strcmp(pstC->acOrigTrigger, "boot_resume")) ? DM_TRUE : DM_FALSE;
-  int64 i64Pid = 0, i64Now = bf_now_utc_ms();
-  char acKind[BF_CHAT_SHORT_CAP] = "", acRand[BF_CHAT_UID_CAP];
-  int iRc = dm_db_begin(pstDb);
-  if (DM_OK != iRc)
-    return iRc;
-  (void)bf_chat_mailbox_admit_db(pstDb, &pstJ->stSnap, pstC->i64BotID, pstC->i64ConvID,
-                                 BF_MB_INTENT_BOOT_RESUME, pstC->acOrigTurnUID, i64Now, &stAdmit);
-  if ((DM_OK != bf_chat__db_is_conv_dissolved(pstDb, pstC->i64ConvID, &bDis, &i64Pid, acKind,
-                                              sizeof(acKind))) ||
-      bDis || (DM_OK != bf_chat__db_load_bot(pstDb, pstC->i64BotID, &stBot)) ||
-      bf_chat__snap_bot_paused(&pstJ->stSnap, pstC->i64BotID) ||
-      (!bf_chat__snap_dev_online(&pstJ->stSnap, stBot.acExecDeviceID)) ||
-      (BF_MB_ACT_LAUNCH != stAdmit.eAction))
-  {
-    pstJ->bSkipped = DM_TRUE;
-    return dm_db_commit(pstDb);
-  }
-  pstJ->i64ProjID = i64Pid;
-  pstJ->i64SysMs = i64Now;
+  bool_t bHit = (0 == strcmp(pstC->acOrigTrigger, "boot_resume")) ? DM_TRUE : DM_FALSE;
+
   if ((!bHit) && ('\0' != pstC->acOrigTurnUID[0]) &&
       (DM_OK == dm_db_prep(pstDb,
                            "SELECT 1 FROM chat_msg WHERE conv_id=?1 AND sender_type='system' "
@@ -228,13 +252,84 @@ static int bf_chat__boot_resume_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
     (void)dm_db_bind_int64(pstS, 3, i64Now - BR_WIN_MS);
     bHit = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
     dm_db_finalize(pstS);
-    pstS = NULL;
+  }
+  return bHit;
+}
+
+static int bf_chat__resume_db_insert_sys(dm_in dm_db_st *pstDb, dm_io bf_chat_resume_job_st *pstJ,
+                                         dm_in const char *pcClientID, dm_in const char *pcCardJson,
+                                         dm_in int64 i64Now)
+{
+  bf_chat_sys_msg_in_st stSysIn;
+  bf_chat_sys_msg_out_st stSysOut;
+  int iRc = DM_OK;
+
+  memset(&stSysIn, 0, sizeof(stSysIn));
+  stSysIn.i64ConvID = pstJ->stCand.i64ConvID;
+  stSysIn.pcClientMsgID = pcClientID;
+  stSysIn.pcMsgKind = "system";
+  stSysIn.pcBodyText = pstJ->pcSysBody;
+  stSysIn.pcCardJson = pcCardJson;
+  stSysIn.pcOriginDeviceID = pstJ->stSnap.acLocalDeviceID;
+  stSysIn.i64NowMs = i64Now;
+  iRc = bf_chat__db_insert_system_msg_ex(pstDb, &stSysIn, &stSysOut);
+  if (DM_OK == iRc)
+  {
+    pstJ->i64SysMsgID = stSysOut.i64MsgID;
+    pstJ->i64SysSeq = stSysOut.i64ConvSeq;
+    bf_chat__copy_str(pstJ->acSysMsgUID, sizeof(pstJ->acSysMsgUID), stSysOut.acMsgUID);
+    pstJ->bSysDedupHit = stSysOut.bDedupHit;
+  }
+  return iRc;
+}
+
+static int bf_chat__boot_resume_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  static const char *const kIns =
+      "INSERT INTO chat_turn (turn_uid,proj_id,conv_id,bot_id,exec_device_id,bind_epoch,"
+      "trigger_by,chain_depth,chain_count,fed_msg_ids_json,status,started_ms) "
+      "VALUES (?1,?2,?3,?4,?5,?6,'boot_resume',0,0,?7,'starting',?8);";
+  bf_chat_resume_job_st *pstJ = (bf_chat_resume_job_st *)pvUser;
+  const bf_chat_resume_cand_st *pstC = &pstJ->stCand;
+  dm_stmt_st *pstS = NULL;
+  bf_chat_bot_st stBot = {0};
+  bf_chat_mb_admit_out_st stAdmit = {0};
+  bool_t bDis = DM_FALSE, bHit = DM_FALSE;
+  int64 i64Pid = 0, i64Now = bf_now_utc_ms();
+  char acKind[BF_CHAT_SHORT_CAP] = "", acRand[BF_CHAT_UID_CAP];
+  int iRc = dm_db_begin(pstDb);
+  if (DM_OK != iRc)
+    return iRc;
+  (void)bf_chat_mailbox_admit_db(pstDb, &pstJ->stSnap, pstC->i64BotID, pstC->i64ConvID,
+                                 BF_MB_INTENT_BOOT_RESUME, pstC->acOrigTurnUID, i64Now, &stAdmit);
+  if ((DM_OK != bf_chat__db_is_conv_dissolved(pstDb, pstC->i64ConvID, &bDis, &i64Pid, acKind,
+                                              sizeof(acKind))) ||
+      bDis || (DM_OK != bf_chat__db_load_bot(pstDb, pstC->i64BotID, &stBot)) ||
+      bf_chat__snap_bot_paused(&pstJ->stSnap, pstC->i64BotID) ||
+      (!bf_chat__snap_dev_online(&pstJ->stSnap, stBot.acExecDeviceID)) ||
+      (BF_MB_ACT_LAUNCH != stAdmit.eAction))
+  {
+    pstJ->bSkipped = DM_TRUE;
+    return dm_db_commit(pstDb);
+  }
+  pstJ->i64ProjID = i64Pid;
+  pstJ->i64SysMs = i64Now;
+  if (DM_TRUE == pstC->bIsWakeReplay)
+  {
+    if (!bf_chat__wake_replay_claim_db(pstDb, pstC->acIntentUid, pstC->i64ConvID, pstC->i64BotID,
+                                       i64Now))
+    {
+      pstJ->bSkipped = DM_TRUE;
+      return dm_db_commit(pstDb);
+    }
+  }
+  else
+  {
+    bHit = bf_chat__resume_db_check_breaker(pstDb, pstC, i64Now);
   }
   if (bHit)
   {
     char acClientID[192];
-    bf_chat_sys_msg_in_st stSysIn;
-    bf_chat_sys_msg_out_st stSysOut;
     pstJ->bCircuitTripped = DM_TRUE;
     pstJ->pcSysBody = "上次自动续跑仍被中断，为防死循环已暂停自动恢复，请核查后点击继续";
     pstJ->pcSysCard = "{\"reason\":\"boot_resume_breaker\"}";
@@ -244,22 +339,7 @@ static int bf_chat__boot_resume_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
     else
       (void)snprintf(acClientID, sizeof(acClientID), "breaker:%lld:%lld",
                      (long long)pstC->i64ConvID, (long long)pstC->i64BotID);
-    memset(&stSysIn, 0, sizeof(stSysIn));
-    stSysIn.i64ConvID = pstC->i64ConvID;
-    stSysIn.pcClientMsgID = acClientID;
-    stSysIn.pcMsgKind = "system";
-    stSysIn.pcBodyText = pstJ->pcSysBody;
-    stSysIn.pcCardJson = pstJ->pcSysCard;
-    stSysIn.pcOriginDeviceID = pstJ->stSnap.acLocalDeviceID;
-    stSysIn.i64NowMs = i64Now;
-    iRc = bf_chat__db_insert_system_msg_ex(pstDb, &stSysIn, &stSysOut);
-    if (DM_OK == iRc)
-    {
-      pstJ->i64SysMsgID = stSysOut.i64MsgID;
-      pstJ->i64SysSeq = stSysOut.i64ConvSeq;
-      bf_chat__copy_str(pstJ->acSysMsgUID, sizeof(pstJ->acSysMsgUID), stSysOut.acMsgUID);
-      pstJ->bSysDedupHit = stSysOut.bDedupHit;
-    }
+    iRc = bf_chat__resume_db_insert_sys(pstDb, pstJ, acClientID, pstJ->pcSysCard, i64Now);
     return (DM_OK == iRc) ? dm_db_commit(pstDb) : (dm_db_rollback(pstDb), iRc);
   }
   bf_chat__gen_uuid(acRand, sizeof(acRand));
@@ -280,14 +360,17 @@ static int bf_chat__boot_resume_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
     if (DM_OK == iRc)
       pstJ->stDisp.i64TurnID = dm_db_last_rowid(pstDb);
   }
+  if ((DM_OK == iRc) && (DM_TRUE == pstC->bIsWakeReplay) && (pstC->i64MsgID > 0))
+    (void)bf_chat__db_queue_mark_dispatched(pstDb, pstC->i64ConvID, pstC->i64MsgID,
+                                            pstJ->stDisp.i64TurnID, pstJ->stDisp.acTurnUID, i64Now);
+  if ((DM_OK == iRc) && (DM_FALSE == pstC->bIsWakeReplay))
+    bf_chat__wake_intent_ack_db(pstDb, pstC->i64ConvID, pstC->i64BotID);
   if (DM_OK == iRc)
     iRc = bf_chat__resume_db_build_disp(pstDb, pstJ, &stBot);
   if (DM_OK == iRc)
   {
     char acResumeCard[256];
     char acClientID[192];
-    bf_chat_sys_msg_in_st stSysIn;
-    bf_chat_sys_msg_out_st stSysOut;
     pstJ->pcSysBody = "已自动接续重启前中断的任务";
     if ('\0' != pstC->acOrigTurnUID[0])
     {
@@ -303,22 +386,7 @@ static int bf_chat__boot_resume_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
                      (long long)pstC->i64BotID);
     }
     pstJ->pcSysCard = "{\"reason\":\"boot_resume\"}";
-    memset(&stSysIn, 0, sizeof(stSysIn));
-    stSysIn.i64ConvID = pstC->i64ConvID;
-    stSysIn.pcClientMsgID = acClientID;
-    stSysIn.pcMsgKind = "system";
-    stSysIn.pcBodyText = pstJ->pcSysBody;
-    stSysIn.pcCardJson = acResumeCard;
-    stSysIn.pcOriginDeviceID = pstJ->stSnap.acLocalDeviceID;
-    stSysIn.i64NowMs = i64Now;
-    iRc = bf_chat__db_insert_system_msg_ex(pstDb, &stSysIn, &stSysOut);
-    if (DM_OK == iRc)
-    {
-      pstJ->i64SysMsgID = stSysOut.i64MsgID;
-      pstJ->i64SysSeq = stSysOut.i64ConvSeq;
-      bf_chat__copy_str(pstJ->acSysMsgUID, sizeof(pstJ->acSysMsgUID), stSysOut.acMsgUID);
-      pstJ->bSysDedupHit = stSysOut.bDedupHit;
-    }
+    iRc = bf_chat__resume_db_insert_sys(pstDb, pstJ, acClientID, acResumeCard, i64Now);
   }
   return (DM_OK == iRc) ? dm_db_commit(pstDb) : (dm_db_rollback(pstDb), iRc);
 }
@@ -409,7 +477,8 @@ static void bf_chat__resume_timer_cb(dm_in const bf_sched_fire_ctx_st *pstCtx, d
     bf_chat_resume_cand_st stC = g_stRM.astCands[g_stRM.u32Cursor++];
     bf_chat_resume_job_st *pstJ = NULL;
     if (bf_chat__is_bot_paused(stC.i64BotID) ||
-        (DM_TRUE == bf_chat_mailbox_is_bot_busy(stC.i64BotID, NULL, NULL)))
+        (DM_TRUE == bf_chat_mailbox_is_bot_busy(stC.i64BotID, NULL, NULL)) ||
+        (!bf_chat__is_device_online(stC.acExecDeviceID)))
       continue;
     pstJ = (bf_chat_resume_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
     if (NULL == pstJ)

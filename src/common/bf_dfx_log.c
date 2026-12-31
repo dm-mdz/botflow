@@ -710,3 +710,118 @@ void bf_dfx_log_emit_rl(dm_in dm_log_level_et eLevel, dm_in const char *pcMod,
   bf__dfx_emit_v(eLevel, pcMod, pcFile, iLine, pstCtx, u32PrevSup, pcExtraFmt, stAp);
   va_end(stAp);
 }
+
+/* ======================== Lock-Free Reentrant Local/UTC Time (BF-1110) ======================== */
+
+static int64 bf__time_days_from_civil(dm_in int64 i64Y, dm_in int iM, dm_in int iD)
+{
+  int64 i64AdjY = i64Y - ((iM <= 2) ? 1LL : 0LL);
+  int64 i64Era = ((i64AdjY >= 0) ? i64AdjY : (i64AdjY - 399LL)) / 400LL;
+  int64 i64Yoe = i64AdjY - (i64Era * 400LL);
+  int64 i64Mp = (int64)iM + ((iM > 2) ? -3LL : 9LL);
+  int64 i64Doy = (((153LL * i64Mp) + 2LL) / 5LL) + (int64)iD - 1LL;
+  int64 i64Doe = (i64Yoe * 365LL) + (i64Yoe / 4LL) - (i64Yoe / 100LL) + i64Doy;
+  return (i64Era * 146097LL) + i64Doe - 719468LL;
+}
+
+static void bf__time_utc_from_epoch(dm_in int64 i64Sec, dm_out struct tm *pstUtcOut)
+{
+  int64 i64Days = (i64Sec >= 0) ? (i64Sec / 86400LL) : ((i64Sec - 86399LL) / 86400LL);
+  int64 i64Rem = i64Sec - (i64Days * 86400LL);
+  int64 i64Z = i64Days + 719468LL;
+  int64 i64Era = ((i64Z >= 0) ? i64Z : (i64Z - 146096LL)) / 146097LL;
+  int64 i64Doe = i64Z - (i64Era * 146097LL);
+  int64 i64Yoe = (i64Doe - (i64Doe / 1460LL) + (i64Doe / 36524LL) - (i64Doe / 146096LL)) / 365LL;
+  int64 i64Y = i64Yoe + (i64Era * 400LL);
+  int64 i64Doy = i64Doe - ((365LL * i64Yoe) + (i64Yoe / 4LL) - (i64Yoe / 100LL));
+  int64 i64Mp = ((5LL * i64Doy) + 2LL) / 153LL;
+  int64 i64D = i64Doy - (((153LL * i64Mp) + 2LL) / 5LL) + 1LL;
+  int64 i64M = i64Mp + ((i64Mp < 10LL) ? 3LL : -9LL);
+  int64 i64Jan1 = 0;
+  int64 i64Wday = 0;
+
+  i64Y += (i64M <= 2LL) ? 1LL : 0LL;
+  i64Jan1 = bf__time_days_from_civil(i64Y, 1, 1);
+  i64Wday = (((i64Days + 4LL) % 7LL) + 7LL) % 7LL;
+
+  memset(pstUtcOut, 0, sizeof(*pstUtcOut));
+  pstUtcOut->tm_year = (int)(i64Y - 1900LL);
+  pstUtcOut->tm_mon = (int)(i64M - 1LL);
+  pstUtcOut->tm_mday = (int)i64D;
+  pstUtcOut->tm_hour = (int)(i64Rem / 3600LL);
+  pstUtcOut->tm_min = (int)((i64Rem % 3600LL) / 60LL);
+  pstUtcOut->tm_sec = (int)(i64Rem % 60LL);
+  pstUtcOut->tm_wday = (int)i64Wday;
+  pstUtcOut->tm_yday = (int)(i64Days - i64Jan1);
+  pstUtcOut->tm_isdst = 0;
+}
+
+bool_t bf_time_local_and_utc(dm_in time_t tSec, dm_out struct tm *pstLocOut,
+                             dm_out struct tm *pstUtcOutOpt)
+{
+  if (NULL == pstLocOut)
+  {
+    return DM_FALSE;
+  }
+  if (DM_FALSE == bf_time_plat_localtime(tSec, pstLocOut))
+  {
+    return DM_FALSE;
+  }
+  if (NULL != pstUtcOutOpt)
+  {
+    bf__time_utc_from_epoch((int64)tSec, pstUtcOutOpt);
+  }
+  return DM_TRUE;
+}
+
+int64 bf_time_local_midnight_ms(dm_in int64 i64NowMs)
+{
+  int64 i64NowSec = i64NowMs / 1000LL;
+  struct tm stLoc;
+  int64 i64TargetDays = 0;
+  int64 i64ElapsedSec = 0;
+  int64 i64CandSec = 0;
+  int64 i64MidMs = 0;
+  uint32 u32Iter = 0u;
+
+  if (i64NowMs <= 0)
+  {
+    return 0;
+  }
+  if (DM_FALSE == bf_time_plat_localtime((time_t)i64NowSec, &stLoc))
+  {
+    return (i64NowMs / 86400000LL) * 86400000LL;
+  }
+  i64TargetDays =
+      bf__time_days_from_civil((int64)stLoc.tm_year + 1900LL, stLoc.tm_mon + 1, stLoc.tm_mday);
+  i64ElapsedSec =
+      ((int64)stLoc.tm_hour * 3600LL) + ((int64)stLoc.tm_min * 60LL) + (int64)stLoc.tm_sec;
+  i64CandSec = i64NowSec - i64ElapsedSec;
+
+  /* 1-step (up to 2-step) DST-safe civil midnight refinement (pure calendar math) */
+  for (u32Iter = 0u; u32Iter < 2u; u32Iter++)
+  {
+    struct tm stChk;
+    int64 i64ChkDays = 0;
+    int64 i64ChkSec = 0;
+    int64 i64DeltaSec = 0;
+
+    if (DM_FALSE == bf_time_plat_localtime((time_t)i64CandSec, &stChk))
+    {
+      break;
+    }
+    i64ChkDays =
+        bf__time_days_from_civil((int64)stChk.tm_year + 1900LL, stChk.tm_mon + 1, stChk.tm_mday);
+    i64ChkSec =
+        ((int64)stChk.tm_hour * 3600LL) + ((int64)stChk.tm_min * 60LL) + (int64)stChk.tm_sec;
+    i64DeltaSec = ((i64TargetDays - i64ChkDays) * 86400LL) - i64ChkSec;
+    if (0 == i64DeltaSec)
+    {
+      break;
+    }
+    i64CandSec += i64DeltaSec;
+  }
+
+  i64MidMs = i64CandSec * 1000LL;
+  return (i64MidMs > i64NowMs) ? i64NowMs : i64MidMs;
+}

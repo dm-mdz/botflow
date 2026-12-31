@@ -10,10 +10,13 @@
 #define BF_COMMON_UTIL_H
 
 #include <dm.h>
+#include <dm/adapter.h>
 #include <dm/type.h>
+#include <dm/utf8.h>
 
 #include <stddef.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef __cplusplus
 extern "C"
@@ -142,7 +145,7 @@ static inline bool_t bf_contains_ci(dm_in const char *pcHay, dm_in const char *p
 static inline size_t bf_utf8_slice_len(dm_in const char *pcStr, dm_in size_t uTotalLen,
                                        dm_in size_t uMaxBytes)
 {
-  size_t uEnd = 0u;
+  size_t uSafe = 0u;
 
   if ((NULL == pcStr) || (0u == uTotalLen) || (0u == uMaxBytes))
   {
@@ -152,13 +155,47 @@ static inline size_t bf_utf8_slice_len(dm_in const char *pcStr, dm_in size_t uTo
   {
     return uTotalLen;
   }
-  uEnd = uMaxBytes;
-  while ((uEnd > 0u) && (0x80u == ((uint8)pcStr[uEnd] & 0xC0u)))
-  {
-    uEnd--;
-  }
-  return (uEnd > 0u) ? uEnd : uMaxBytes;
+  uSafe = dm_utf8_safe_len(pcStr, uTotalLen, uMaxBytes);
+  return (uSafe > 0u) ? uSafe : uMaxBytes;
 }
+
+static inline bool_t bf_env_get(dm_in const char *pcName, dm_out char *pcBuf, dm_in size_t uCap)
+{
+  size_t uSz = uCap;
+
+  if ((NULL == pcName) || ('\0' == pcName[0]) || (NULL == pcBuf) || (0u == uCap))
+  {
+    return DM_FALSE;
+  }
+  pcBuf[0] = '\0';
+  if ((DM_OK == dm_os_getenv(pcName, pcBuf, &uSz)) && ('\0' != pcBuf[0]))
+  {
+    return DM_TRUE;
+  }
+  pcBuf[0] = '\0';
+  return DM_FALSE;
+}
+
+static inline bool_t bf_env_truthy(dm_in const char *pcName)
+{
+  char acVal[16];
+
+  if (DM_TRUE != bf_env_get(pcName, acVal, sizeof(acVal)))
+  {
+    return DM_FALSE;
+  }
+  return ((0 == strcmp(acVal, "1")) || (0 == strcmp(acVal, "true")) ||
+          (0 == strcmp(acVal, "TRUE")) || (0 == strcmp(acVal, "yes")) ||
+          (0 == strcmp(acVal, "YES")))
+             ? DM_TRUE
+             : DM_FALSE;
+}
+
+/* Reentrant platform localtime & lock-free UTC/midnight helpers (0 OS macros, BF-ARCH-03) */
+bool_t bf_time_plat_localtime(dm_in time_t tSec, dm_out struct tm *pstLocOut);
+bool_t bf_time_local_and_utc(dm_in time_t tSec, dm_out struct tm *pstLocOut,
+                             dm_out struct tm *pstUtcOutOpt);
+int64 bf_time_local_midnight_ms(dm_in int64 i64NowMs);
 
 #ifdef __cplusplus
 }

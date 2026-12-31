@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "Used to scan the pairing QR code on your computer to join your BotFlow group securely.";
+"NSLocalNetworkUsageDescription" = "BotFlow uses the local network to discover and connect to your paired desktop hosts on the same Wi-Fi network.";
+"NSMicrophoneUsageDescription" = "Used for live voice input and optional remote virtual microphone streaming during active sessions.";
+"NSPhotoLibraryUsageDescription" = "Used to select images or files from your library to share with your BotFlow assistant.";
+"NSFaceIDUsageDescription" = "Verify your identity before authorizing credential vault autofill or remote host unlock.";

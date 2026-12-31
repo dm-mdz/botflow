@@ -15,6 +15,7 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -722,10 +723,8 @@ int main(void)
   memset(&g_stA2Env, 0, sizeof(g_stA2Env));
   g_stA2Env.u64FakeMonoMs = 20000ull;
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_anom2_mcp_%llu",
-                 (unsigned long long)(dm_hrtime() % 1000000ull));
+  ASSERT_EQ(bf_test_db_fixture_make_dir("anom2_mcp", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDbPath, sizeof(acDbPath), "%s/anom2_test.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755), DM_OK);
 
   ASSERT_EQ(dm_link_init(), DM_OK);
   ASSERT_EQ(dm_db_open(acDbPath), DM_OK);

@@ -14,8 +14,12 @@
  ******************************************************************************
  */
 
+#include "biz/cluster/bf_biz_cluster.h"
 #include "biz/voice/bf_biz_voice_asr.h"
+#include "../../common/bf_test_vault_helper.h"
+#include "svc/sched/bf_svc_sched.h"
 #include "svc/sec/bf_svc_sec_ext.h"
+#include "svc/sync/bf_svc_sync_priv.h"
 
 #include <dm.h>
 #include <dm/db.h>
@@ -262,6 +266,7 @@ static void test_config_vault_and_limits(void)
   stSecHooks.pcDataDir = acDir;
   stSecHooks.bIsolatedSecrets = DM_TRUE;
   ASSERT_EQ_INT(bf_svc_sec_init(&stSecHooks), DM_OK);
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDir), DM_OK);
   ASSERT_EQ_INT(bf_biz_voice_init(acDir), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
@@ -360,6 +365,7 @@ static void test_config_vault_and_limits(void)
 
   bf_biz_voice_fini();
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   dm_db_close();
   (void)dm_fs_rm_rf(acDir);
   printf("[PASS] test_config_vault_and_limits\n");
@@ -374,6 +380,7 @@ typedef struct mock_http_srv
   const char *pcRespRaw;
   bool_t bSawAuthHeader;
   bool_t bSawWavFile;
+  uint32 u32LastWavDataBytes;
   uint32 u32ReqCount;
 } mock_http_srv_st;
 
@@ -472,6 +479,17 @@ static void mock__on_read(dm_io dm_stream_st *pstSt, dm_in ssize_t nRead,
         if ((NULL != strstr(pstC->pcRx, "audio/wav")) && (NULL != strstr(pstC->pcRx, "RIFF")))
         {
           pstC->pstSrv->bSawWavFile = DM_TRUE;
+          for (size_t uI = 0u; (uI + 44u) <= pstC->uRxLen; uI++)
+          {
+            if ((0 == memcmp(pstC->pcRx + uI, "RIFF", 4u)) &&
+                (0 == memcmp(pstC->pcRx + uI + 36u, "data", 4u)))
+            {
+              const uint8 *p = (const uint8 *)(pstC->pcRx + uI + 40u);
+              pstC->pstSrv->u32LastWavDataBytes = ((uint32)p[0]) | ((uint32)p[1] << 8u) |
+                                                  ((uint32)p[2] << 16u) | ((uint32)p[3] << 24u);
+              break;
+            }
+          }
         }
         dm_read_stop(pstSt);
         dm_req_set_data((dm_req_st *)&pstC->stWr, pstC);
@@ -568,6 +586,7 @@ static void test_mock_http_loopback_e2e(void)
   stSecHooks.pcDataDir = acDir;
   stSecHooks.bIsolatedSecrets = DM_TRUE;
   ASSERT_EQ_INT(bf_svc_sec_init(&stSecHooks), DM_OK);
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDir), DM_OK);
   ASSERT_EQ_INT(bf_biz_voice_init(acDir), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
@@ -611,11 +630,16 @@ static void test_mock_http_loopback_e2e(void)
 
   /* 2) voice.asr.transcribe with pcm16le + bullet formatting + chunked response */
   {
-    uint8 au8Pcm[3200]; /* 0.1s at 16kHz 16-bit mono */
+    uint8 au8Pcm[3200]; /* 0.1s at 16kHz 16-bit mono (1kHz tone for BF-628 adaptive VAD) */
     char acB64[4400];
     bf_voice_asr_transcribe_req_st stTr;
 
-    memset(au8Pcm, 0, sizeof(au8Pcm));
+    for (size_t uS = 0u; uS < (sizeof(au8Pcm) / 2u); uS++)
+    {
+      int16 i16V = ((uS % 16u) < 8u) ? 6000 : -6000;
+      au8Pcm[uS * 2u] = (uint8)(i16V & 0xFF);
+      au8Pcm[(uS * 2u) + 1u] = (uint8)((i16V >> 8) & 0xFF);
+    }
     b64_encode_test(au8Pcm, sizeof(au8Pcm), acB64, sizeof(acB64));
     stSrv.pcRespRaw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                       "Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
@@ -632,6 +656,7 @@ static void test_mock_http_loopback_e2e(void)
     ASSERT_EQ_INT(strcmp(pstW->stTrRes.acRawText, "第一，打开开关。第二，检查日志。"), 0);
     ASSERT_EQ_INT(strcmp(pstW->stTrRes.acText, "第一，打开开关。\n第二，检查日志。"), 0);
     ASSERT_EQ_INT(strcmp(pstW->stTrRes.acModel, "sensevoice-v2"), 0);
+    ASSERT_EQ_INT(stSrv.u32LastWavDataBytes, (uint32)sizeof(au8Pcm));
   }
 
   /* 3) HTTP 302 redirect refused (DM_PERM) */
@@ -674,6 +699,12 @@ static void test_mock_http_loopback_e2e(void)
     bf_voice_asr_transcribe_req_st stTr;
 
     ASSERT_TRUE((NULL != pu8LongPcm) && (NULL != pcLongB64));
+    for (size_t uS = 0u; uS < 8000u; uS++)
+    {
+      int16 i16V = ((uS % 16u) < 8u) ? 6000 : -6000;
+      pu8LongPcm[uS * 2u] = (uint8)(i16V & 0xFF);
+      pu8LongPcm[(uS * 2u) + 1u] = (uint8)((i16V >> 8) & 0xFF);
+    }
     b64_encode_test(pu8LongPcm, uLongPcmLen, pcLongB64, uB64Cap);
 
     stSrv.pcRespRaw = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
@@ -708,6 +739,7 @@ static void test_mock_http_loopback_e2e(void)
   dm_free_tag(pstW);
   bf_biz_voice_fini();
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   dm_db_close();
   while (0 != dm_run(dm_default_loop(), DM_RUN_NOWAIT))
   {
@@ -797,7 +829,12 @@ static void test_bf535_hot_reload(void)
   run_loop_until(&pstW->iDone);
   ASSERT_EQ_INT(pstW->stTestRes.bOk, DM_TRUE);
 
-  memset(au8Pcm, 0, sizeof(au8Pcm));
+  for (size_t uS = 0u; uS < (sizeof(au8Pcm) / 2u); uS++)
+  {
+    int16 i16V = ((uS % 16u) < 8u) ? 6000 : -6000;
+    au8Pcm[uS * 2u] = (uint8)(i16V & 0xFF);
+    au8Pcm[(uS * 2u) + 1u] = (uint8)((i16V >> 8) & 0xFF);
+  }
   b64_encode_test(au8Pcm, sizeof(au8Pcm), acB64, sizeof(acB64));
   memset(&stTr, 0, sizeof(stTr));
   stTr.pcAudioB64 = acB64;
@@ -828,6 +865,137 @@ static void test_bf535_hot_reload(void)
   printf("[PASS] test_bf535_hot_reload\n");
 }
 
+static void test_bf880_loopback_proxy_sync_and_preservation(void)
+{
+  char acBase[512];
+  char acGpuDir[576];
+  char acPeerDir[576];
+  char acDb[576];
+  bf_svc_sync_opt_st stSyncOpt;
+  bf_biz_cluster_opt_st stClOpt;
+  bf_voice_asr_cfg_patch_st stPatch;
+  bf_voice_asr_cfg_st stCfg;
+  bf__sync_entity_st *pstEnt = NULL;
+  char *pcWireJson = NULL;
+  bf_sync_digest_st stGpuDig;
+  bf_sync_digest_st stPeerDig;
+
+  make_tmp_dir(acBase, sizeof(acBase), "bf880");
+  snprintf(acGpuDir, sizeof(acGpuDir), "%s/gpu", acBase);
+  snprintf(acPeerDir, sizeof(acPeerDir), "%s/peer", acBase);
+  snprintf(acDb, sizeof(acDb), "%s/sync.db", acBase);
+  ASSERT_EQ_INT(DM_OK, dm_fs_mkdir_p(acGpuDir, 0700));
+  ASSERT_EQ_INT(DM_OK, dm_fs_mkdir_p(acPeerDir, 0700));
+
+  memset(&stSyncOpt, 0, sizeof(stSyncOpt));
+  stSyncOpt.pcLocalDeviceID = "dev_powerpc_gpu";
+  stSyncOpt.u32DebounceMs = 50u;
+  memset(&stClOpt, 0, sizeof(stClOpt));
+  stClOpt.pcLocalDeviceID = "dev_powerpc_gpu";
+  stClOpt.pcLocalName = "POWERPC";
+  stClOpt.pcLocalOs = "windows";
+  stClOpt.pcLocalFormFactor = "desktop";
+  stClOpt.u32LocalRoleTier = BF_ROLE_TIER_WORKSTATION;
+
+  dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(DM_OK, dm_db_open(acDb));
+  ASSERT_EQ_INT(DM_OK, bf_svc_sync_init(&stSyncOpt));
+  ASSERT_EQ_INT(DM_OK, bf_biz_cluster_init(&stClOpt));
+  ASSERT_EQ_INT(DM_OK, bf_biz_voice_init(acGpuDir));
+  dm_set_init_phase(DM_FALSE);
+
+  memset(&stPatch, 0, sizeof(stPatch));
+  stPatch.bHasEnabled = DM_TRUE;
+  stPatch.bEnabled = DM_TRUE;
+  stPatch.bHasMode = DM_TRUE;
+  stPatch.pcMode = "local";
+  stPatch.bHasEndpointUrl = DM_TRUE;
+  stPatch.pcEndpointUrl = "http://127.0.0.1:8765/v1/audio/transcriptions";
+  stPatch.bHasModel = DM_TRUE;
+  stPatch.pcModel = "qwen3-asr-1.7b-yiwei";
+  ASSERT_EQ_INT(DM_OK, bf_voice_asr_cfg_set(&stPatch, &stCfg));
+  ASSERT_TRUE(0 == strcmp(stCfg.acEndpointUrl, "http://127.0.0.1:8765/v1/audio/transcriptions"));
+
+  pstEnt = sync__find_entity("voice_asr_cfg");
+  ASSERT_TRUE((NULL != pstEnt) && (NULL != pstEnt->stReg.pfSerialize) &&
+              (NULL != pstEnt->stReg.pfApply) && (NULL != pstEnt->stReg.pfDigest));
+  ASSERT_EQ_INT(DM_OK,
+                pstEnt->stReg.pfSerialize(NULL, "default", &pcWireJson, pstEnt->stReg.pvCtx));
+  ASSERT_TRUE(NULL != pcWireJson);
+  ASSERT_TRUE(NULL == strstr(pcWireJson, "127.0.0.1"));
+  ASSERT_TRUE(NULL != strstr(pcWireJson, "\"proxy_device_id\":\"dev_powerpc_gpu\""));
+  memset(&stGpuDig, 0, sizeof(stGpuDig));
+  ASSERT_EQ_INT(DM_OK, pstEnt->stReg.pfDigest(NULL, &stGpuDig, pstEnt->stReg.pvCtx));
+
+  /* Remote peer (Mac Mini) applies wire JSON -> 0 loopback URL, proxy_device_id=dev_powerpc_gpu */
+  bf_biz_voice_fini();
+  ASSERT_EQ_INT(DM_OK, bf_biz_voice_init(acPeerDir));
+  pstEnt = sync__find_entity("voice_asr_cfg");
+  ASSERT_TRUE(NULL != pstEnt);
+  ASSERT_EQ_INT(DM_OK, pstEnt->stReg.pfApply(NULL, "default", pcWireJson, pstEnt->stReg.pvCtx));
+  memset(&stCfg, 0, sizeof(stCfg));
+  ASSERT_EQ_INT(DM_OK, bf_voice_asr_cfg_get(&stCfg));
+  ASSERT_TRUE(DM_TRUE == stCfg.bEnabled);
+  ASSERT_TRUE('\0' == stCfg.acEndpointUrl[0]);
+  ASSERT_TRUE(0 == strcmp(stCfg.acProxyDeviceID, "dev_powerpc_gpu"));
+
+  /* Digests between GPU host & remote peer must converge identically (0 reconcile drift) */
+  memset(&stPeerDig, 0, sizeof(stPeerDig));
+  ASSERT_EQ_INT(DM_OK, pstEnt->stReg.pfDigest(NULL, &stPeerDig, pstEnt->stReg.pvCtx));
+  ASSERT_EQ_INT(1, (int)stPeerDig.u32LiveCount);
+  ASSERT_TRUE(0 == strcmp(stGpuDig.acSha256Hex, stPeerDig.acSha256Hex));
+  if (NULL != stGpuDig.pcLiveUidsJson)
+    dm_free_tag(stGpuDig.pcLiveUidsJson);
+  if (NULL != stPeerDig.pcLiveUidsJson)
+    dm_free_tag(stPeerDig.pcLiveUidsJson);
+
+  /* Bare foreign 127.0.0.1 without proxy_device_id must be rejected */
+  ASSERT_EQ_INT(
+      DM_INVALID,
+      pstEnt->stReg.pfApply(
+          NULL, "default",
+          "{\"enabled\":true,\"mode\":\"local\",\"endpoint_url\":\"http://127.0.0.1:8765/v1\","
+          "\"proxy_device_id\":\"\",\"updated_ms\":9999999999999}",
+          pstEnt->stReg.pvCtx));
+
+  /* Round-trip wire JSON back onto GPU host preserves GPU host's local 127.0.0.1 endpoint */
+  bf_biz_voice_fini();
+  ASSERT_EQ_INT(DM_OK, bf_biz_voice_init(acGpuDir));
+  pstEnt = sync__find_entity("voice_asr_cfg");
+  ASSERT_EQ_INT(
+      DM_OK,
+      pstEnt->stReg.pfApply(
+          NULL, "default",
+          "{\"enabled\":true,\"mode\":\"local\",\"endpoint_url\":\"\",\"model\":\"qwen3-v2\","
+          "\"proxy_device_id\":\"dev_powerpc_gpu\",\"proxy_policy\":\"auto_failover\","
+          "\"updated_ms\":9999999999999}",
+          pstEnt->stReg.pvCtx));
+  memset(&stCfg, 0, sizeof(stCfg));
+  ASSERT_EQ_INT(DM_OK, bf_voice_asr_cfg_get(&stCfg));
+  ASSERT_TRUE(0 == strcmp(stCfg.acEndpointUrl, "http://127.0.0.1:8765/v1/audio/transcriptions"));
+  ASSERT_TRUE(0 == strcmp(stCfg.acModel, "qwen3-v2"));
+
+  dm_free_tag(pcWireJson);
+  bf_biz_voice_fini();
+  bf_biz_cluster_fini();
+  bf_svc_sync_fini();
+  bf_svc_sched_fini();
+  {
+    uint32 u32D = 0u;
+    for (u32D = 0u; u32D < 64u; u32D++)
+    {
+      if (0 == dm_run(dm_default_loop(), DM_RUN_NOWAIT))
+      {
+        break;
+      }
+      dm_sleep(2u);
+    }
+  }
+  dm_db_close();
+  (void)dm_fs_rm_rf(acBase);
+  printf("[OK] test_bf880_loopback_proxy_sync_and_preservation\n");
+}
+
 int main(void)
 {
   dm_set_loop_thread();
@@ -840,6 +1008,7 @@ int main(void)
   test_config_vault_and_limits();
   test_mock_http_loopback_e2e();
   test_bf535_hot_reload();
+  test_bf880_loopback_proxy_sync_and_preservation();
 
   (void)dm_loop_close(dm_default_loop());
   if (0u != dm_mem_leaked_bytes())

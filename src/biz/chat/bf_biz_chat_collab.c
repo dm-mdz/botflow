@@ -513,6 +513,15 @@ static int bf_chat__wake_enqueue_targets_db(dm_in dm_db_st *pstDb, dm_io wake_jo
       pstJ->stRes.ai64WokenBotIDs[pstJ->stRes.u32WokenCount] = pastMembers[u32I].i64BotID;
       pstJ->stRes.au32WantWake[pstJ->stRes.u32WokenCount] = u32FinalWake;
       pstJ->stRes.u32WokenCount++;
+      {
+        bf_chat_wake_intent_in_st stWi;
+        memset(&stWi, 0, sizeof(stWi));
+        stWi.i64ConvID = pstJ->i64ConvID;
+        stWi.i64BotID = pastMembers[u32I].i64BotID;
+        stWi.pcKind = "wake_coalesced";
+        stWi.i64NowMs = i64Now;
+        (void)bf_chat__wake_intent_record_db(pstDb, &stWi);
+      }
       if ((3u != u32FinalWake) && (pstJ->i64SenderBotID > 0))
       {
         bf_chat__collab_pair_bump(pstJ->i64ProjID, pstJ->i64SenderBotID, pastMembers[u32I].i64BotID,

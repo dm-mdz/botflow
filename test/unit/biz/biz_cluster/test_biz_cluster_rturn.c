@@ -18,14 +18,14 @@
  */
 
 #include "api/agent_acp/bf_api_acp.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include "api/agent_acp/bf_api_acp_priv.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/task/bf_biz_task.h"
 #include "biz/workspace/bf_biz_workspace.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/push/bf_svc_push.h"
 extern int bf_svc_push_sub_add(dm_in dm_conn_id_t u64ConnID, dm_in uint32 u32TopicMask);
@@ -817,9 +817,10 @@ int main(int argc, char **argv)
     (void)snprintf(
         acReq, sizeof(acReq),
         "{\"stream_event\":true,\"turn_id\":%lld,\"conv_id\":%lld,\"bot_id\":%lld,"
-        "\"event_tag\":\"acp.chunk\","
-        "\"payload_json\":\"{\\\"kind\\\":\\\"delta\\\",\\\"turn_id\\\":%lld,\\\"bot_id\\\":%lld,"
-        "\\\"conv_id\\\":%lld,\\\"delta\\\":\\\"hello_stream\\\"}\"}",
+        "\"event_tag\":\"turn_delta\","
+        "\"payload_json\":\"{\\\"event\\\":\\\"turn_delta\\\",\\\"delta_kind\\\":\\\"text\\\","
+        "\\\"turn_id\\\":%lld,\\\"bot_id\\\":%lld,\\\"conv_id\\\":%lld,"
+        "\\\"text\\\":\\\"hello_stream\\\"}\"}",
         (long long)stMW.stOut.i64TurnID, (long long)i64ConvID, (long long)i64BotID,
         (long long)stMW.stOut.i64TurnID, (long long)i64BotID, (long long)i64ConvID);
     CHECK_EQ(dispatch_rpc(DM_ROLE_PEER, BF_RPC_DEV_TURN_RECONCILE, acReq, &stResp), DM_OK);
@@ -863,7 +864,8 @@ int main(int argc, char **argv)
 
       /* 验证 Test 5a: connecting phase 立即通过 pfRemoteStream 带 origin ID 发出 */
       CHECK(g_stCap.u32RStreamCnt >= 1u);
-      CHECK(0 == strcmp(g_stCap.astRStream[0].acTag, "acp.phase"));
+      CHECK(0 == strcmp(g_stCap.astRStream[0].acTag, "turn_snapshot"));
+      CHECK(NULL != strstr(g_stCap.astRStream[0].acPayload, "\"reason\":\"phase\""));
       CHECK_EQ(g_stCap.astRStream[0].i64TurnID, stMW.stOut.i64TurnID);
       CHECK_EQ(g_stCap.astRStream[0].i64ConvID, 902);
       CHECK_EQ(g_stCap.astRStream[0].i64BotID, 903);
@@ -980,33 +982,35 @@ int main(int argc, char **argv)
       CHECK_EQ(pstRec->i64TurnID, 950);
       CHECK_EQ(pstRec->i64ConvID, 951);
       CHECK_EQ(pstRec->i64BotID, 952);
-      if ((0 == strcmp(pstRec->acTag, "acp.phase")) &&
+      if ((0 == strcmp(pstRec->acTag, "turn_snapshot")) &&
+          (NULL != strstr(pstRec->acPayload, "\"reason\":\"phase\"")) &&
           (NULL != strstr(pstRec->acPayload, "\"conv_id\":951")))
       {
         bGotPhase = DM_TRUE;
       }
-      if ((0 == strcmp(pstRec->acTag, "acp.thought")) &&
+      if ((0 == strcmp(pstRec->acTag, "turn_delta")) &&
+          (NULL != strstr(pstRec->acPayload, "\"delta_kind\":\"thinking\"")) &&
           (NULL != strstr(pstRec->acPayload, "th1-th2")))
       {
         bGotThought = DM_TRUE;
       }
-      if ((0 == strcmp(pstRec->acTag, "acp.tool")) &&
-          (NULL != strstr(pstRec->acPayload, "\"kind\":\"tool_step\"")) &&
-          (NULL != strstr(pstRec->acPayload, "ReadFile")))
+      if ((0 == strcmp(pstRec->acTag, "turn_delta")) &&
+          (NULL != strstr(pstRec->acPayload, "\"tool_name\":\"ReadFile\"")))
       {
         bGotTool = DM_TRUE;
       }
-      if ((0 == strcmp(pstRec->acTag, "acp.chunk")) &&
-          (NULL != strstr(pstRec->acPayload, "\"delta\":\"hello\"")))
+      if ((0 == strcmp(pstRec->acTag, "turn_delta")) &&
+          (NULL != strstr(pstRec->acPayload, "\"text\":\"hello\"")))
       {
         bGotCoalescedHello = DM_TRUE;
       }
-      if ((0 == strcmp(pstRec->acTag, "acp.chunk")) &&
+      if ((0 == strcmp(pstRec->acTag, "turn_delta")) &&
           (NULL != strstr(pstRec->acPayload, "ZZZZZZZZZZZZZZZZ")))
       {
         bGotBig = DM_TRUE;
       }
-      if ((0 == strcmp(pstRec->acTag, "acp.chunk")) && (NULL != strstr(pstRec->acPayload, "!tail")))
+      if ((0 == strcmp(pstRec->acTag, "turn_delta")) &&
+          (NULL != strstr(pstRec->acPayload, "!tail")))
       {
         bGotTail = DM_TRUE;
       }
@@ -1064,7 +1068,7 @@ int main(int argc, char **argv)
     CHECK(DM_TRUE == bf_cluster_rturn_dispatch(&stDisp, NULL));
     CHECK(DM_TRUE == bf_cluster_rturn_has_active());
 
-    /* 在途阶段对端断线 -> 立即收口 error、推送终态、置 presence IDLE 并清空在途表 */
+    /* 在途阶段对端断线 -> 立即收口 error、推送终态、置 presence ERROR 并清空在途表 (BF-845) */
     bf_cluster_rturn_on_peer_lost("dev_exec_lost");
     CHECK(DM_FALSE == bf_cluster_rturn_has_active());
     pump_ms(100u);
@@ -1072,7 +1076,7 @@ int main(int argc, char **argv)
     CHECK(DM_TRUE == g_stCap.bSawPeerOffline);
     memset(&stPres, 0, sizeof(stPres));
     CHECK_EQ(push_presence_get(i64BotID, &stPres), DM_OK);
-    CHECK_EQ(stPres.eState, BF_BOT_ST_IDLE);
+    CHECK_EQ(stPres.eState, BF_BOT_ST_ERROR);
     CHECK_EQ(query_turn_status(stMW.stOut.i64TurnID, acSt), DM_OK);
     CHECK(0 == strcmp(acSt, "error"));
   }

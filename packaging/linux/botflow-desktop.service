@@ -1,0 +1,28 @@
+[Unit]
+Description=BotFlow Desktop Workspace (Linux Electron User Service)
+Documentation=https://github.com/botflow/botflow
+After=graphical-session.target network-online.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/botflow
+
+# BF-884: KillMode=mixed delivers SIGTERM only to Electron main PID so it can
+# shut down botflow-core and Chromium children gracefully instead of systemd
+# killing GPU/Network children concurrently and triggering Chromium 5/TRAP.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=15s
+SuccessExitStatus=0 143
+
+Restart=on-failure
+RestartSec=3s
+StartLimitIntervalSec=60
+StartLimitBurst=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical-session.target

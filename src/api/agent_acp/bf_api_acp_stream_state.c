@@ -18,6 +18,20 @@
 #define BF_ACP_RSTREAM_FLUSH_MS 80u
 #define BF_ACP_RSTREAM_FLUSH_BYTES 1024u
 
+static uint64 s_u64AcpStreamSeq = 0u;
+
+static const char *bf_acp__tool_delta_kind(dm_in const char *pcStatus, dm_in const char *pcDetail)
+{
+  if ((NULL != pcStatus) &&
+      ((0 == strcmp(pcStatus, "done")) || (0 == strcmp(pcStatus, "completed")) ||
+       (0 == strcmp(pcStatus, "error")) || (0 == strcmp(pcStatus, "failed"))))
+    return "tool_end";
+  if ((NULL != pcDetail) && ('\0' != pcDetail[0]) && (NULL != pcStatus) &&
+      ((0 == strcmp(pcStatus, "running")) || (0 == strcmp(pcStatus, "in_progress"))))
+    return "tool_update";
+  return "tool_start";
+}
+
 /* ========================================================================== */
 /* 0. 远端执行机流式合并缓冲与按需刷新定时器                                  */
 /* ========================================================================== */
@@ -115,22 +129,28 @@ void bf_acp__rstream_flush(dm_io bf_acp_turn_runner_st *pstRun)
   }
   if (('\0' != pstRun->acOriginDeviceID[0]) && (NULL != g_stAcpMgr.stHooks.pfRemoteStream))
   {
-    const char *pcKind = (2u == pstRun->u8StreamKind) ? "thinking" : "delta";
-    const char *pcTag = (2u == pstRun->u8StreamKind) ? "acp.thought" : "acp.chunk";
+    const char *pcDk = (2u == pstRun->u8StreamKind) ? "thinking" : "text";
+    uint64 u64Seq = ++s_u64AcpStreamSeq;
+    int64 i64NowMs = bf_now_utc_ms();
+    int64 i64Elapsed = ((pstRun->i64StartedAtMs > 0) && (i64NowMs >= pstRun->i64StartedAtMs))
+                           ? (i64NowMs - pstRun->i64StartedAtMs)
+                           : 0;
     (void)snprintf(acHead, sizeof(acHead),
-                   "{\"kind\":\"%s\",\"turn_id\":%lld,\"bot_id\":%lld,\"conv_id\":%lld,"
-                   "\"block_seq\":%u,\"started_at_ms\":%lld,\"delta\":",
-                   pcKind, (long long)pstRun->i64OriginTurnID, (long long)pstRun->i64OriginBotID,
-                   (long long)pstRun->i64OriginConvID, (unsigned)pstRun->u32LastBlockSeq,
-                   (long long)pstRun->i64StartedAtMs);
+                   "{\"event\":\"turn_delta\",\"delta_kind\":\"%s\",\"step_kind\":\"%s\","
+                   "\"seq\":%llu,\"turn_id\":%lld,\"bot_id\":%lld,\"conv_id\":%lld,"
+                   "\"block_idx\":%u,\"block_seq\":%u,\"started_at_ms\":%lld,\"ms\":%lld,\"text\":",
+                   pcDk, pcDk, (unsigned long long)u64Seq, (long long)pstRun->i64OriginTurnID,
+                   (long long)pstRun->i64OriginBotID, (long long)pstRun->i64OriginConvID,
+                   (unsigned)pstRun->u32LastBlockSeq, (unsigned)pstRun->u32LastBlockSeq,
+                   (long long)pstRun->i64StartedAtMs, (long long)i64Elapsed);
     if ((DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, acHead)) &&
         (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstRun->pcStreamBuf)) &&
         (DM_OK == bf_acp__stream_append_runner_uids(pstRun, &pcPush, &uPLen, &uPCap)) &&
         (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, "}")))
     {
       g_stAcpMgr.stHooks.pfRemoteStream(pstRun->acOriginDeviceID, pstRun->i64OriginTurnID,
-                                        pstRun->i64OriginConvID, pstRun->i64OriginBotID, pcTag,
-                                        pcPush, uPLen, g_stAcpMgr.stHooks.pvUser);
+                                        pstRun->i64OriginConvID, pstRun->i64OriginBotID,
+                                        "turn_delta", pcPush, uPLen, g_stAcpMgr.stHooks.pvUser);
     }
     if (NULL != pcPush)
     {
@@ -272,48 +292,60 @@ static void bf_acp__emit_stream_heartbeat(dm_in const bf_acp_turn_runner_st *pst
     return;
   }
   pcPhase = ('\0' != pstRun->acCurPhase[0]) ? pstRun->acCurPhase : "connecting";
-  iN = snprintf(acBuf, sizeof(acBuf),
-                "{\"kind\":\"stream_heartbeat\",\"event\":\"stream_heartbeat\","
-                "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"msg_id\":%lld,"
-                "\"conv_seq\":%lld,\"phase\":\"%s\",\"started_at_ms\":%lld",
-                (long long)pstRun->i64ConvID, (long long)pstRun->i64BotID,
-                (long long)pstRun->i64TurnID, (long long)pstRun->i64StreamingMsgID,
-                (long long)pstRun->i64StreamingConvSeq, pcPhase, (long long)pstRun->i64StartedAtMs);
-  if ((iN > 0) && ((size_t)iN < sizeof(acBuf)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcDyn, &uLen, &uCap, acBuf)) &&
-      (DM_OK == bf_acp__stream_append_runner_uids(pstRun, &pcDyn, &uLen, &uCap)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcDyn, &uLen, &uCap, "}")))
   {
-    (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "acp.heartbeat", pcDyn, (uint32)uLen);
-  }
-  if (NULL != pcDyn)
-  {
-    dm_free_tag(pcDyn);
-    pcDyn = NULL;
-    uLen = 0u;
-    uCap = 0u;
-  }
-  if (('\0' != pstRun->acOriginDeviceID[0]) && (NULL != g_stAcpMgr.stHooks.pfRemoteStream) &&
-      (pstRun->i64OriginConvID > 0))
-  {
+    uint64 u64SnapSeq = ++s_u64AcpStreamSeq;
+    int64 i64NowMs = bf_now_utc_ms();
+    int64 i64Elapsed = ((pstRun->i64StartedAtMs > 0) && (i64NowMs >= pstRun->i64StartedAtMs))
+                           ? (i64NowMs - pstRun->i64StartedAtMs)
+                           : 0;
+    const char *pcSilent = (0 == strcmp(pcPhase, "working_silent")) ? "true" : "false";
     iN = snprintf(acBuf, sizeof(acBuf),
-                  "{\"kind\":\"stream_heartbeat\",\"event\":\"stream_heartbeat\","
-                  "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-                  "\"phase\":\"%s\",\"started_at_ms\":%lld",
-                  (long long)pstRun->i64OriginConvID, (long long)pstRun->i64OriginBotID,
-                  (long long)pstRun->i64OriginTurnID, pcPhase, (long long)pstRun->i64StartedAtMs);
+                  "{\"event\":\"turn_snapshot\",\"reason\":\"heartbeat\",\"snapshot_seq\":%llu,"
+                  "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"msg_id\":%lld,"
+                  "\"conv_seq\":%lld,\"phase\":\"%s\",\"working_silent\":%s,"
+                  "\"started_at_ms\":%lld,\"elapsed_ms\":%lld",
+                  (unsigned long long)u64SnapSeq, (long long)pstRun->i64ConvID,
+                  (long long)pstRun->i64BotID, (long long)pstRun->i64TurnID,
+                  (long long)pstRun->i64StreamingMsgID, (long long)pstRun->i64StreamingConvSeq,
+                  pcPhase, pcSilent, (long long)pstRun->i64StartedAtMs, (long long)i64Elapsed);
     if ((iN > 0) && ((size_t)iN < sizeof(acBuf)) &&
         (DM_OK == bf_acp__sb_append_cstr(&pcDyn, &uLen, &uCap, acBuf)) &&
         (DM_OK == bf_acp__stream_append_runner_uids(pstRun, &pcDyn, &uLen, &uCap)) &&
         (DM_OK == bf_acp__sb_append_cstr(&pcDyn, &uLen, &uCap, "}")))
     {
-      g_stAcpMgr.stHooks.pfRemoteStream(pstRun->acOriginDeviceID, pstRun->i64OriginTurnID,
-                                        pstRun->i64OriginConvID, pstRun->i64OriginBotID,
-                                        "acp.heartbeat", pcDyn, uLen, g_stAcpMgr.stHooks.pvUser);
+      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn_snapshot", pcDyn, (uint32)uLen);
     }
     if (NULL != pcDyn)
     {
       dm_free_tag(pcDyn);
+      pcDyn = NULL;
+      uLen = 0u;
+      uCap = 0u;
+    }
+    if (('\0' != pstRun->acOriginDeviceID[0]) && (NULL != g_stAcpMgr.stHooks.pfRemoteStream) &&
+        (pstRun->i64OriginConvID > 0))
+    {
+      iN = snprintf(acBuf, sizeof(acBuf),
+                    "{\"event\":\"turn_snapshot\",\"reason\":\"heartbeat\",\"snapshot_seq\":%llu,"
+                    "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
+                    "\"phase\":\"%s\",\"working_silent\":%s,\"started_at_ms\":%lld,"
+                    "\"elapsed_ms\":%lld",
+                    (unsigned long long)u64SnapSeq, (long long)pstRun->i64OriginConvID,
+                    (long long)pstRun->i64OriginBotID, (long long)pstRun->i64OriginTurnID, pcPhase,
+                    pcSilent, (long long)pstRun->i64StartedAtMs, (long long)i64Elapsed);
+      if ((iN > 0) && ((size_t)iN < sizeof(acBuf)) &&
+          (DM_OK == bf_acp__sb_append_cstr(&pcDyn, &uLen, &uCap, acBuf)) &&
+          (DM_OK == bf_acp__stream_append_runner_uids(pstRun, &pcDyn, &uLen, &uCap)) &&
+          (DM_OK == bf_acp__sb_append_cstr(&pcDyn, &uLen, &uCap, "}")))
+      {
+        g_stAcpMgr.stHooks.pfRemoteStream(pstRun->acOriginDeviceID, pstRun->i64OriginTurnID,
+                                          pstRun->i64OriginConvID, pstRun->i64OriginBotID,
+                                          "turn_snapshot", pcDyn, uLen, g_stAcpMgr.stHooks.pvUser);
+      }
+      if (NULL != pcDyn)
+      {
+        dm_free_tag(pcDyn);
+      }
     }
   }
 }
@@ -772,44 +804,86 @@ uint32 bf_acp__stream_state_last_seq(dm_in const bf_acp_slot_st *pstSlot)
   return (NULL != pstRun) ? pstRun->u32LastBlockSeq : 0u;
 }
 
+static int bf_acp__append_tool_delta_json(dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                          dm_in int64 i64TurnID, dm_in int64 i64MsgID,
+                                          dm_in int64 i64ConvSeq, dm_in uint32 u32BlkSeq,
+                                          dm_in const bf_acp_update_ev_st *pstEv,
+                                          dm_in const bf_acp_turn_runner_st *pstRunOpt,
+                                          dm_io char **ppcBuf, dm_io size_t *puLen,
+                                          dm_io size_t *puCap)
+{
+  bf_chat_step_class_st stCls;
+  char acHead[384];
+  const char *pcDk = bf_acp__tool_delta_kind(pstEv->acToolStatus, pstEv->acToolDetail);
+  const char *pcStep = bf_chat_classify_step_kind("tool", pstEv->acToolName, &stCls);
+  uint64 u64Seq = ++s_u64AcpStreamSeq;
+  int64 i64NowMs = bf_now_utc_ms();
+  int64 i64Ms = ((NULL != pstRunOpt) && (pstRunOpt->i64StartedAtMs > 0) &&
+                 (i64NowMs >= pstRunOpt->i64StartedAtMs))
+                    ? (i64NowMs - pstRunOpt->i64StartedAtMs)
+                    : 0;
+  int iRc = DM_OK;
+
+  (void)snprintf(
+      acHead, sizeof(acHead),
+      "{\"event\":\"turn_delta\",\"delta_kind\":\"%s\",\"seq\":%llu,\"conv_id\":%lld,"
+      "\"bot_id\":%lld,\"turn_id\":%lld,\"msg_id\":%lld,\"conv_seq\":%lld,\"block_idx\":%u,"
+      "\"block_seq\":%u,\"step_kind\":\"%s\",\"ms\":%lld,\"tool_id\":",
+      pcDk, (unsigned long long)u64Seq, (long long)i64ConvID, (long long)i64BotID,
+      (long long)i64TurnID, (long long)i64MsgID, (long long)i64ConvSeq, (unsigned)u32BlkSeq,
+      (unsigned)u32BlkSeq, pcStep, (long long)i64Ms);
+  iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acHead);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstEv->acToolID);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"tool_name\":");
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstEv->acToolName);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"status\":");
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstEv->acToolStatus);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"summary\":");
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstEv->acToolDetail);
+  if ((DM_OK == iRc) && ('\0' != stCls.acMcpServer[0]))
+  {
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"mcp_server\":");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, stCls.acMcpServer);
+  }
+  if ((DM_OK == iRc) && ('\0' != stCls.acImagePath[0]))
+  {
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"image_path\":");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, stCls.acImagePath);
+  }
+  if (DM_OK == iRc)
+    iRc = bf_acp__stream_append_runner_uids(pstRunOpt, ppcBuf, puLen, puCap);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
+  return iRc;
+}
+
 void bf_acp__stream_state_emit_tool_push(dm_in const bf_acp_slot_st *pstSlot,
                                          dm_in const bf_acp_update_ev_st *pstEv)
 {
   char *pcPush = NULL;
   size_t uPLen = 0u;
   size_t uPCap = 0u;
-  char acHead[288];
-  uint32 u32BlkSeq = 0u;
 
   if (NULL == pstEv)
-  {
     return;
-  }
-  u32BlkSeq = bf_acp__stream_state_last_seq(pstSlot);
-  (void)snprintf(acHead, sizeof(acHead),
-                 "{\"kind\":\"tool_step\",\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-                 "\"msg_id\":%lld,\"conv_seq\":%lld,\"block_seq\":%u,\"tool_id\":",
-                 (long long)pstEv->i64ConvID, (long long)pstEv->i64BotID,
-                 (long long)pstEv->i64TurnID, (long long)pstEv->i64MsgID,
-                 (long long)pstEv->i64ConvSeq, (unsigned)u32BlkSeq);
-  if ((DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, acHead)) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolID)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, ",\"name\":")) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolName)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, ",\"status\":")) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolStatus)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, ",\"detail\":")) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolDetail)) &&
-      (DM_OK == bf_acp__stream_append_runner_uids(bf_acp__stream_find_runner(pstSlot), &pcPush,
-                                                  &uPLen, &uPCap)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, "}")))
+  if (DM_OK == bf_acp__append_tool_delta_json(
+                   pstEv->i64ConvID, pstEv->i64BotID, pstEv->i64TurnID, pstEv->i64MsgID,
+                   pstEv->i64ConvSeq, bf_acp__stream_state_last_seq(pstSlot), pstEv,
+                   bf_acp__stream_find_runner(pstSlot), &pcPush, &uPLen, &uPCap))
   {
-    (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "acp.tool", pcPush, (uint32)uPLen);
+    (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn_delta", pcPush, (uint32)uPLen);
   }
   if (NULL != pcPush)
-  {
     dm_free_tag(pcPush);
-  }
 }
 
 void bf_acp__stream_state_emit_remote_tool(dm_io bf_acp_turn_runner_st *pstRun,
@@ -818,38 +892,21 @@ void bf_acp__stream_state_emit_remote_tool(dm_io bf_acp_turn_runner_st *pstRun,
   char *pcPush = NULL;
   size_t uPLen = 0u;
   size_t uPCap = 0u;
-  char acHead[224];
 
   if ((NULL == pstRun) || (NULL == pstEv) || ('\0' == pstRun->acOriginDeviceID[0]) ||
       (NULL == g_stAcpMgr.stHooks.pfRemoteStream))
-  {
     return;
-  }
   bf_acp__rstream_flush(pstRun);
-  (void)snprintf(acHead, sizeof(acHead),
-                 "{\"kind\":\"tool_step\",\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-                 "\"block_seq\":%u,\"tool_id\":",
-                 (long long)pstRun->i64OriginConvID, (long long)pstRun->i64OriginBotID,
-                 (long long)pstRun->i64OriginTurnID, (unsigned)pstRun->u32LastBlockSeq);
-  if ((DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, acHead)) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolID)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, ",\"name\":")) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolName)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, ",\"status\":")) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolStatus)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, ",\"detail\":")) &&
-      (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acToolDetail)) &&
-      (DM_OK == bf_acp__stream_append_runner_uids(pstRun, &pcPush, &uPLen, &uPCap)) &&
-      (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, "}")))
+  if (DM_OK == bf_acp__append_tool_delta_json(
+                   pstRun->i64OriginConvID, pstRun->i64OriginBotID, pstRun->i64OriginTurnID, 0, 0,
+                   pstRun->u32LastBlockSeq, pstEv, pstRun, &pcPush, &uPLen, &uPCap))
   {
     g_stAcpMgr.stHooks.pfRemoteStream(pstRun->acOriginDeviceID, pstRun->i64OriginTurnID,
-                                      pstRun->i64OriginConvID, pstRun->i64OriginBotID, "acp.tool",
+                                      pstRun->i64OriginConvID, pstRun->i64OriginBotID, "turn_delta",
                                       pcPush, uPLen, g_stAcpMgr.stHooks.pvUser);
   }
   if (NULL != pcPush)
-  {
     dm_free_tag(pcPush);
-  }
 }
 
 int bf_acp__stream_state_submit_finish(dm_in const bf_acp_turn_finish_req_st *pstReq,
@@ -876,34 +933,40 @@ static int bf_acp__stream_append_one_block(dm_in const bf_acp_stream_block_st *p
                                            dm_io char **ppcBuf, dm_io size_t *puLen,
                                            dm_io size_t *puCap)
 {
-  char acHead[128];
+  char acHead[192];
   int iRc = DM_OK;
 
   if (BF_ACP_SBLK_THINKING == pstBlk->eKind)
   {
-    (void)snprintf(
-        acHead, sizeof(acHead),
-        "{\"seq\":%u,\"kind\":\"thinking\",\"ms\":%lld,\"text\":", (unsigned)pstBlk->u32Seq,
-        (long long)((pstBlk->i64DurationMs >= 0) ? pstBlk->i64DurationMs : 0));
+    (void)snprintf(acHead, sizeof(acHead),
+                   "{\"block_idx\":%u,\"seq\":%u,\"kind\":\"thinking\",\"step_kind\":\"thinking\","
+                   "\"ms\":%lld,\"text\":",
+                   (unsigned)pstBlk->u32Seq, (unsigned)pstBlk->u32Seq,
+                   (long long)((pstBlk->i64DurationMs >= 0) ? pstBlk->i64DurationMs : 0));
     iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acHead);
     if (DM_OK == iRc)
-    {
       iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap,
                                        (NULL != pstBlk->pcText) ? pstBlk->pcText : "");
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
-    }
     return iRc;
   }
   if (BF_ACP_SBLK_TOOL == pstBlk->eKind)
   {
+    bf_chat_step_class_st stCls;
+    const char *pcStep = bf_chat_classify_step_kind("tool", pstBlk->acToolName, &stCls);
     (void)snprintf(acHead, sizeof(acHead),
-                   "{\"seq\":%u,\"kind\":\"tool\",\"tool_id\":", (unsigned)pstBlk->u32Seq);
+                   "{\"block_idx\":%u,\"seq\":%u,\"kind\":\"tool\",\"step_kind\":\"%s\","
+                   "\"ms\":%lld,\"tool_id\":",
+                   (unsigned)pstBlk->u32Seq, (unsigned)pstBlk->u32Seq, pcStep,
+                   (long long)((pstBlk->i64DurationMs >= 0) ? pstBlk->i64DurationMs : 0));
     iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acHead);
     if (DM_OK == iRc)
       iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstBlk->acToolID);
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"tool_name\":");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstBlk->acToolName);
     if (DM_OK == iRc)
       iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"name\":");
     if (DM_OK == iRc)
@@ -920,22 +983,32 @@ static int bf_acp__stream_append_one_block(dm_in const bf_acp_stream_block_st *p
       iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"summary\":");
     if (DM_OK == iRc)
       iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstBlk->acToolDetail);
+    if ((DM_OK == iRc) && ('\0' != stCls.acMcpServer[0]))
+    {
+      iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"mcp_server\":");
+      if (DM_OK == iRc)
+        iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, stCls.acMcpServer);
+    }
+    if ((DM_OK == iRc) && ('\0' != stCls.acImagePath[0]))
+    {
+      iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"image_path\":");
+      if (DM_OK == iRc)
+        iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, stCls.acImagePath);
+    }
     if (DM_OK == iRc)
       iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
     return iRc;
   }
   (void)snprintf(acHead, sizeof(acHead),
-                 "{\"seq\":%u,\"kind\":\"text\",\"text\":", (unsigned)pstBlk->u32Seq);
+                 "{\"block_idx\":%u,\"seq\":%u,\"kind\":\"text\",\"step_kind\":\"text\","
+                 "\"ms\":0,\"text\":",
+                 (unsigned)pstBlk->u32Seq, (unsigned)pstBlk->u32Seq);
   iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acHead);
   if (DM_OK == iRc)
-  {
     iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap,
                                      (NULL != pstBlk->pcText) ? pstBlk->pcText : "");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
-  }
   return iRc;
 }
 
@@ -992,6 +1065,61 @@ int bf_acp__stream_state_format_blocks_json(dm_in const bf_acp_turn_runner_st *p
   return DM_OK;
 }
 
+static int bf_acp__append_snapshot_telemetry(dm_in const bf_acp_turn_runner_st *pstRun,
+                                             dm_in const bf_acp_slot_st *pstSlot,
+                                             dm_in int64 i64Elapsed, dm_io char **ppcBuf,
+                                             dm_io size_t *puLen, dm_io size_t *puCap)
+{
+  int64 i64Ttft = ((NULL != pstSlot) && (pstSlot->i64LastTtftMs > 0)) ? pstSlot->i64LastTtftMs : 0;
+  double dTps =
+      ((NULL != pstSlot) && (pstSlot->dLastOutputTps > 0.0)) ? pstSlot->dLastOutputTps : 0.0;
+  double dHit =
+      ((NULL != pstSlot) && (pstSlot->dLastCacheHitRate > 0.0)) ? pstSlot->dLastCacheHitRate : 0.0;
+  double dCost = ((NULL != pstSlot) && (pstSlot->dLastCostUsd > 0.0)) ? pstSlot->dLastCostUsd : 0.0;
+  uint64 u64In = (NULL != pstSlot) ? pstSlot->u64LastRawIn : 0u;
+  uint64 u64Out = (NULL != pstSlot) ? pstSlot->u64LastRawOut : 0u;
+  uint64 u64Cache = (NULL != pstSlot) ? pstSlot->u64LastRawCacheRead : 0u;
+  uint64 u64Used = (NULL != pstSlot) ? pstSlot->u64LastUsedTokens : 0u;
+  uint64 u64Win = (NULL != pstSlot) ? pstSlot->u64LastContextWindow : 0u;
+  double dPct = (u64Win > 0u) ? ((double)u64Used * 100.0 / (double)u64Win) : 0.0;
+  const char *pcSrc = ((NULL != pstSlot) && ('\0' != pstSlot->acLastContextSource[0]))
+                          ? pstSlot->acLastContextSource
+                          : "none";
+  const char *pcModel =
+      ((NULL != pstSlot) && ('\0' != pstSlot->acModel[0])) ? pstSlot->acModel : pstRun->acModel;
+  bool_t bCtxKnown =
+      ((NULL != pstSlot) && (DM_TRUE == pstSlot->bHasContextThisTurn)) ? DM_TRUE : DM_FALSE;
+  char acTel[768];
+  int iRc = DM_OK;
+
+  if (dPct > 100.0)
+    dPct = 100.0;
+  (void)snprintf(
+      acTel, sizeof(acTel),
+      ",\"telemetry\":{\"ttft_ms\":%lld,\"output_tps\":%.2f,\"input_tokens\":%llu,"
+      "\"output_tokens\":%llu,\"cached_tokens\":%llu,\"cached_input_tokens\":%llu,"
+      "\"prompt_tokens\":%llu,\"completion_tokens\":%llu,\"total_tokens\":%llu,\"elapsed_ms\":%lld,"
+      "\"context_used_tokens\":%llu,\"context_window_tokens\":%llu,\"context_window\":%llu,"
+      "\"context_pct\":%.2f,\"context_known\":%s,\"cache_hit_rate\":%.4f,\"cost_usd\":%.6f,"
+      "\"context_source\":",
+      (long long)i64Ttft, dTps, (unsigned long long)u64In, (unsigned long long)u64Out,
+      (unsigned long long)u64Cache, (unsigned long long)u64Cache, (unsigned long long)u64In,
+      (unsigned long long)u64Out, (unsigned long long)(u64In + u64Out),
+      (long long)((i64Elapsed > 0) ? i64Elapsed : 0), (unsigned long long)u64Used,
+      (unsigned long long)u64Win, (unsigned long long)u64Win, dPct,
+      (DM_TRUE == bCtxKnown) ? "true" : "false", dHit, dCost);
+  iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acTel);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pcSrc);
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"model\":");
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, (NULL != pcModel) ? pcModel : "");
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
+  return iRc;
+}
+
 static int bf_acp__stream_append_snapshot_obj(dm_in const bf_acp_turn_runner_st *pstRun,
                                               dm_io char **ppcBuf, dm_io size_t *puLen,
                                               dm_io size_t *puCap)
@@ -1010,7 +1138,8 @@ static int bf_acp__stream_append_snapshot_obj(dm_in const bf_acp_turn_runner_st 
   char *pcThinkAgg = NULL;
   size_t uTLen = 0u;
   size_t uTCap = 0u;
-  char acHead[256];
+  char acHead[384];
+  uint64 u64SnapSeq = ++s_u64AcpStreamSeq;
   int iRc = DM_OK;
 
   if (NULL == pcThink)
@@ -1029,13 +1158,19 @@ static int bf_acp__stream_append_snapshot_obj(dm_in const bf_acp_turn_runner_st 
   }
 
   (void)snprintf(acHead, sizeof(acHead),
-                 "{\"turn_id\":%lld,\"conv_id\":%lld,\"bot_id\":%lld,\"msg_id\":%lld,"
-                 "\"conv_seq\":%lld,\"phase\":\"%s\","
-                 "\"started_at_ms\":%lld,\"elapsed_ms\":%lld,\"thinking_ms\":%lld,\"thinking\":",
-                 (long long)pstRun->i64TurnID, (long long)pstRun->i64ConvID,
-                 (long long)pstRun->i64BotID, (long long)pstRun->i64StreamingMsgID,
-                 (long long)pstRun->i64StreamingConvSeq, pcPhase, (long long)pstRun->i64StartedAtMs,
-                 (long long)i64Elapsed, (long long)((i64ThinkingMs >= 0) ? i64ThinkingMs : 0));
+                 "{\"event\":\"turn_snapshot\",\"reason\":\"resume\",\"snapshot_seq\":%llu,"
+                 "\"active\":true,\"turn_id\":%lld,\"conv_id\":%lld,\"bot_id\":%lld,"
+                 "\"msg_id\":%lld,\"conv_seq\":%lld,\"block_seq\":%u,\"phase\":\"%s\","
+                 "\"working_silent\":%s,\"started_at_ms\":%lld,\"elapsed_ms\":%lld,"
+                 "\"thinking_ms\":%lld,\"abort_reason\":\"\",\"can_continue\":false,"
+                 "\"plan\":[],\"thinking_text\":",
+                 (unsigned long long)u64SnapSeq, (long long)pstRun->i64TurnID,
+                 (long long)pstRun->i64ConvID, (long long)pstRun->i64BotID,
+                 (long long)pstRun->i64StreamingMsgID, (long long)pstRun->i64StreamingConvSeq,
+                 (unsigned)pstRun->u32LastBlockSeq, pcPhase,
+                 (0 == strcmp(pcPhase, "working_silent")) ? "true" : "false",
+                 (long long)pstRun->i64StartedAtMs, (long long)i64Elapsed,
+                 (long long)((i64ThinkingMs >= 0) ? i64ThinkingMs : 0));
   iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acHead);
   if (DM_OK == iRc)
     iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pcThink);
@@ -1051,30 +1186,16 @@ static int bf_acp__stream_append_snapshot_obj(dm_in const bf_acp_turn_runner_st 
     iRc = bf_acp__stream_append_runner_uids(pstRun, ppcBuf, puLen, puCap);
   if (DM_OK == iRc)
   {
-    int64 i64Ttft = (NULL != pstSlot) ? pstSlot->i64LastTtftMs : 0;
-    double dTps =
-        ((NULL != pstSlot) && (pstSlot->dLastOutputTps > 0.0)) ? pstSlot->dLastOutputTps : 0.0;
-    uint64 u64In = (NULL != pstSlot) ? pstSlot->u64LastRawIn : 0u;
-    uint64 u64Out = (NULL != pstSlot) ? pstSlot->u64LastRawOut : 0u;
-    uint64 u64Cache = (NULL != pstSlot) ? pstSlot->u64LastRawCacheRead : 0u;
-    char acTel[256];
     iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"exec_device_id\":");
     if (DM_OK == iRc)
       iRc = bf_acp__sb_append_json_str(ppcBuf, puLen, puCap, pstRun->acDeviceID);
     if (DM_OK == iRc)
-    {
-      (void)snprintf(acTel, sizeof(acTel),
-                     ",\"output_tps\":%.2f,\"ttft_ms\":%lld,\"input_tokens\":%llu,"
-                     "\"output_tokens\":%llu,\"cached_input_tokens\":%llu}",
-                     dTps, (long long)((i64Ttft > 0) ? i64Ttft : 0), (unsigned long long)u64In,
-                     (unsigned long long)u64Out, (unsigned long long)u64Cache);
-      iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, acTel);
-    }
+      iRc = bf_acp__append_snapshot_telemetry(pstRun, pstSlot, i64Elapsed, ppcBuf, puLen, puCap);
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
   }
   if (NULL != pcThinkAgg)
-  {
     dm_free_tag(pcThinkAgg);
-  }
   return iRc;
 }
 

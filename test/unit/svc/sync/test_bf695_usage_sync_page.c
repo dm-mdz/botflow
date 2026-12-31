@@ -6,12 +6,13 @@
  *                         >=501 置 "[]" + truncated=true 且紧凑 digest 帧 < 512B）；
  *          - TC-BF695-02: 3,500 行多日 + 相同 created_ms tie-breaker keyset 分页 7 页 0 漏 0 重；
  *          - TC-BF695-03: Primary(3500行) -> Follower 端到端收敛（场景 A 全新 0 行从库 +
- *                         场景 B 预填最新 500 行缺旧 3,000 行 desktop-win-01/linux-host-01 场景），校验
- *                         COUNT / SUM / SHA-256 100% 一致且下轮 reconcile u32Missing==0；
+ *                         场景 B 预填最新 500 行缺旧 3,000 行 desktop-win-01/linux-host-01
+ * 场景），校验 COUNT / SUM / SHA-256 100% 一致且下轮 reconcile u32Missing==0；
  *          - TC-BF695-04: 中途断连 / reset / fini 0 UAF / 0B 泄漏。
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "common/bf_common_util.h"
 #include "svc/sync/bf_svc_sync.h"
@@ -534,7 +535,8 @@ static int verify_follower_convergence(dm_in const char *pcDbPath, dm_in bool_t 
 
   if (DM_TRUE == bPreseedNewest500)
   {
-    /* Real desktop-win-01/linux-host-01 pre-truncated state: holds newest 500 rows (3000..3499), missing 3000 */
+    /* Real desktop-win-01/linux-host-01 pre-truncated state: holds newest 500 rows (3000..3499),
+     * missing 3000 */
     CHECK(DM_OK == seed_rows_sync("bf695-u", BF695_TOTAL_ROWS - 500, BF695_TOTAL_ROWS));
   }
 
@@ -659,14 +661,14 @@ static int test_tc02_03_04_full_3500_and_cancel_safety(dm_in const char *pcDir)
   CHECK(stCap.u32Count >= 5u);
 
   /* TC-BF695-04: Mid-pagination cancel & reset safety (0 UAF / 0B leak) */
-  sync__page_catchup_start("dev-follower");
+  sync__page_catchup_start("dev-follower", 0);
   sync__page_catchup_cancel_peer("dev-follower");
   sync_peer_disconnect("dev-follower");
   pump_ms(80u);
 
   CHECK(DM_OK == sync_peer_register("dev-follower2", au8Pub, DM_TRUE, on_peer_tx_cap, &stCap));
   sync_peer_set_authed("dev-follower2", DM_TRUE);
-  sync__page_catchup_start("dev-follower2");
+  sync__page_catchup_start("dev-follower2", 0);
   sync__page_catchup_reset();
   pump_ms(80u);
   bf_svc_usage_fini();
@@ -676,7 +678,8 @@ static int test_tc02_03_04_full_3500_and_cancel_safety(dm_in const char *pcDir)
 
   /* Scenario A: Fresh 0-row Follower */
   CHECK(0 == verify_follower_convergence(acFolADb, DM_FALSE, &stPriStats, &stCap));
-  /* Scenario B: Pre-truncated desktop-win-01/linux-host-01 Follower (holds newest 500, missing older 3,000) */
+  /* Scenario B: Pre-truncated desktop-win-01/linux-host-01 Follower (holds newest 500, missing
+   * older 3,000) */
   CHECK(0 == verify_follower_convergence(acFolBDb, DM_TRUE, &stPriStats, &stCap));
   printf("  [PASS] TC-BF695-03 Scenario A (0->3500) & Scenario B (newest 500->3500) converged "
          "(frames=%u)\n",
@@ -688,15 +691,13 @@ static int test_tc02_03_04_full_3500_and_cancel_safety(dm_in const char *pcDir)
 
 int main(void)
 {
-  char acDir[256];
+  char acDir[BF_TEST_DB_PATH_CAP];
   size_t uLeaked = 0u;
 
   dm_set_loop_thread();
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf695_test_%lld", (long long)bf_now_mono_ms());
-  (void)dm_fs_rm_rf(acDir);
-  CHECK(DM_OK == dm_fs_mkdir_p(acDir, 0755u));
+  CHECK(DM_OK == bf_test_db_fixture_make_dir("bf695", acDir, sizeof(acDir)));
 
   CHECK(0 == test_tc01_boundary_500_vs_501(acDir));
   CHECK(0 == test_tc02_03_04_full_3500_and_cancel_safety(acDir));

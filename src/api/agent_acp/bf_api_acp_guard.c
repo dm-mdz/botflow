@@ -9,6 +9,8 @@
 
 #define DM_LOG_MOD "api.acp.guard"
 
+#include "adapters/bf_acp_adapter.h"
+#include "bf_api_acp_handoff_ctx.h"
 #include "bf_api_acp_priv.h"
 #include "common/bf_dfx_log.h"
 
@@ -185,163 +187,7 @@ static int bf_acp__guard_build_l0_text(dm_in bool_t bRestrictSubagents,
 
 bool_t bf_acp__guard_has_native_sys_channel(dm_in const char *pcVendor)
 {
-  if (NULL == pcVendor)
-    return DM_FALSE;
-  if ((0 == strcmp(pcVendor, "claude")) || (0 == strcmp(pcVendor, "agy")) ||
-      (0 == strcmp(pcVendor, "codex")))
-  {
-    return DM_TRUE;
-  }
-  return DM_FALSE;
-}
-
-static bool_t bf_acp__guard_is_ws(dm_in char cCh)
-{
-  return ((' ' == cCh) || ('\t' == cCh) || ('\r' == cCh) || ('\n' == cCh)) ? DM_TRUE : DM_FALSE;
-}
-
-static bool_t bf_acp__guard_is_codex_ma_assign(dm_in const char *pcTok, dm_in size_t uLen)
-{
-  if ((uLen >= 2u) && (('"' == pcTok[0]) || ('\'' == pcTok[0])))
-  {
-    pcTok++;
-    uLen--;
-  }
-  if ((uLen >= 21u) && (0 == strncmp(pcTok, "features.multi_agent=", 21u)))
-  {
-    return DM_TRUE;
-  }
-  if ((uLen >= 24u) && (0 == strncmp(pcTok, "features.multi_agent_v2=", 24u)))
-  {
-    return DM_TRUE;
-  }
-  return DM_FALSE;
-}
-
-static bool_t bf_acp__guard_is_codex_cfg_flag(dm_in const char *pcTok, dm_in size_t uLen)
-{
-  return (((2u == uLen) && (0 == memcmp(pcTok, "-c", 2u))) ||
-          ((8u == uLen) && (0 == memcmp(pcTok, "--config", 8u))))
-             ? DM_TRUE
-             : DM_FALSE;
-}
-
-static bool_t bf_acp__guard_is_codex_inline_ma(dm_in const char *pcTok, dm_in size_t uLen)
-{
-  if ((uLen > 3u) && (0 == memcmp(pcTok, "-c=", 3u)))
-  {
-    return bf_acp__guard_is_codex_ma_assign(pcTok + 3u, uLen - 3u);
-  }
-  if ((uLen > 9u) && (0 == memcmp(pcTok, "--config=", 9u)))
-  {
-    return bf_acp__guard_is_codex_ma_assign(pcTok + 9u, uLen - 9u);
-  }
-  return DM_FALSE;
-}
-
-static const char *bf_acp__guard_next_tok(dm_in const char *pcP, dm_out const char **ppcTokOut,
-                                          dm_out size_t *puLenOut)
-{
-  const char *pcStart = NULL;
-
-  while ((NULL != pcP) && ('\0' != *pcP) && (DM_TRUE == bf_acp__guard_is_ws(*pcP)))
-  {
-    pcP++;
-  }
-  if ((NULL == pcP) || ('\0' == *pcP))
-  {
-    *ppcTokOut = NULL;
-    *puLenOut = 0u;
-    return pcP;
-  }
-  pcStart = pcP;
-  while (('\0' != *pcP) && (DM_FALSE == bf_acp__guard_is_ws(*pcP)))
-  {
-    pcP++;
-  }
-  *ppcTokOut = pcStart;
-  *puLenOut = (size_t)(pcP - pcStart);
-  return pcP;
-}
-
-static void bf_acp__guard_build_codex_extra(dm_in const char *pcExtraFlagsIn,
-                                            dm_out char *pcExtraOut, dm_in size_t uExtraCap)
-{
-  static const char s_acMand[] = "-c features.multi_agent=false -c features.multi_agent_v2=false";
-  const size_t uMandLen = sizeof(s_acMand) - 1u;
-  const uint32 u32OptTokCap = (BF_ACP_CMD_ARGS_MAX > 5u) ? (BF_ACP_CMD_ARGS_MAX - 5u) : 0u;
-  const char *pcP = (NULL != pcExtraFlagsIn) ? pcExtraFlagsIn : "";
-  size_t uOutLen = 0u;
-  uint32 u32OptToks = 0u;
-
-  if ((NULL == pcExtraOut) || (0u == uExtraCap))
-  {
-    return;
-  }
-  pcExtraOut[0] = '\0';
-  if (uExtraCap <= uMandLen)
-  {
-    bf_acp__copy_str(pcExtraOut, uExtraCap, s_acMand);
-    return;
-  }
-  /* Mandatory multi_agent=false flags go FIRST so argv capping at BF_ACP_CMD_ARGS_MAX never drops
-   * them even when optional user extras supply >=28 tokens. */
-  memcpy(pcExtraOut, s_acMand, uMandLen + 1u);
-  uOutLen = uMandLen;
-
-  while (('\0' != *pcP) && (u32OptToks < u32OptTokCap))
-  {
-    const char *pcTok = NULL;
-    size_t uTokLen = 0u;
-    pcP = bf_acp__guard_next_tok(pcP, &pcTok, &uTokLen);
-    if (NULL == pcTok)
-    {
-      break;
-    }
-    if (DM_TRUE == bf_acp__guard_is_codex_inline_ma(pcTok, uTokLen))
-    {
-      continue;
-    }
-    if (DM_TRUE == bf_acp__guard_is_codex_cfg_flag(pcTok, uTokLen))
-    {
-      const char *pcNext = NULL;
-      size_t uNextLen = 0u;
-      const char *pcAfterNext = bf_acp__guard_next_tok(pcP, &pcNext, &uNextLen);
-      if (NULL == pcNext)
-      {
-        break;
-      }
-      if (DM_TRUE == bf_acp__guard_is_codex_ma_assign(pcNext, uNextLen))
-      {
-        pcP = pcAfterNext;
-        continue;
-      }
-      if (((u32OptToks + 2u) > u32OptTokCap) ||
-          ((uOutLen + 1u + uTokLen + 1u + uNextLen) >= uExtraCap))
-      {
-        break;
-      }
-      pcExtraOut[uOutLen++] = ' ';
-      memcpy(pcExtraOut + uOutLen, pcTok, uTokLen);
-      uOutLen += uTokLen;
-      pcExtraOut[uOutLen++] = ' ';
-      memcpy(pcExtraOut + uOutLen, pcNext, uNextLen);
-      uOutLen += uNextLen;
-      pcExtraOut[uOutLen] = '\0';
-      u32OptToks += 2u;
-      pcP = pcAfterNext;
-      continue;
-    }
-    if ((uOutLen + 1u + uTokLen) >= uExtraCap)
-    {
-      break;
-    }
-    pcExtraOut[uOutLen++] = ' ';
-    memcpy(pcExtraOut + uOutLen, pcTok, uTokLen);
-    uOutLen += uTokLen;
-    pcExtraOut[uOutLen] = '\0';
-    u32OptToks++;
-  }
+  return bf_vendor_harness_has_native_sys_channel(pcVendor);
 }
 
 void bf_acp__guard_resolve_launch(dm_in const char *pcVendor, dm_in bool_t bRestrictSubagents,
@@ -349,6 +195,9 @@ void bf_acp__guard_resolve_launch(dm_in const char *pcVendor, dm_in bool_t bRest
                                   dm_in size_t uExtraCap, dm_out char *pcEnvEntryOut,
                                   dm_in size_t uEnvCap)
 {
+  const bf_vendor_harness_caps_st *pstHC = bf_vendor_harness_caps_by_id(pcVendor);
+  const bf_acp_adapter_vtbl_st *pstAdp = bf_acp_adapter_get(pcVendor);
+
   if ((NULL != pcExtraOut) && (uExtraCap > 0u))
   {
     bf_acp__copy_str(pcExtraOut, uExtraCap, (NULL != pcExtraFlagsIn) ? pcExtraFlagsIn : "");
@@ -357,49 +206,38 @@ void bf_acp__guard_resolve_launch(dm_in const char *pcVendor, dm_in bool_t bRest
   {
     pcEnvEntryOut[0] = '\0';
   }
-  if (NULL == pcVendor)
+  if ((NULL != pstHC) && (NULL != pstAdp) && (NULL != pstAdp->pfResolveGuardLaunch))
   {
-    return;
-  }
-  if ((0 == strcmp(pcVendor, "codex")) && (NULL != pcExtraOut) && (uExtraCap > 0u))
-  {
-    bf_acp__guard_build_codex_extra(pcExtraFlagsIn, pcExtraOut, uExtraCap);
-    return;
-  }
-  if (DM_TRUE != bRestrictSubagents)
-  {
-    return;
-  }
-  if ((0 == strcmp(pcVendor, "opencode")) && (NULL != pcEnvEntryOut) && (uEnvCap > 0u))
-  {
-    bf_acp__copy_str(pcEnvEntryOut, uEnvCap,
-                     "OPENCODE_CONFIG_CONTENT={\"permission\":{\"task\":\"deny\"}}");
+    pstAdp->pfResolveGuardLaunch(pstHC, bRestrictSubagents, pcExtraFlagsIn, pcExtraOut, uExtraCap,
+                                 pcEnvEntryOut, uEnvCap);
   }
 }
 
 int bf_acp__guard_append_session_meta(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io size_t *puCap,
                                       dm_io bf_acp_slot_st *pstSlot)
 {
+  const bf_vendor_harness_caps_st *pstHC = NULL;
   char *pcL0 = NULL;
   size_t uL0Len = 0u;
-  bool_t bIsClaude = DM_FALSE;
-  bool_t bIsAgy = DM_FALSE;
+  bool_t bIsClaudeMeta = DM_FALSE;
+  bool_t bIsAgyMeta = DM_FALSE;
   bool_t bNeedDisallowed = DM_FALSE;
   int iRc = DM_OK;
 
   if (NULL == pstSlot)
     return DM_OK;
-  bIsClaude = (0 == strcmp(pstSlot->acVendor, "claude")) ? DM_TRUE : DM_FALSE;
-  bIsAgy = (0 == strcmp(pstSlot->acVendor, "agy")) ? DM_TRUE : DM_FALSE;
-  if ((DM_FALSE == bIsClaude) && (DM_FALSE == bIsAgy))
+  pstHC = bf_vendor_harness_caps_by_id(pstSlot->acVendor);
+  if ((NULL == pstHC) || (DM_FALSE == pstHC->bSessionMetaSystemPrompt))
     return DM_OK;
+  bIsClaudeMeta = pstHC->bSessionMetaClaudeDisallowed;
+  bIsAgyMeta = (DM_FALSE == bIsClaudeMeta) ? DM_TRUE : DM_FALSE;
 
   iRc = bf_acp__guard_build_l0_text(pstSlot->bRestrictSubagents, pstSlot->acRolePrompt, &pcL0,
                                     &uL0Len);
   if (DM_OK != iRc)
     return iRc;
   bNeedDisallowed =
-      ((DM_TRUE == bIsClaude) && (DM_TRUE == pstSlot->bRestrictSubagents)) ? DM_TRUE : DM_FALSE;
+      ((DM_TRUE == bIsClaudeMeta) && (DM_TRUE == pstSlot->bRestrictSubagents)) ? DM_TRUE : DM_FALSE;
   pstSlot->uL0MetaBytes = uL0Len;
   if ((DM_FALSE == bNeedDisallowed) && (0u == uL0Len))
   {
@@ -409,7 +247,7 @@ int bf_acp__guard_append_session_meta(dm_io char **ppcBuf, dm_io size_t *puLen, 
   }
 
   iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",\"_meta\":{");
-  if ((DM_OK == iRc) && (DM_TRUE == bIsClaude))
+  if ((DM_OK == iRc) && (DM_TRUE == bIsClaudeMeta))
   {
     bool_t bHasField = DM_FALSE;
     if (DM_TRUE == bNeedDisallowed)
@@ -432,7 +270,7 @@ int bf_acp__guard_append_session_meta(dm_io char **ppcBuf, dm_io size_t *puLen, 
         iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, "}");
     }
   }
-  else if ((DM_OK == iRc) && (DM_TRUE == bIsAgy) && (uL0Len > 0u))
+  else if ((DM_OK == iRc) && (DM_TRUE == bIsAgyMeta) && (uL0Len > 0u))
   {
     iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap,
                                  "\"antigravity\":{\"systemPrompt\":{\"append\":");
@@ -768,6 +606,11 @@ static int bf_acp__guard_append_channel_env(dm_io bf_acp_slot_st *pstSlot,
   {
     pcNormKind = "named_group";
   }
+  /* BF-907: skip prepending duplicate [CHANNEL ...] header when prompt already starts with it */
+  if ((NULL != pstReq->pcText) && (0 == strncmp(pstReq->pcText, "[CHANNEL ", 9u)))
+  {
+    return DM_OK;
+  }
   /* BF-639 P0-11C: omit duplicate [CHANNEL ...] header on consecutive same-conv turns */
   if ((NULL != pstSlot) && (pstSlot->i64LastChannelConvID == i64ConvID) &&
       (0 == strcmp(pstSlot->acLastChannelKind, pcNormKind)))
@@ -805,6 +648,59 @@ static int bf_acp__guard_append_channel_env(dm_io bf_acp_slot_st *pstSlot,
   {
     pstSlot->i64LastChannelConvID = i64ConvID;
     bf_acp__copy_str(pstSlot->acLastChannelKind, sizeof(pstSlot->acLastChannelKind), pcNormKind);
+  }
+  return iRc;
+}
+
+static int bf_acp__guard_append_boundary_ctx(dm_io bf_acp_slot_st *pstSlot,
+                                             dm_in const bf_acp_prompt_req_st *pstReq,
+                                             dm_in int64 i64ConvID, dm_io char **ppcFullText,
+                                             dm_io size_t *puFullLen, dm_io size_t *puFullCap)
+{
+  char acCurrKey[256];
+  bf_acp_handoff_ctx_req_st stHReq;
+  bf_acp_handoff_ctx_res_st stHRes;
+  int iRc = DM_OK;
+
+  (void)i64ConvID;
+  if ((NULL == pstSlot) || (NULL == pstReq) || ('\0' == pstSlot->acNativeSessID[0]))
+    return DM_OK;
+  if (DM_OK != bf_acp_handoff_ctx_format_session_key(pstSlot->i64BotID, pstSlot->acDeviceID,
+                                                     pstSlot->acVendor, pstSlot->acNativeSessID,
+                                                     acCurrKey, sizeof(acCurrKey)))
+    return DM_OK;
+  memset(&stHReq, 0, sizeof(stHReq));
+  stHReq.pcLastSessionKey =
+      ('\0' != pstSlot->acLastBoundarySessKey[0]) ? pstSlot->acLastBoundarySessKey : acCurrKey;
+  stHReq.pcCurrSessionKey = acCurrKey;
+  stHReq.bSessionFound =
+      (DM_TRUE == pstReq->bBoundarySessionKnown) ? pstReq->bBoundarySessionFound : DM_TRUE;
+  stHReq.bWatermarkShift = ((DM_TRUE == pstReq->bBoundaryWatermarkShift) ||
+                            (DM_TRUE == pstSlot->bWatermarkHandoffPending))
+                               ? DM_TRUE
+                               : DM_FALSE;
+  stHReq.i64LastSeenConvSeq = (pstReq->i64LastSeenConvSeq > 0) ? pstReq->i64LastSeenConvSeq
+                                                               : pstSlot->i64LastCommittedConvSeq;
+  stHReq.i64LatestConvSeq = pstReq->i64LatestConvSeq;
+  stHReq.pcStateCapsuleOpt = pstReq->pcStateCapsuleOpt;
+  stHReq.pcAwayDeltaOpt = pstReq->pcAwayDeltaOpt;
+  stHReq.pcHandoffSheetOpt = pstReq->pcHandoffSheetOpt;
+
+  if ((DM_OK == bf_acp_handoff_ctx_compose(&stHReq, &stHRes)) && (stHRes.uComposedLen > 0u))
+  {
+    if (*puFullLen > 0u)
+      iRc = bf_acp__sb_append_cstr(ppcFullText, puFullLen, puFullCap, "\n\n");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append(ppcFullText, puFullLen, puFullCap, stHRes.pcComposed,
+                              stHRes.uComposedLen);
+  }
+  bf_acp_handoff_ctx_free_res(&stHRes);
+  if (DM_OK == iRc)
+  {
+    bf_acp__copy_str(pstSlot->acLastBoundarySessKey, sizeof(pstSlot->acLastBoundarySessKey),
+                     acCurrKey);
+    if (pstReq->i64LatestConvSeq > pstSlot->i64LastCommittedConvSeq)
+      pstSlot->i64LastCommittedConvSeq = pstReq->i64LatestConvSeq;
   }
   return iRc;
 }
@@ -914,6 +810,11 @@ int bf_acp__guard_build_prompt_zones(dm_io bf_acp_slot_st *pstSlot,
       iRc = bf_acp__sb_append_cstr(ppcFullText, puFullLen, puFullCap, "\n\n");
     if (DM_OK == iRc)
       iRc = bf_acp__sb_append(ppcFullText, puFullLen, puFullCap, pcPreamble, uPreLen);
+  }
+  else if (DM_OK == iRc)
+  {
+    iRc = bf_acp__guard_append_boundary_ctx(pstSlot, pstReq, i64ConvID, ppcFullText, puFullLen,
+                                            puFullCap);
   }
   if (NULL != pcPreamble)
     dm_free_tag(pcPreamble);

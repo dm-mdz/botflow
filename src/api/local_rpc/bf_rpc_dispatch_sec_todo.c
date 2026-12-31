@@ -558,8 +558,9 @@ int bf__rpc_h_sec_todo_answer(dm_in const dm_json_val_t *pstRoot, dm_in bf_api_r
   {
     stAns.pcNote = dm_json_str(pstRoot, "/reason", "");
   }
-  stAns.bIsHuman = dm_json_bool(pstRoot, "/is_human", DM_TRUE);
   stAns.i64ActorBotID = dm_json_int(pstRoot, "/actor_bot_id", 0);
+  stAns.bIsHuman =
+      (stAns.i64ActorBotID > 0) ? DM_FALSE : dm_json_bool(pstRoot, "/is_human", DM_TRUE);
   if (('\0' == stAns.pcTodoID[0]) || ('\0' == stAns.pcAction[0]))
   {
     bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "todo_id and action required");

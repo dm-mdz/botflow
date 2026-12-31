@@ -1,0 +1,286 @@
+.bf-hb-work-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
+  gap: var(--space-2);
+}
+.bf-hb-work-card {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: visible;
+  contain: layout style;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+.bf-hb-work-card:hover {
+  border-color: var(--color-accent);
+  background: var(--color-surface-hover);
+}
+.bf-hb-work-head {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+/* BF-713: Zero forced will-change D3D11 layer pinning (Chromium auto-promotes active transform animations only). */
+.bf-hb-work-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  contain: layout paint;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.bf-hb-work-name-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bf-hb-work-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.bf-hb-work-task {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.74rem;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-hb-work-pct {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--color-accent);
+}
+.bf-hb-work-track {
+  position: relative;
+  width: 100%;
+  align-self: stretch;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  overflow: hidden;
+  contain: layout paint;
+}
+.bf-hb-work-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  transition: width 0.24s ease;
+}
+.bf-hb-work-fill.is-indeterminate {
+  width: 100%;
+  opacity: 0.45;
+}
+.bf-hb-work-fill.is-error {
+  background: var(--color-danger);
+}
+.bf-hb-strip {
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.bf-hb-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bf-hb-lbl {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+  flex-shrink: 0;
+}
+.bf-hb-count {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+}
+.bf-hb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 8px;
+}
+.bf-hb-tile {
+  position: relative;
+  height: 88px;
+  min-width: 0;
+  contain: layout style;
+  padding: 10px 6px 8px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  cursor: pointer;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    transform 0.14s ease;
+}
+.bf-hb-tile:hover {
+  background: var(--color-surface-hover);
+  border-color: var(--color-border-strong);
+  transform: translateY(-1px);
+}
+.bf-hb-tile:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.bf-hb-tile.is-dragging,
+.bf-hb-work-card.is-dragging {
+  opacity: 0.45;
+}
+.bf-hb-tile.is-drop-before::before,
+.bf-hb-tile.is-drop-after::after,
+.bf-hb-work-card.is-drop-before::before,
+.bf-hb-work-card.is-drop-after::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 2.5px;
+  border-radius: 1.5px;
+  background: var(--color-accent);
+  pointer-events: none;
+  z-index: 4;
+  box-shadow: 0 -3px 0 1.5px var(--color-accent);
+}
+.bf-hb-tile.is-drop-before::before,
+.bf-hb-work-card.is-drop-before::before {
+  left: -5px;
+}
+.bf-hb-tile.is-drop-after::after,
+.bf-hb-work-card.is-drop-after::after {
+  right: -5px;
+}
+.bf-hb-tile-avatar {
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.bf-hb-tile-name {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--color-text-primary);
+}
+.bf-hb-tile-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success);
+  opacity: 0.72;
+}
+.bf-hb-tile-dot.is-busy,
+.bf-hb-tile-dot.is-thinking {
+  background: var(--color-accent);
+  opacity: 1;
+  box-shadow: 0 0 0 3px var(--color-accent-subtle);
+}
+.bf-hb-tile-dot.is-waiting,
+.bf-hb-tile-dot.is-unauthenticated {
+  background: var(--color-warning);
+  opacity: 0.9;
+}
+.bf-hb-tile-dot.is-error {
+  background: var(--color-danger);
+  opacity: 1;
+}
+.bf-hb-tile-dot.is-offline,
+.bf-hb-tile-dot.is-paused,
+.bf-hb-tile-dot.is-uninstalled,
+.bf-hb-tile-dot.is-probing {
+  background: var(--color-text-muted);
+  opacity: 0.55;
+}
+.bf-hb-st {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-card);
+  color: var(--color-text-muted);
+}
+.bf-hb-st.is-busy {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+.bf-hb-st.is-error {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+}
+.bf-hb-add {
+  border-style: dashed;
+  border-color: var(--color-border-strong);
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+.bf-hb-add:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+  background: var(--color-surface-elevated);
+}
+.bf-hb-add-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: var(--radius-pill);
+  border: 1px dashed var(--color-border-strong);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: inherit;
+}
+.bf-hb-add .bf-hb-tile-name {
+  color: inherit;
+}

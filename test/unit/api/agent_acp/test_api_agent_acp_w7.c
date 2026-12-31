@@ -9,6 +9,7 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
@@ -203,13 +204,14 @@ static void w7_tmpdir(char *pcBuf, size_t uCap)
 {
   size_t uEnvCap = uCap;
   pcBuf[0] = '\0';
-  if ((0 != dm_os_getenv("TMPDIR", pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
+  if ((0 != dm_os_tmpdir(pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
   {
-    (void)snprintf(pcBuf, uCap, "/tmp");
+    (void)snprintf(pcBuf, uCap, ".");
   }
   {
     size_t uLen = strlen(pcBuf);
-    while ((uLen > 1u) && ('/' == pcBuf[uLen - 1u]))
+    while ((uLen > 1u) && (('/' == pcBuf[uLen - 1u]) || ('\\' == pcBuf[uLen - 1u])) &&
+           !((3u == uLen) && (':' == pcBuf[1])))
     {
       pcBuf[--uLen] = '\0';
     }
@@ -2165,8 +2167,7 @@ static int test_bf642_agy_probe_priority(void)
   }
   bf_str_copy(acOldMgrData, sizeof(acOldMgrData), g_stAcpMgr.acDataDir);
 
-  (void)snprintf(acBase, sizeof(acBase), "/tmp/bf_w7_bf642_probe_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acBase);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("w7_bf642", acBase, sizeof(acBase)), DM_OK);
   (void)snprintf(acHome, sizeof(acHome), "%s/home", acBase);
   (void)snprintf(acData, sizeof(acData), "%s/data", acBase);
   (void)snprintf(acOverride, sizeof(acOverride), "%s/override", acBase);

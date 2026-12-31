@@ -12,16 +12,22 @@
 #include "common/bf_dfx_log.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
-#include "svc/usage/bf_svc_usage.h"
+#include "svc/usage/bf_svc_usage_ext.h"
 
 #include <stdio.h>
 #include <string.h>
 
 static bf_proxy_state_st g_stProxy;
+static uint32 g_u32ProxyEpoch = 0u;
 
 bf_proxy_state_st *bf__proxy_state(void)
 {
   return &g_stProxy;
+}
+
+uint32 bf__proxy_epoch_get(void)
+{
+  return g_u32ProxyEpoch;
 }
 
 /* ==================== Common Utilities ==================== */
@@ -219,6 +225,7 @@ int bf_api_proxy_init(dm_in const bf_proxy_hooks_st *pstHooks)
   }
 
   memset(&g_stProxy, 0, sizeof(g_stProxy));
+  g_u32ProxyEpoch++;
   proxy__set_default_config(&g_stProxy.stCfg);
   g_stProxy.i64NextUpstreamID = 1;
   g_stProxy.stHooks.bForwardUsageToM6 = DM_TRUE;
@@ -273,11 +280,13 @@ void bf_api_proxy_fini(void)
     return;
   }
   g_stProxy.bStopping = DM_TRUE;
+  g_u32ProxyEpoch++;
   bf__proxy_http_stop(&g_stProxy);
   bf__proxy_probe_fini();
   bf__proxy_tls_global_fini();
 
   dm_crypto_zero(g_stProxy.acToken, sizeof(g_stProxy.acToken));
+  dm_crypto_zero(&g_stProxy.stOutbound, sizeof(g_stProxy.stOutbound));
   for (i = 0u; i < BF_PROXY_UPSTREAM_MAX; i++)
   {
     dm_crypto_zero(g_stProxy.astUpstreams[i].acSecretPlain,
@@ -288,9 +297,9 @@ void bf_api_proxy_fini(void)
 
 /* ==================== Circuit Breaker & Telemetry ==================== */
 
-static void proxy__emit_circuit_ev(dm_in const bf_proxy_upstream_slot_st *pstSlot,
-                                   dm_in bf_proxy_cb_state_et eOld, dm_in bf_proxy_cb_state_et eNew,
-                                   dm_in int iErrCode)
+void bf__proxy_emit_circuit_ev(dm_in const bf_proxy_upstream_slot_st *pstSlot,
+                               dm_in bf_proxy_cb_state_et eOld, dm_in bf_proxy_cb_state_et eNew,
+                               dm_in int iErrCode)
 {
   bf_proxy_circuit_ev_st stEv;
   bf_jbuf_st stJson;
@@ -394,123 +403,14 @@ void bf__proxy_emit_usage(dm_in const bf_proxy_usage_ev_st *pstEv)
 bool_t bf__proxy_check_budget_blocked(dm_in int64 i64ProjID)
 {
   bf_budget_level_et eLevel = BF_BUDGET_OK;
+  int iRc = DM_OK;
 
   if (NULL != g_stProxy.stHooks.pfIsBudgetBlocked)
   {
     return g_stProxy.stHooks.pfIsBudgetBlocked(i64ProjID, g_stProxy.stHooks.pvUser);
   }
-  if (DM_OK == budget_check_gate(i64ProjID, &eLevel))
-  {
-    return (BF_BUDGET_BLOCKED == eLevel) ? DM_TRUE : DM_FALSE;
-  }
-  return DM_FALSE;
-}
-
-static bool_t proxy__id_in_list(dm_in int64 i64ID, dm_in const int64 *pi64List,
-                                dm_in uint32 u32Count)
-{
-  uint32 i = 0u;
-  for (i = 0u; i < u32Count; i++)
-  {
-    if (pi64List[i] == i64ID)
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
-}
-
-static bool_t proxy__vendor_matches_pass(dm_in const char *pcVendorOpt,
-                                         dm_in const char *pcUpVendor, dm_in bool_t bAllowFallback)
-{
-  if ((NULL == pcVendorOpt) || ('\0' == pcVendorOpt[0]))
-  {
-    return DM_TRUE;
-  }
-  if (0 == bf__proxy_strcasecmp(pcUpVendor, pcVendorOpt))
-  {
-    return DM_TRUE;
-  }
-  if ((DM_TRUE == bAllowFallback) && (0 == bf__proxy_strcasecmp(pcVendorOpt, "opencode")))
-  {
-    if ((0 == bf__proxy_strcasecmp(pcUpVendor, "openai")) ||
-        (0 == bf__proxy_strcasecmp(pcUpVendor, "anthropic")) ||
-        (0 == bf__proxy_strcasecmp(pcUpVendor, "claude")) ||
-        (0 == bf__proxy_strcasecmp(pcUpVendor, "codex")))
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
-}
-
-bf_proxy_upstream_slot_st *bf__proxy_pick_upstream(dm_in const char *pcVendorOpt,
-                                                   dm_in const int64 *pi64TriedIds,
-                                                   dm_in uint32 u32TriedCount,
-                                                   dm_in int64 i64NowMonoMs)
-{
-  bf_proxy_upstream_slot_st *pstBest = NULL;
-  uint32 u32Pass = 0u;
-  uint32 u32MaxPass =
-      ((NULL != pcVendorOpt) && (0 == bf__proxy_strcasecmp(pcVendorOpt, "opencode"))) ? 2u : 1u;
-
-  for (u32Pass = 0u; (u32Pass < u32MaxPass) && (NULL == pstBest); u32Pass++)
-  {
-    bool_t bAllowFallback = (u32Pass > 0u) ? DM_TRUE : DM_FALSE;
-    uint32 i = 0u;
-    for (i = 0u; i < BF_PROXY_UPSTREAM_MAX; i++)
-    {
-      bf_proxy_upstream_slot_st *pstS = &g_stProxy.astUpstreams[i];
-
-      if ((DM_FALSE == pstS->bUsed) || (DM_FALSE == pstS->stPub.bEnabled))
-      {
-        continue;
-      }
-      if (DM_TRUE != proxy__vendor_matches_pass(pcVendorOpt, pstS->stPub.acVendor, bAllowFallback))
-      {
-        continue;
-      }
-      if (DM_TRUE == proxy__id_in_list(pstS->stPub.i64ID, pi64TriedIds, u32TriedCount))
-      {
-        continue;
-      }
-
-      if (BF_PROXY_CB_OPEN == pstS->stPub.eCbState)
-      {
-        if (i64NowMonoMs >= pstS->stPub.i64OpenUntilMs)
-        {
-          pstS->stPub.eCbState = BF_PROXY_CB_HALF_OPEN;
-          pstS->bHalfOpenInFlight = DM_FALSE;
-          proxy__emit_circuit_ev(pstS, BF_PROXY_CB_OPEN, BF_PROXY_CB_HALF_OPEN, DM_OK);
-        }
-        else
-        {
-          continue;
-        }
-      }
-      if ((BF_PROXY_CB_HALF_OPEN == pstS->stPub.eCbState) && (DM_TRUE == pstS->bHalfOpenInFlight))
-      {
-        continue;
-      }
-
-      if ((NULL == pstBest) || (pstS->stPub.i32Priority < pstBest->stPub.i32Priority) ||
-          ((pstS->stPub.i32Priority == pstBest->stPub.i32Priority) &&
-           (pstS->stPub.i64ID < pstBest->stPub.i64ID)))
-      {
-        pstBest = pstS;
-      }
-    }
-  }
-
-  if (NULL != pstBest)
-  {
-    pstBest->stPub.u64ReqTotal++;
-    if (BF_PROXY_CB_HALF_OPEN == pstBest->stPub.eCbState)
-    {
-      pstBest->bHalfOpenInFlight = DM_TRUE;
-    }
-  }
-  return pstBest;
+  iRc = budget_check_gate(i64ProjID, &eLevel);
+  return ((BF_ACCT_E_BUDGET_BLOCKED == iRc) || (BF_BUDGET_BLOCKED == eLevel)) ? DM_TRUE : DM_FALSE;
 }
 
 void bf__proxy_record_upstream_success(dm_io bf_proxy_upstream_slot_st *pstSlot)
@@ -528,7 +428,7 @@ void bf__proxy_record_upstream_success(dm_io bf_proxy_upstream_slot_st *pstSlot)
   pstSlot->stPub.eCbState = BF_PROXY_CB_CLOSED;
   if (BF_PROXY_CB_CLOSED != eOld)
   {
-    proxy__emit_circuit_ev(pstSlot, eOld, BF_PROXY_CB_CLOSED, DM_OK);
+    bf__proxy_emit_circuit_ev(pstSlot, eOld, BF_PROXY_CB_CLOSED, DM_OK);
   }
 }
 
@@ -567,7 +467,7 @@ void bf__proxy_record_upstream_failure(dm_io bf_proxy_upstream_slot_st *pstSlot,
     pstSlot->stPub.i64OpenUntilMs = i64NowMonoMs + (int64)u32Cooldown;
     if (BF_PROXY_CB_OPEN != eOld)
     {
-      proxy__emit_circuit_ev(pstSlot, eOld, BF_PROXY_CB_OPEN, iErrCode);
+      bf__proxy_emit_circuit_ev(pstSlot, eOld, BF_PROXY_CB_OPEN, iErrCode);
     }
   }
 }
@@ -784,11 +684,22 @@ static int proxy__validate_upsert_url(dm_in const char *pcBaseUrl, dm_in bool_t 
   return bf_proxy_validate_upstream_url(pcBaseUrl, proxy__effective_self_port());
 }
 
-static bf_proxy_upstream_slot_st *proxy__find_or_alloc_slot(dm_in const char *pcVendor,
-                                                            dm_in const char *pcName)
+static bf_proxy_upstream_slot_st *
+proxy__find_or_alloc_slot(dm_in int64 i64ID, dm_in const char *pcVendor, dm_in const char *pcName)
 {
   uint32 i = 0u;
 
+  if (i64ID > 0)
+  {
+    for (i = 0u; i < BF_PROXY_UPSTREAM_MAX; i++)
+    {
+      if ((DM_TRUE == g_stProxy.astUpstreams[i].bUsed) &&
+          (g_stProxy.astUpstreams[i].stPub.i64ID == i64ID))
+      {
+        return &g_stProxy.astUpstreams[i];
+      }
+    }
+  }
   for (i = 0u; i < BF_PROXY_UPSTREAM_MAX; i++)
   {
     if ((DM_TRUE == g_stProxy.astUpstreams[i].bUsed) &&
@@ -853,10 +764,11 @@ static void proxy__upsert_populate_slot(dm_io bf_proxy_upstream_slot_st *pstTarg
                                         dm_in const dm_json_val_t *pstRoot,
                                         dm_in const char *pcVendor, dm_in const char *pcName,
                                         dm_in const char *pcBaseUrl, dm_in const char *pcModelMap,
+                                        dm_in bf_proxy_auth_mode_et eAuthMode,
+                                        dm_in const char *pcProtoNorm, dm_in const char *pcTplID,
                                         dm_in int64 i64Pri, dm_in int64 i64Weight,
                                         dm_in int64 i64CbFails, dm_in int64 i64CbCool)
 {
-  const char *pcAuthMode = dm_json_str(pstRoot, "/auth_mode", "bearer");
   const char *pcSecretRef = dm_json_str(pstRoot, "/secret_ref", "");
   const char *pcApiKey = dm_json_str(pstRoot, "/api_key", NULL);
   const char *pcBridge = dm_json_str(pstRoot, "/bridge_mode", "none");
@@ -864,7 +776,15 @@ static void proxy__upsert_populate_slot(dm_io bf_proxy_upstream_slot_st *pstTarg
   bf_str_copy(pstTarget->stPub.acVendor, sizeof(pstTarget->stPub.acVendor), pcVendor);
   bf_str_copy(pstTarget->stPub.acName, sizeof(pstTarget->stPub.acName), pcName);
   bf_str_copy(pstTarget->stPub.acBaseUrl, sizeof(pstTarget->stPub.acBaseUrl), pcBaseUrl);
-  pstTarget->stPub.eAuthMode = bf__proxy_auth_mode_parse(pcAuthMode);
+  pstTarget->stPub.eAuthMode = eAuthMode;
+  if ((NULL != pcProtoNorm) && ('\0' != pcProtoNorm[0]))
+  {
+    bf_str_copy(pstTarget->stPub.acProtocol, sizeof(pstTarget->stPub.acProtocol), pcProtoNorm);
+  }
+  if ((NULL != pcTplID) && ('\0' != pcTplID[0]))
+  {
+    bf_str_copy(pstTarget->stPub.acTemplateID, sizeof(pstTarget->stPub.acTemplateID), pcTplID);
+  }
   if ((NULL != pcSecretRef) && ('\0' != pcSecretRef[0]))
   {
     bf_str_copy(pstTarget->stPub.acSecretRef, sizeof(pstTarget->stPub.acSecretRef), pcSecretRef);
@@ -899,6 +819,12 @@ int bf_proxy_upstream_upsert_frame(dm_in uint8 u8FrameFlag, dm_io uint8 *pu8Payl
   const char *pcName = NULL;
   const char *pcBaseUrl = NULL;
   const char *pcModelMap = NULL;
+  const char *pcAuthStr = NULL;
+  const char *pcProtoStr = NULL;
+  const char *pcTplStr = NULL;
+  char acProtoNorm[32];
+  bf_proxy_auth_mode_et eAuthMode = BF_PROXY_AUTH_BEARER;
+  int64 i64ReqID = 0;
   int64 i64Pri = 100;
   int64 i64Weight = 100;
   int64 i64CbFails = 0;
@@ -937,6 +863,7 @@ int bf_proxy_upstream_upsert_frame(dm_in uint8 u8FrameFlag, dm_io uint8 *pu8Payl
   }
 
   pstRoot = dm_json_doc_root(pstDoc);
+  i64ReqID = dm_json_int(pstRoot, "/id", 0);
   pcVendor = dm_json_str(pstRoot, "/vendor", NULL);
   pcName = dm_json_str(pstRoot, "/name", NULL);
   pcBaseUrl = dm_json_str(pstRoot, "/base_url", NULL);
@@ -946,6 +873,24 @@ int bf_proxy_upstream_upsert_frame(dm_in uint8 u8FrameFlag, dm_io uint8 *pu8Payl
     dm_json_doc_free(pstDoc);
     return DM_INVALID;
   }
+
+  /* GAP-B2: strict auth_mode & protocol validation (invalid -> DM_INVALID) */
+  pcAuthStr = dm_json_str(pstRoot, "/auth_mode", "bearer");
+  if (DM_FALSE == bf__proxy_parse_auth_mode_strict(pcAuthStr, &eAuthMode))
+  {
+    dm_json_doc_free(pstDoc);
+    return DM_INVALID;
+  }
+  acProtoNorm[0] = '\0';
+  pcProtoStr = dm_json_str(pstRoot, "/protocol", NULL);
+  if ((NULL != pcProtoStr) && ('\0' != pcProtoStr[0]) &&
+      (DM_FALSE ==
+       bf__proxy_normalize_protocol_strict(pcProtoStr, acProtoNorm, sizeof(acProtoNorm))))
+  {
+    dm_json_doc_free(pstDoc);
+    return DM_INVALID;
+  }
+  pcTplStr = dm_json_str(pstRoot, "/template_id", NULL);
 
   /* Loopback self-loop (-211002), Forbidden host (-211004) & LAN self-signed guardrail (P7-Q2A) */
   iRc =
@@ -958,7 +903,9 @@ int bf_proxy_upstream_upsert_frame(dm_in uint8 u8FrameFlag, dm_io uint8 *pu8Payl
 
   i64Pri = dm_json_int(pstRoot, "/priority", 100);
   i64Weight = dm_json_int(pstRoot, "/weight", 100);
-  i64CbFails = dm_json_int(pstRoot, "/cb_fails", (int64)g_stProxy.stCfg.u32DefaultCbFails);
+  i64CbFails = dm_json_int(
+      pstRoot, "/cb_fails",
+      dm_json_int(pstRoot, "/cb_fail_threshold", (int64)g_stProxy.stCfg.u32DefaultCbFails));
   i64CbCool =
       dm_json_int(pstRoot, "/cb_cooldown_ms", (int64)g_stProxy.stCfg.u32DefaultCbCooldownMs);
   if ((i64Pri < 1) || (i64Pri > 1000) || (i64Weight < 1) || (i64Weight > 1000) ||
@@ -980,19 +927,24 @@ int bf_proxy_upstream_upsert_frame(dm_in uint8 u8FrameFlag, dm_io uint8 *pu8Payl
     dm_json_doc_free(pstMapCheck);
   }
 
-  pstTarget = proxy__find_or_alloc_slot(pcVendor, pcName);
+  pstTarget = proxy__find_or_alloc_slot(i64ReqID, pcVendor, pcName);
   if (NULL == pstTarget)
   {
     dm_json_doc_free(pstDoc);
     return DM_OVERFLOW;
   }
-  proxy__upsert_populate_slot(pstTarget, pstRoot, pcVendor, pcName, pcBaseUrl, pcModelMap, i64Pri,
-                              i64Weight, i64CbFails, i64CbCool);
+  proxy__upsert_populate_slot(pstTarget, pstRoot, pcVendor, pcName, pcBaseUrl, pcModelMap,
+                              eAuthMode, acProtoNorm, pcTplStr, i64Pri, i64Weight, i64CbFails,
+                              i64CbCool);
   if (NULL != pi64IdOut)
   {
     *pi64IdOut = pstTarget->stPub.i64ID;
   }
   dm_json_doc_free(pstDoc);
+  /* GAP-B8: bump config_epoch on upstream upsert so ACP env_fp refreshes */
+  g_stProxy.stCfg.i64ConfigEpoch++;
+  g_stProxy.stCfg.i64UpdatedMs = bf_now_utc_ms();
+  (void)bf__proxy_store_save_config_async(&g_stProxy.stCfg, NULL, NULL);
   return bf__proxy_store_upsert_upstream_async(&pstTarget->stPub, pfDone, pvUser);
 }
 
@@ -1017,6 +969,10 @@ int bf_proxy_upstream_delete(dm_in int64 i64UpstreamID, dm_in bf_proxy_done_cb p
       dm_crypto_zero(g_stProxy.astUpstreams[i].acSecretPlain,
                      sizeof(g_stProxy.astUpstreams[i].acSecretPlain));
       memset(&g_stProxy.astUpstreams[i], 0, sizeof(g_stProxy.astUpstreams[i]));
+      /* GAP-B8: bump config_epoch on upstream delete */
+      g_stProxy.stCfg.i64ConfigEpoch++;
+      g_stProxy.stCfg.i64UpdatedMs = bf_now_utc_ms();
+      (void)bf__proxy_store_save_config_async(&g_stProxy.stCfg, NULL, NULL);
       return bf__proxy_store_delete_upstream_async(i64UpstreamID, pfDone, pvUser);
     }
   }
@@ -1052,7 +1008,7 @@ int bf_proxy_health_reset(dm_in int64 i64UpstreamID)
       pstS->bHalfOpenInFlight = DM_FALSE;
       if (BF_PROXY_CB_CLOSED != eOld)
       {
-        proxy__emit_circuit_ev(pstS, eOld, BF_PROXY_CB_CLOSED, DM_OK);
+        bf__proxy_emit_circuit_ev(pstS, eOld, BF_PROXY_CB_CLOSED, DM_OK);
       }
     }
   }

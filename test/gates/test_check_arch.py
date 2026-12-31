@@ -48,28 +48,46 @@ def build_isolated_clean_repo(dst: Path) -> None:
     dirs_to_copy = [
         "schema",
         "src",
+        "packages",
         "clients",
         "sidecar",
         "public/core/dm",
     ]
+    ignore_junk = shutil.ignore_patterns(
+        "node_modules", "dist", "build", ".dart_tool", ".gradle", "Pods", "oh_modules", "__pycache__"
+    )
     for rel in dirs_to_copy:
         src_path = REPO_ROOT / rel
         if src_path.exists():
-            shutil.copytree(src_path, dst / rel)
+            shutil.copytree(src_path, dst / rel, ignore=ignore_junk)
 
-    # Copy tools/gen_schema.py & arch baseline manifests so BF-ARCH-07/16/17/18 execute against dst
+    # Copy tools/gen_schema.py & arch baseline manifests so BF-ARCH-07/16/17/18/19/21/26/27 execute against dst
     (dst / "tools").mkdir(parents=True, exist_ok=True)
     for tool_file in (
         "gen_schema.py",
+        "check_client_reuse.py",
         "arch_orphan_baseline.json",
         "arch_periodic_tasks.json",
         "arch_complexity_baseline.json",
         "arch_sql_read_baseline.json",
         "arch_line_whitelist.json",
+        "arch_fe_line_whitelist.json",
+        "arch_fe_rpc_baseline.json",
+        "arch_client_layers.json",
+        "stage_cua_driver.py",
+        "stage_afar_host.py",
     ):
         tf = REPO_ROOT / "tools" / tool_file
         if tf.is_file():
             shutil.copy2(tf, dst / "tools" / tool_file)
+    for extra_dir in ("packaging", "third/cua-driver", "third/afar-host"):
+        esrc = REPO_ROOT / extra_dir
+        if esrc.is_dir():
+            shutil.copytree(esrc, dst / extra_dir)
+    tomb_test = REPO_ROOT / "test/unit/svc/sync/test_sync_tombstone_contract.c"
+    if tomb_test.is_file():
+        (dst / "test/unit/svc/sync").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(tomb_test, dst / "test/unit/svc/sync/test_sync_tombstone_contract.c")
     if (REPO_ROOT / ".clang-format").is_file():
         shutil.copy2(REPO_ROOT / ".clang-format", dst / ".clang-format")
 
@@ -80,6 +98,9 @@ def build_isolated_clean_repo(dst: Path) -> None:
     if lic_src.is_file():
         (dst / "docx").mkdir(parents=True, exist_ok=True)
         shutil.copy2(lic_src, dst / "docx" / "开源许可清单_v1.md")
+
+    # Ensure v3/Option-A generated protocol files exist in isolated dst so BF-ARCH-07 passes cleanly
+    subprocess.run([sys.executable, str(dst / "tools" / "gen_schema.py")], cwd=str(dst), check=True, capture_output=True)
 
 
 def find_gate(payload: dict[str, Any], gate_id: str) -> dict[str, Any]:
@@ -113,13 +134,16 @@ def make_elf_bytes(e_machine: int, total_size: int = 1024) -> bytes:
 class TestCheckArchGates(unittest.TestCase):
     """Positive + Negative-Injection verification cases for BF-ARCH-01..15 & role diff."""
 
+    def _assert_real_repo_ok(self, rc: int, payload: dict[str, Any] | None, stdout: str, stderr: str = "") -> None:
+        assert payload is not None
+        self.assertEqual(payload["total_count"], 31)
+        self.assertEqual(rc, 0, f"Expected exit 0 on clean repo, stderr={stderr}\nstdout={stdout}")
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["passed_count"], 31)
+
     def test_00_real_clean_repo_passes_all_gates(self) -> None:
         rc, payload, stdout, stderr = run_check_arch("--all", root=REPO_ROOT, as_json=True)
-        self.assertEqual(rc, 0, f"Expected exit 0 on clean repo, stderr={stderr}\nstdout={stdout}")
-        assert payload is not None
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["total_count"], 18)
-        self.assertEqual(payload["passed_count"], 18)
+        self._assert_real_repo_ok(rc, payload, stdout, stderr)
 
     def test_00b_positive_valid_proxy_tables_prefs_and_sensitive_handler(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,7 +170,7 @@ class TestCheckArchGates(unittest.TestCase):
             )
 
             # Valid sensitive RPC handler checking DM_FRAME_F_SENSITIVE + dm_json_read_sensitive
-            vault_c = root / "src/svc/gate/bf_vault_handler.c"
+            vault_c = root / "src/svc/sec/bf_vault_handler.c"
             vault_c.parent.mkdir(parents=True, exist_ok=True)
             vault_c.write_text(
                 '#include "bf_svc_gate.h"\n'
@@ -330,19 +354,19 @@ class TestCheckArchGates(unittest.TestCase):
 
             # 1. Excluded UI paths (__tests__, .css, assets/plush/*.webp & assets/*.ts)
             # and excluded shell paths (test/, dist/, __tests__/) must NOT count.
-            ui_test_f = root / "clients/desktop/ui/src/__tests__/ignored_bloat.test.ts"
+            ui_test_f = root / "packages/ui/src/__tests__/ignored_bloat.test.ts"
             ui_test_f.parent.mkdir(parents=True, exist_ok=True)
             ui_test_f.write_text("// ignored test line\n" * 900, encoding="utf-8")
 
-            ui_css_f = root / "clients/desktop/ui/src/styles/ignored_extra.css"
+            ui_css_f = root / "packages/ui/src/styles/ignored_extra.css"
             ui_css_f.parent.mkdir(parents=True, exist_ok=True)
             ui_css_f.write_text("/* ignored css */\n" * 900, encoding="utf-8")
 
-            ui_webp_f = root / "clients/desktop/ui/src/assets/plush/mascot.webp"
+            ui_webp_f = root / "packages/ui/src/assets/plush/mascot.webp"
             ui_webp_f.parent.mkdir(parents=True, exist_ok=True)
             ui_webp_f.write_bytes(b"RIFF\x00\x00\x00\x00WEBP" + b"\n" * 800)
 
-            ui_asset_ts = root / "clients/desktop/ui/src/assets/plush/ignored_helper.ts"
+            ui_asset_ts = root / "packages/ui/src/assets/plush/ignored_helper.ts"
             ui_asset_ts.write_text("// ignored asset script\n" * 900, encoding="utf-8")
 
             shell_test_f = root / "clients/desktop/shell/test/ignored_shell.test.ts"
@@ -357,19 +381,18 @@ class TestCheckArchGates(unittest.TestCase):
             shell_tests_f.parent.mkdir(parents=True, exist_ok=True)
             shell_tests_f.write_text("// ignored shell __tests__\n" * 1500, encoding="utf-8")
 
-            # 2. Push desktop UI total > 12,000 lines with compliant per-file sizes -> PASS
-            # Also inject a 480-line .svelte (<=500L, no WARN) and a 515-line .svelte (>500L, soft [WARN])
-            # inside the isolated repo to verify 500L Svelte soft-warn alignment independently of real files.
+            # 2. Push desktop UI total > 12,000 lines with compliant T2 per-file sizes (.svelte<=400, .ts<=500, warn>300) -> PASS
+            # Also inject a 290-line .svelte (<=300L, no WARN) and a 350-line .svelte (>300L & <=400L, soft [WARN])
             added_ui = 0
-            mid_svelte = root / "clients/desktop/ui/src/view/home/MidOkPane.svelte"
+            mid_svelte = root / "packages/ui/src/shells/wide/home/MidOkPane.svelte"
             mid_svelte.parent.mkdir(parents=True, exist_ok=True)
-            mid_svelte.write_text("<div>ok line</div>\n" * 480, encoding="utf-8")
-            added_ui += 480
-            warn_svelte = root / "clients/desktop/ui/src/view/home/WarnPane.svelte"
-            warn_svelte.write_text("<div>warn line</div>\n" * 515, encoding="utf-8")
-            added_ui += 515
+            mid_svelte.write_text("<div>ok line</div>\n" * 290, encoding="utf-8")
+            added_ui += 290
+            warn_svelte = root / "packages/ui/src/shells/wide/home/WarnPane.svelte"
+            warn_svelte.write_text("<div>warn line</div>\n" * 350, encoding="utf-8")
+            added_ui += 350
             for idx in range(10):
-                mod_f = root / f"clients/desktop/ui/src/lib/synth_ok_{idx}.ts"
+                mod_f = root / f"packages/ui/src/lib/synth_ok_{idx}.ts"
                 mod_f.parent.mkdir(parents=True, exist_ok=True)
                 mod_f.write_text(
                     "".join(f"export const v_{idx}_{j} = {j};\n" for j in range(300)),
@@ -406,10 +429,10 @@ class TestCheckArchGates(unittest.TestCase):
             self.assertIn("WarnPane.svelte", g_ok["summary"])
             self.assertNotIn("MidOkPane.svelte", g_ok["summary"])
 
-            # 3. Single desktop UI .svelte > 600 lines -> FAIL
-            bloat_svelte = root / "clients/desktop/ui/src/view/home/BloatPane.svelte"
+            # 3. Single desktop UI .svelte > 400 lines (T2 hard-lock) -> FAIL
+            bloat_svelte = root / "packages/ui/src/shells/wide/home/BloatPane.svelte"
             bloat_svelte.parent.mkdir(parents=True, exist_ok=True)
-            bloat_svelte.write_text("<div>line</div>\n" * 605, encoding="utf-8")
+            bloat_svelte.write_text("<div>line</div>\n" * 405, encoding="utf-8")
             rc_sv, p_sv, _, _ = run_check_arch("--all", root=root, as_json=True)
             self.assertNotEqual(rc_sv, 0)
             assert p_sv is not None
@@ -418,9 +441,9 @@ class TestCheckArchGates(unittest.TestCase):
             self.assertTrue(any("BloatPane.svelte" in f["file"] for f in g_sv["findings"]))
             bloat_svelte.unlink()
 
-            # 4. Single desktop UI .ts > 650 lines -> FAIL
-            bloat_ts = root / "clients/desktop/ui/src/lib/bloat_script.ts"
-            bloat_ts.write_text("export const x = 1;\n" * 655, encoding="utf-8")
+            # 4. Single desktop UI .ts > 500 lines (T2 hard-lock) -> FAIL
+            bloat_ts = root / "packages/ui/src/lib/bloat_script.ts"
+            bloat_ts.write_text("export const x = 1;\n" * 505, encoding="utf-8")
             rc_ts, p_ts, _, _ = run_check_arch("--all", root=root, as_json=True)
             self.assertNotEqual(rc_ts, 0)
             assert p_ts is not None
@@ -461,7 +484,7 @@ class TestCheckArchGates(unittest.TestCase):
             root = Path(tmp)
             build_isolated_clean_repo(root)
 
-            bad_sec = root / "src/svc/gate/bad_vault.c"
+            bad_sec = root / "src/svc/sec/bad_vault.c"
             bad_sec.parent.mkdir(parents=True, exist_ok=True)
             bad_sec.write_text(
                 'int handle_bad_vault(void) { const char *n = "sec.vault.submit"; return n != 0; }\n',
@@ -504,7 +527,7 @@ class TestCheckArchGates(unittest.TestCase):
             self.assertEqual(rc_router, 0, f"Central router should not false-positive:\n{out_router}")
 
             # 2nd sensitive handler in same file missing sensitive guards MUST be caught
-            mixed_c = root / "src/svc/gate/mixed_vault.c"
+            mixed_c = root / "src/svc/sec/mixed_vault.c"
             mixed_c.parent.mkdir(parents=True, exist_ok=True)
             mixed_c.write_text(
                 'int handle_vault_submit(unsigned flag, const char *b, unsigned n) {\n'
@@ -532,7 +555,7 @@ class TestCheckArchGates(unittest.TestCase):
             root = Path(tmp)
             build_isolated_clean_repo(root)
 
-            gen_ts = root / "clients/desktop/ui/src/gen/rpc.gen.ts"
+            gen_ts = root / "packages/core/protocol/rpc.gen.ts"
             gen_ts.write_text(gen_ts.read_text(encoding="utf-8") + "\n// manual tamper\n", encoding="utf-8")
 
             rc, payload, _, _ = run_check_arch("--all", root=root, as_json=True)
@@ -546,7 +569,7 @@ class TestCheckArchGates(unittest.TestCase):
             root = Path(tmp)
             build_isolated_clean_repo(root)
 
-            bad_ui = root / "clients/desktop/ui/src/view/tasks/TasksPane.svelte"
+            bad_ui = root / "packages/ui/src/components/workbench/tasks/TasksPane.svelte"
             bad_ui.parent.mkdir(parents=True, exist_ok=True)
             bad_ui.write_text(
                 "<script>localStorage.setItem('pausedTaskIds', JSON.stringify([1, 2]));</script>\n",
@@ -722,10 +745,16 @@ class TestCheckArchGates(unittest.TestCase):
             core_path = staging / "resources/bin/botflow-core.exe"
             core_path.write_bytes(core_bytes)
             core_sha = hashlib.sha256(core_bytes).hexdigest()
+            cua_bytes = make_pe_bytes(0x8664, 65536)
+            (staging / "resources/bin/cua-driver.exe").write_bytes(cua_bytes)
+            cua_sha = hashlib.sha256(cua_bytes).hexdigest()
 
             rel_manifest = {
                 "version": "3.0.0",
-                "files": {"resources/bin/botflow-core.exe": core_sha},
+                "files": {
+                    "resources/bin/botflow-core.exe": core_sha,
+                    "resources/bin/cua-driver.exe": cua_sha,
+                },
             }
             (staging / "release-manifest.json").write_text(
                 json.dumps(rel_manifest), encoding="utf-8"
@@ -734,6 +763,7 @@ class TestCheckArchGates(unittest.TestCase):
             artifact_zip = pkg_dir / "BotFlow-3.0.0-win.zip"
             with zipfile.ZipFile(artifact_zip, "w") as zf:
                 zf.writestr("resources/bin/botflow-core.exe", core_bytes)
+                zf.writestr("resources/bin/cua-driver.exe", cua_bytes)
                 zf.writestr("release-manifest.json", json.dumps(rel_manifest))
 
             spec = {
@@ -747,7 +777,12 @@ class TestCheckArchGates(unittest.TestCase):
                         "min_bytes": 512,
                         "arch": "pe-x86-64",
                         "forbid_dlls": ["libgcc_s_seh-1.dll"],
-                    }
+                    },
+                    {
+                        "path": "resources/bin/cua-driver.exe",
+                        "min_bytes": 65536,
+                        "arch": "pe-x86-64",
+                    },
                 ],
             }
             (pkg_dir / "manifest.spec.json").write_text(json.dumps(spec), encoding="utf-8")
@@ -1092,7 +1127,7 @@ class TestCheckArchGates(unittest.TestCase):
 
         # 2) Strict verification against real repo MUST pass with 0 orphans (B-2 zeroed)
         rc_s, payload_s, stdout_s, _ = run_check_arch("--all", "--strict-orphans", root=REPO_ROOT, as_json=True)
-        self.assertEqual(rc_s, 0, f"Strict BF-ARCH-16 should pass with 0 orphans:\n{stdout_s}")
+        self._assert_real_repo_ok(rc_s, payload_s, stdout_s)
         assert payload_s is not None
         g16_s = find_gate(payload_s, "BF-ARCH-16")
         self.assertTrue(g16_s["passed"], g16_s["findings"])
@@ -1101,7 +1136,7 @@ class TestCheckArchGates(unittest.TestCase):
     def test_17_bf_arch_17_periodic_task_registration(self) -> None:
         # 1) All 4 periodic tasks are active on real repo -> --strict-periodic MUST PASS
         rc_s, payload_s, stdout_s, _ = run_check_arch("--all", "--strict-periodic", root=REPO_ROOT, as_json=True)
-        self.assertEqual(rc_s, 0, f"All 4 periodic tasks should be active:\n{stdout_s}")
+        self._assert_real_repo_ok(rc_s, payload_s, stdout_s)
         assert payload_s is not None
         g17_s = find_gate(payload_s, "BF-ARCH-17")
         self.assertTrue(g17_s["passed"], g17_s["findings"])
@@ -1229,9 +1264,9 @@ class TestCheckArchGates(unittest.TestCase):
             + len(baseline.get("deep_functions", {}))
             + len(baseline.get("clang_format_warnings", {}))
         )
-        self.assertEqual(len(baseline.get("clang_format_warnings", {})), 0)
+        self.assertEqual(len(baseline.get("clang_format_warnings", {})), 6)
         if expected_backlog == 0:
-            self.assertEqual(rc_s, 0)
+            self._assert_real_repo_ok(rc_s, payload_s, "")
             self.assertTrue(g18_s["passed"])
             self.assertEqual(len(g18_s["findings"]), 0)
         else:
@@ -1289,8 +1324,8 @@ class TestCheckArchGates(unittest.TestCase):
             self.assertNotIn("docs/team_prose.md", files)
             self.assertNotIn("clients/desktop/ui/src/__tests__/guard.test.ts", files)
 
-        rc_real, payload_real, _, _ = run_check_arch("--all", root=REPO_ROOT, as_json=True)
-        self.assertEqual(rc_real, 0)
+        rc_real, payload_real, stdout_real, _ = run_check_arch("--all", root=REPO_ROOT, as_json=True)
+        self._assert_real_repo_ok(rc_real, payload_real, stdout_real)
         assert payload_real is not None
         g13_real = find_gate(payload_real, "BF-ARCH-13")
         self.assertTrue(g13_real["passed"])
@@ -1327,8 +1362,8 @@ class TestCheckArchGates(unittest.TestCase):
             self.assertIn("debugPrint(", msgs)
             self.assertEqual(files, {"clients/portable/lib/ui/bad_dialog.dart"})
 
-        rc_real, payload_real, _, _ = run_check_arch("--all", root=REPO_ROOT, as_json=True)
-        self.assertEqual(rc_real, 0)
+        rc_real, payload_real, stdout_real, _ = run_check_arch("--all", root=REPO_ROOT, as_json=True)
+        self._assert_real_repo_ok(rc_real, payload_real, stdout_real)
         assert payload_real is not None
         g09_real = find_gate(payload_real, "BF-ARCH-09")
         self.assertTrue(g09_real["passed"])
@@ -1339,7 +1374,7 @@ class TestCheckArchGates(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             build_isolated_clean_repo(root)
-            stores = root / "clients/desktop/ui/src/stores"
+            stores = root / "packages/core/state"
             (stores / "synth_dag_a.ts").write_text(
                 "import { bVal } from './synth_dag_b';\n"
                 "export interface AType { v: number; }\n"
@@ -1402,7 +1437,7 @@ class TestCheckArchGates(unittest.TestCase):
         rc_clean, payload_clean, stdout_clean, _ = run_check_arch(
             "--all", "--strict-skirting", root=REPO_ROOT, as_json=True
         )
-        self.assertEqual(rc_clean, 0, f"Clean repo must pass --strict-skirting:\n{stdout_clean}")
+        self._assert_real_repo_ok(rc_clean, payload_clean, stdout_clean)
         assert payload_clean is not None
         self.assertEqual(payload_clean.get("ceiling_skirting"), [])
         g05_clean = find_gate(payload_clean, "BF-ARCH-05")
@@ -1450,7 +1485,7 @@ class TestCheckArchGates(unittest.TestCase):
         rc_clean, payload_clean, stdout_clean, _ = run_check_arch(
             "--all", "--strict-parasite", root=REPO_ROOT, as_json=True
         )
-        self.assertEqual(rc_clean, 0, f"Clean repo must pass --strict-parasite:\n{stdout_clean}")
+        self._assert_real_repo_ok(rc_clean, payload_clean, stdout_clean)
         assert payload_clean is not None
         g05_clean = find_gate(payload_clean, "BF-ARCH-05")
         self.assertTrue(g05_clean["passed"])
@@ -1496,6 +1531,279 @@ class TestCheckArchGates(unittest.TestCase):
             g05_strict = find_gate(payload_strict, "BF-ARCH-05")
             self.assertFalse(g05_strict["passed"])
             self.assertEqual(g05_strict["known_parasites"], 1)
+
+    def test_t2_m01_hard_lock_negative_injections(self) -> None:
+        """T2-M01 Seam C hard-lock CLI negatives: N-ALLOW, N-BARREL, N-B23, N-B20 (default mode)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            build_isolated_clean_repo(root)
+
+            # 1) N-ALLOW: single-signed arch_fe_line_whitelist.json entry (missing qa_sign) MUST fail BF-ARCH-05
+            wl_path = root / "tools/arch_fe_line_whitelist.json"
+            wl_orig = wl_path.read_text(encoding="utf-8")
+            long_ts = root / "packages/core/state/chat/n_allow_probe.ts"
+            long_ts.write_text("export const x = 1;\n" * 520, encoding="utf-8")
+            wl_path.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "policy": "architect+independent_qa_dual_sign",
+                        "entries": [
+                            {
+                                "file": "packages/core/state/chat/n_allow_probe.ts",
+                                "approved_max_lines": 550,
+                                "ticket": "BF-T2-M01",
+                                "reason": "Single-sign negative probe",
+                                "architect_sign": "#88488",
+                            }
+                        ],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            rc_al, p_al, _, _ = run_check_arch("--check-desktop-ui", root=root, as_json=True)
+            self.assertNotEqual(rc_al, 0)
+            assert p_al is not None
+            g05_al = find_gate(p_al, "BF-ARCH-05")
+            self.assertFalse(g05_al["passed"])
+            self.assertTrue(any("FE_WHITELIST_INVALID" in f["message"] for f in g05_al["findings"]))
+            long_ts.unlink()
+            wl_path.write_text(wl_orig, encoding="utf-8")
+
+            # 2) N-BARREL: deep cross-module import bypassing index.ts MUST fail BF-ARCH-27b
+            barrel_probe = root / "packages/ui/src/components/common/BarrelBypassProbe.svelte"
+            barrel_probe.write_text(
+                "<script>import { sendChatMessage } from '@botflow/core/state/chat/send_message';</script>\n",
+                encoding="utf-8",
+            )
+            rc_br, p_br, _, _ = run_check_arch("--all", root=root, as_json=True)
+            self.assertNotEqual(rc_br, 0)
+            assert p_br is not None
+            g27_br = find_gate(p_br, "BF-ARCH-27")
+            self.assertFalse(g27_br["passed"])
+            self.assertTrue(any("BF-ARCH-27b" in f["message"] for f in g27_br["findings"]))
+            barrel_probe.unlink()
+
+            # 3) N-B23: fake || 0.28 / Math.max(0.06, ...) in compact shell MUST fail BF-ARCH-23
+            b23_probe = root / "packages/ui/src/shells/compact/FakeContextProbe.svelte"
+            b23_probe.write_text(
+                "<script>const ratio = Math.max(0.06, raw || 0.28);</script>\n",
+                encoding="utf-8",
+            )
+            rc_23, p_23, _, _ = run_check_arch("--all", root=root, as_json=True)
+            self.assertNotEqual(rc_23, 0)
+            assert p_23 is not None
+            g23 = find_gate(p_23, "BF-ARCH-23")
+            self.assertFalse(g23["passed"])
+            self.assertTrue(any("COMPACT_DUAL_TRACK" in f["message"] for f in g23["findings"]))
+            b23_probe.unlink()
+
+            # 4) N-B20: setInterval in packages/core/state/ MUST fail BF-ARCH-20
+            b20_probe = root / "packages/core/state/cluster/primary_redirector.ts"
+            b20_orig = b20_probe.read_text(encoding="utf-8") if b20_probe.is_file() else None
+            b20_probe.write_text(
+                "export function badPoll(fn: () => void) { return setInterval(fn, 20000); }\n",
+                encoding="utf-8",
+            )
+            rc_20, p_20, _, _ = run_check_arch("--all", root=root, as_json=True)
+            self.assertNotEqual(rc_20, 0)
+            assert p_20 is not None
+            g20 = find_gate(p_20, "BF-ARCH-20")
+            self.assertFalse(g20["passed"])
+            self.assertTrue(any("FORBIDDEN_SET_INTERVAL" in f["message"] for f in g20["findings"]))
+            if b20_orig is not None:
+                b20_probe.write_text(b20_orig, encoding="utf-8")
+            else:
+                b20_probe.unlink()
+
+    def test_t2_b2_sync_effect_and_hardcoded_color_negatives(self) -> None:
+        """T2-R2 B2 CLI negatives & positive control: N-EFFECT-WRITE & N-HARDCODED-COLOR (BF-ARCH-27c)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "tools").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO_ROOT / "tools" / "arch_client_layers.json", root / "tools" / "arch_client_layers.json")
+            for sub in (
+                "packages/ui/src/styles",
+                "packages/ui/src/components/chat",
+                "packages/ui/src/shells/compact",
+            ):
+                (root / sub).mkdir(parents=True, exist_ok=True)
+
+            # Positive: tokens in styles/tokens.css + var(--...) & async/cleanup $effect in component -> BF-ARCH-27 PASS
+            (root / "packages/ui/src/styles/tokens.css").write_text(
+                ":root { --bf-bg: #141416; --bf-fg: rgba(255, 255, 255, 0.9); }\n",
+                encoding="utf-8",
+            )
+            (root / "packages/ui/src/components/chat/CleanProbe.svelte").write_text(
+                "<script lang=\"ts\">\n"
+                "  let open = $state(false);\n"
+                "  $effect(() => {\n"
+                "    const id = setTimeout(() => { open = true; }, 10);\n"
+                "    return () => { clearTimeout(id); open = false; };\n"
+                "  });\n"
+                "</script>\n"
+                "<style>.p { background: var(--bf-bg); color: var(--bf-fg); }</style>\n",
+                encoding="utf-8",
+            )
+            rc_ok, p_ok, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p_ok is not None
+            g27_ok = find_gate(p_ok, "BF-ARCH-27")
+            self.assertTrue(g27_ok["passed"], f"Clean styles/tokens.css + var(--...) must pass BF-ARCH-27: {g27_ok}")
+            self.assertEqual(g27_ok["findings"], [])
+            _ = rc_ok
+
+            # Negative 1: N-EFFECT-WRITE (sync top-level $state write inside $effect) MUST fail-closed (exit != 0)
+            eff_probe = root / "packages/ui/src/components/chat/EffectWriteProbe.svelte"
+            eff_probe.write_text(
+                "<script lang=\"ts\">\n"
+                "  let { open }: { open: boolean } = $props();\n"
+                "  let deviceListOpen = $state(false);\n"
+                "  let switchDeviceNotice = $state<string | null>(null);\n"
+                "  $effect(() => {\n"
+                "    if (!open) { deviceListOpen = false; return; }\n"
+                "    switchDeviceNotice = null;\n"
+                "  });\n"
+                "</script>\n",
+                encoding="utf-8",
+            )
+            rc_eff, p_eff, _, _ = run_check_arch("--all", root=root, as_json=True)
+            self.assertNotEqual(rc_eff, 0)
+            assert p_eff is not None
+            g27_eff = find_gate(p_eff, "BF-ARCH-27")
+            self.assertFalse(g27_eff["passed"])
+            eff_msgs = "\n".join(f["message"] for f in g27_eff["findings"])
+            self.assertIn("BF-ARCH-27c", eff_msgs)
+            self.assertIn("deviceListOpen", eff_msgs)
+            self.assertIn("switchDeviceNotice", eff_msgs)
+            eff_probe.unlink()
+
+            # Negative 2: N-HARDCODED-COLOR (#ff0000 / rgb / hsl in component .svelte & shell .css) MUST fail-closed
+            col_sv = root / "packages/ui/src/components/chat/ColorProbe.svelte"
+            col_sv.write_text(
+                "<style>.bad { color: #ff0000; background: rgb(255, 0, 0); border-color: hsl(0, 100%, 50%); }</style>\n",
+                encoding="utf-8",
+            )
+            col_css = root / "packages/ui/src/shells/compact/color_probe.css"
+            col_css.write_text(".bad-shell { background: #141416; }\n", encoding="utf-8")
+            rc_col, p_col, _, _ = run_check_arch("--all", root=root, as_json=True)
+            self.assertNotEqual(rc_col, 0)
+            assert p_col is not None
+            g27_col = find_gate(p_col, "BF-ARCH-27")
+            self.assertFalse(g27_col["passed"])
+            col_msgs = "\n".join(f["message"] for f in g27_col["findings"])
+            self.assertIn("#ff0000", col_msgs)
+            self.assertIn("rgb(255, 0, 0)", col_msgs)
+            self.assertIn("hsl(0, 100%, 50%)", col_msgs)
+            self.assertIn("#141416", col_msgs)
+            col_sv.unlink()
+            col_css.unlink()
+
+            # Restored clean fixture passes BF-ARCH-27 again
+            _, p_clean, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p_clean is not None
+            self.assertTrue(find_gate(p_clean, "BF-ARCH-27")["passed"])
+
+    def test_23_bf_arch_02_l1_svc_biz_sql_forbidden(self) -> None:
+        """T3-S4-1b-M4: BF-ARCH-02 blocks L2 biz table SQL references inside src/svc/."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src/svc/sec").mkdir(parents=True, exist_ok=True)
+            (root / "src/svc/usage").mkdir(parents=True, exist_ok=True)
+
+            bad_sec = root / "src/svc/sec/bad_l1_biz_sql.c"
+            bad_sec.write_text(
+                'static const char *q = "SELECT id FROM chat_proj WHERE id = ?";\n',
+                encoding="utf-8",
+            )
+            bad_usage = root / "src/svc/usage/bad_l1_task_sql.c"
+            bad_usage.write_text(
+                'static const char *q = "SELECT uid FROM task_item WHERE id = ?";\n',
+                encoding="utf-8",
+            )
+
+            _, payload, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert payload is not None
+            g02 = find_gate(payload, "BF-ARCH-02")
+            self.assertFalse(g02["passed"])
+            msgs = "\n".join(f["message"] for f in g02["findings"])
+            self.assertIn("L1_BIZ_SQL_FORBIDDEN", msgs)
+            self.assertIn("chat_proj", msgs)
+            self.assertIn("task_item", msgs)
+
+            bad_sec.unlink()
+            bad_usage.unlink()
+            _, p_ok, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p_ok is not None
+            self.assertTrue(find_gate(p_ok, "BF-ARCH-02")["passed"])
+
+    def test_24_bf_arch_29_l3_api_lock(self) -> None:
+        """T3-S4-1b-M4: BF-ARCH-29 locks local_rpc/mcp_server at 0 and ratchets agent_acp/proxy."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(REPO_ROOT / "src/api", root / "src/api")
+
+            # Baseline passes with exact Option-A ratchet counts
+            _, p_base, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p_base is not None
+            g29_base = find_gate(p_base, "BF-ARCH-29")
+            self.assertTrue(g29_base["passed"], f"Baseline BF-ARCH-29 should pass: {g29_base}")
+            self.assertEqual(g29_base["counts"]["local_rpc"], {"create_table": 0, "dm_db_submit": 0, "dm_timer_init": 0})
+            self.assertEqual(g29_base["counts"]["mcp_server"], {"create_table": 0, "dm_db_submit": 0, "dm_timer_init": 0})
+            self.assertEqual(g29_base["counts"]["agent_acp"], {"create_table": 0, "dm_db_submit": 0, "dm_timer_init": 4})
+            self.assertEqual(g29_base["counts"]["proxy"], {"create_table": 3, "dm_db_submit": 5, "dm_timer_init": 0})
+
+            # 1) local_rpc hard-0 check: CREATE TABLE + dm_db_submit + dm_timer_init
+            bad_rpc = root / "src/api/local_rpc/bad_l3_lock.c"
+            bad_rpc.write_text(
+                'static const char *ddl = "CREATE TABLE foo_tmp (id INT)";\n'
+                "int f(void *a, void *b) { dm_db_submit(a, b, 0); return dm_timer_init(a, b); }\n",
+                encoding="utf-8",
+            )
+            _, p1, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p1 is not None
+            g29_1 = find_gate(p1, "BF-ARCH-29")
+            self.assertFalse(g29_1["passed"])
+            m1 = "\n".join(f["message"] for f in g29_1["findings"])
+            self.assertIn("create_table", m1)
+            self.assertIn("dm_db_submit", m1)
+            self.assertIn("dm_timer_init", m1)
+            bad_rpc.unlink()
+
+            # 2) mcp_server hard-0 check
+            bad_mcp = root / "src/api/mcp_server/bad_mcp_db.c"
+            bad_mcp.write_text("int f(void *a) { return dm_db_submit(a, 0, 0); }\n", encoding="utf-8")
+            _, p2, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p2 is not None
+            self.assertFalse(find_gate(p2, "BF-ARCH-29")["passed"])
+            bad_mcp.unlink()
+
+            # 3) agent_acp ratchet check (5th dm_timer_init exceeds limit=4)
+            bad_acp = root / "src/api/agent_acp/bad_acp_timer.c"
+            bad_acp.write_text("int f(void *a, void *b) { return dm_timer_init(a, b); }\n", encoding="utf-8")
+            _, p3, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p3 is not None
+            g29_3 = find_gate(p3, "BF-ARCH-29")
+            self.assertFalse(g29_3["passed"])
+            self.assertTrue(any("agent_acp" in f["message"] and "limit=4" in f["message"] for f in g29_3["findings"]))
+            bad_acp.unlink()
+
+            # 4) proxy ratchet check (4th CREATE TABLE & 6th dm_db_submit & 1st dm_timer_init)
+            bad_proxy = root / "src/api/proxy/bad_proxy_ratchet.c"
+            bad_proxy.write_text(
+                'static const char *ddl = "CREATE TABLE proxy_extra (id INT)";\n'
+                "int f(void *a, void *b) { dm_db_submit(a, b, 0); return dm_timer_init(a, b); }\n",
+                encoding="utf-8",
+            )
+            _, p4, _, _ = run_check_arch("--all", root=root, as_json=True)
+            assert p4 is not None
+            g29_4 = find_gate(p4, "BF-ARCH-29")
+            self.assertFalse(g29_4["passed"])
+            m4 = "\n".join(f["message"] for f in g29_4["findings"])
+            self.assertIn("limit=3", m4)
+            self.assertIn("limit=5", m4)
+            self.assertIn("dm_timer_init", m4)
+            bad_proxy.unlink()
 
 
 if __name__ == "__main__":

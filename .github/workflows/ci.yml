@@ -25,15 +25,6 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Run schema, architecture, OSS export & redline gates
-        run: |
-          python3 --version
-          node --version
-          python3 tools/gen_schema.py --check
-          python3 tools/check_arch.py --all
-          python3 tools/export_oss.py --dry-run --verify
-          python3 tools/verify/gate3_artifact_redlines.py --repo . --mode precommit --scan-secrets
-
       - name: Enable pnpm
         run: |
           PNPM_VER="$(pnpm --version 2>/dev/null || true)"
@@ -53,21 +44,38 @@ jobs:
             exit 1
           fi
 
-      - name: Verify Desktop Shell (typecheck, build, test)
-        working-directory: clients/desktop/shell
+      - name: Install Frontend Workspace Dependencies
         run: |
           pnpm install --frozen-lockfile
+
+      - name: Verify Shared Core (typecheck, test)
+        working-directory: packages/core
+        run: |
+          pnpm run typecheck
+          pnpm test
+
+      - name: Verify Shared UI (typecheck, build, test)
+        working-directory: packages/ui
+        run: |
           pnpm run typecheck
           pnpm run build
           pnpm test
 
-      - name: Verify Desktop UI (typecheck, build, test)
-        working-directory: clients/desktop/ui
+      - name: Verify Desktop Shell (typecheck, build, test)
+        working-directory: clients/desktop/shell
         run: |
-          pnpm install --frozen-lockfile
           pnpm run typecheck
           pnpm run build
           pnpm test
+
+      - name: Run schema, architecture, OSS export & redline gates
+        run: |
+          python3 --version
+          node --version
+          python3 tools/gen_schema.py --check
+          python3 tools/check_arch.py --all
+          python3 tools/export_oss.py --dry-run --verify
+          python3 tools/verify/gate3_artifact_redlines.py --repo . --mode precommit --scan-secrets
 
   core-linux:
     name: C11 Core & CLI (Linux x64)

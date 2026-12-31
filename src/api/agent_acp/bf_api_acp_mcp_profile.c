@@ -9,6 +9,7 @@
 
 #include "bf_api_acp_priv.h"
 #include "biz/workspace/bf_biz_workspace.h"
+#include "common/bf_common_util.h"
 
 #include <dm/fs_util.h>
 #include <dm/json.h>
@@ -38,37 +39,6 @@ typedef struct bf_acp_ui_pref_ctx
 } bf_acp_ui_pref_ctx_st;
 
 static bf_acp_proj_prof_ent_st g_astProjProfCache[BF_ACP_MCP_PROF_CACHE_MAX];
-
-static bool_t bf_acp__prof_icontains(dm_in const char *pcHay, dm_in const char *pcNeedle)
-{
-  size_t uNLen = 0u;
-  size_t uI = 0u;
-
-  if ((NULL == pcHay) || (NULL == pcNeedle) || ('\0' == pcNeedle[0]))
-  {
-    return DM_FALSE;
-  }
-  uNLen = strlen(pcNeedle);
-  for (; '\0' != *pcHay; pcHay++)
-  {
-    for (uI = 0u; uI < uNLen; uI++)
-    {
-      if ('\0' == pcHay[uI])
-      {
-        return DM_FALSE;
-      }
-      if (tolower((unsigned char)pcHay[uI]) != tolower((unsigned char)pcNeedle[uI]))
-      {
-        break;
-      }
-    }
-    if (uI == uNLen)
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
-}
 
 static bool_t bf_acp__prof_normalize(dm_in const char *pcRaw, dm_out char *pcOut, dm_in size_t uCap)
 {
@@ -298,7 +268,7 @@ static bool_t bf_acp__mcp_is_heavy_creative(dm_in const char *pcName)
 
   for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(s_apcHeavy); u32I++)
   {
-    if (DM_TRUE == bf_acp__prof_icontains(pcName, s_apcHeavy[u32I]))
+    if (DM_TRUE == bf_contains_ci(pcName, s_apcHeavy[u32I]))
     {
       return DM_TRUE;
     }
@@ -314,7 +284,7 @@ static bool_t bf_acp__mcp_is_qa_ui_allowed(dm_in const char *pcName)
 
   for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(s_apcQaUi); u32I++)
   {
-    if (DM_TRUE == bf_acp__prof_icontains(pcName, s_apcQaUi[u32I]))
+    if (DM_TRUE == bf_contains_ci(pcName, s_apcQaUi[u32I]))
     {
       return DM_TRUE;
     }
@@ -324,17 +294,12 @@ static bool_t bf_acp__mcp_is_qa_ui_allowed(dm_in const char *pcName)
 
 static bool_t bf_acp__mcp_profile_blocks_name(dm_in const char *pcProfile, dm_in const char *pcName)
 {
-  if ((NULL == pcName) || ('\0' == pcName[0]) ||
-      (DM_TRUE == bf_acp__prof_icontains(pcName, "botflow")))
+  if ((NULL == pcName) || ('\0' == pcName[0]) || (DM_TRUE == bf_contains_ci(pcName, "botflow")))
   {
     return DM_FALSE;
   }
   if ((NULL == pcProfile) || (0 == strcmp(pcProfile, "all")) ||
       (0 == strcmp(pcProfile, "creative")))
-  {
-    return DM_FALSE;
-  }
-  if (DM_TRUE == bf_acp__prof_icontains(pcName, "dao"))
   {
     return DM_FALSE;
   }
@@ -364,6 +329,10 @@ bool_t bf_acp__mcp_profile_allows_asset(dm_in const bf_acp_slot_st *pstSlot,
   if ((NULL == pstSlot) || (NULL == pstAsset) || (NULL == pcMcpName))
   {
     return DM_TRUE;
+  }
+  if (DM_TRUE == bf_acp__mcp_bind_has_declarative(pstSlot))
+  {
+    return bf_acp__mcp_bind_allows_name(pstSlot, pcMcpName);
   }
   if (pstAsset->u32AssignCount > 0u)
   {
@@ -421,28 +390,24 @@ static bool_t bf_acp__codex_name_seen(dm_in const char aacSeen[BF_ACP_CMD_ARGS_M
 
 static bool_t bf_acp__codex_toml_read(dm_out char **ppcTomlOut, dm_out size_t *puLenOut)
 {
-  const char *pcBase = getenv("CODEX_HOME");
+  char acEnv[512];
   char acTomlPath[640];
   int iTomlN = -1;
 
   *ppcTomlOut = NULL;
   *puLenOut = 0u;
-  if ((NULL != pcBase) && ('\0' != pcBase[0]))
+  if (DM_TRUE == bf_env_get("CODEX_HOME", acEnv, sizeof(acEnv)))
   {
-    iTomlN = snprintf(acTomlPath, sizeof(acTomlPath), "%s/config.toml", pcBase);
+    iTomlN = snprintf(acTomlPath, sizeof(acTomlPath), "%s/config.toml", acEnv);
   }
   else
   {
-    const char *pcHome = getenv("HOME");
-    if ((NULL == pcHome) || ('\0' == pcHome[0]))
-    {
-      pcHome = getenv("USERPROFILE");
-    }
-    if ((NULL == pcHome) || ('\0' == pcHome[0]))
+    if ((DM_TRUE != bf_env_get("HOME", acEnv, sizeof(acEnv))) &&
+        (DM_TRUE != bf_env_get("USERPROFILE", acEnv, sizeof(acEnv))))
     {
       return DM_FALSE;
     }
-    iTomlN = snprintf(acTomlPath, sizeof(acTomlPath), "%s/.codex/config.toml", pcHome);
+    iTomlN = snprintf(acTomlPath, sizeof(acTomlPath), "%s/.codex/config.toml", acEnv);
   }
   if ((iTomlN < 0) || ((size_t)iTomlN >= sizeof(acTomlPath)))
   {
@@ -555,6 +520,7 @@ int bf_acp__mcp_profile_append_codex_thread_disables(dm_io char **ppcBuf, dm_io 
 {
   const char *pcProf =
       ((NULL != pstSlot) && ('\0' != pstSlot->acMcpProfile[0])) ? pstSlot->acMcpProfile : "code";
+  bool_t bHasDecl = bf_acp__mcp_bind_has_declarative(pstSlot);
   char aacSeen[BF_ACP_CMD_ARGS_MAX][96];
   uint32 u32SeenCnt = 0u;
   char *pcToml = NULL;
@@ -567,7 +533,7 @@ int bf_acp__mcp_profile_append_codex_thread_disables(dm_io char **ppcBuf, dm_io 
   {
     return DM_OK;
   }
-  if ((0 == strcmp(pcProf, "all")) || (0 == strcmp(pcProf, "creative")))
+  if ((DM_FALSE == bHasDecl) && ((0 == strcmp(pcProf, "all")) || (0 == strcmp(pcProf, "creative"))))
   {
     return DM_OK;
   }
@@ -580,9 +546,16 @@ int bf_acp__mcp_profile_append_codex_thread_disables(dm_io char **ppcBuf, dm_io 
   {
     const char *pcNl = strchr(pcLine, '\n');
     char acName[96];
+    bool_t bBlocked = DM_FALSE;
     if ((DM_TRUE == bf_acp__codex_parse_server_header(pcLine, pcNl, acName, sizeof(acName))) &&
-        (DM_FALSE == bf_acp__codex_name_seen(aacSeen, u32SeenCnt, acName)) &&
-        (DM_TRUE == bf_acp__mcp_profile_blocks_name(pcProf, acName)) &&
+        (DM_FALSE == bf_acp__codex_name_seen(aacSeen, u32SeenCnt, acName)))
+    {
+      bBlocked = (DM_TRUE == bHasDecl)
+                     ? ((0 != strcmp(acName, "botflow")) &&
+                        (DM_FALSE == bf_acp__mcp_bind_allows_name(pstSlot, acName)))
+                     : bf_acp__mcp_profile_blocks_name(pcProf, acName);
+    }
+    if ((DM_TRUE == bBlocked) &&
         (DM_FALSE == bf_acp__codex_json_has_top_key(*ppcBuf, *puLen, acName)))
     {
       if (u32SeenCnt < BF_ACP_CMD_ARGS_MAX)
@@ -618,6 +591,7 @@ uint32 bf_acp__mcp_profile_append_launch_args(dm_in const char *pcVendor,
                                               dm_io char aacArgs[BF_ACP_CMD_ARGS_MAX][256],
                                               dm_in uint32 u32CurCnt)
 {
+  char acEnvDataDir[512];
   const char *pcDataDir =
       ((NULL != pcDataDirOpt) && ('\0' != pcDataDirOpt[0])) ? pcDataDirOpt : g_stAcpMgr.acDataDir;
 
@@ -626,9 +600,12 @@ uint32 bf_acp__mcp_profile_append_launch_args(dm_in const char *pcVendor,
   {
     return u32CurCnt;
   }
-  if ((NULL == pcDataDir) || ('\0' == pcDataDir[0]))
+  if (((NULL == pcDataDir) || ('\0' == pcDataDir[0])) && (DM_TRUE != g_stAcpMgr.bInited))
   {
-    pcDataDir = getenv("BOTFLOW_DATA_DIR");
+    if (DM_TRUE == bf_env_get("BOTFLOW_DATA_DIR", acEnvDataDir, sizeof(acEnvDataDir)))
+    {
+      pcDataDir = acEnvDataDir;
+    }
   }
   if ((NULL == pcDataDir) || ('\0' == pcDataDir[0]))
   {

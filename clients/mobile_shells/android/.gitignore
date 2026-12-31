@@ -1,0 +1,9 @@
+.gradle/
+.cxx/
+build/
+app/build/
+app/.cxx/
+local.properties
+app/src/main/assets/desktop_ui/
+*.iml
+.idea/

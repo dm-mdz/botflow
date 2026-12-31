@@ -1170,13 +1170,14 @@ void bf_acp__steer_maybe_split_before_thought(dm_io bf_acp_slot_st *pstSlot,
     char acReset[512];
     int iN = snprintf(
         acReset, sizeof(acReset),
-        "{\"kind\":\"turn_segment_reset\",\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,"
-        "\"turn_uid\":\"%s\",\"flushed_msg_id\":%lld,\"flushed_kind\":\"segment\","
-        "\"next_msg_id\":0,\"next_conv_seq\":0}",
+        "{\"event\":\"turn_snapshot\",\"reason\":\"segment_reset\",\"phase\":\"thinking\","
+        "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"turn_uid\":\"%s\","
+        "\"flushed_msg_id\":%lld,\"flushed_kind\":\"segment\",\"next_msg_id\":0,"
+        "\"next_conv_seq\":0,\"server_now_ms\":%lld}",
         (long long)pstRun->i64ConvID, (long long)pstRun->i64BotID, (long long)pstRun->i64TurnID,
-        pstRun->acTurnUID, (long long)i64OldMsgID);
+        pstRun->acTurnUID, (long long)i64OldMsgID, (long long)bf_now_utc_ms());
     if ((iN > 0) && ((size_t)iN < sizeof(acReset)))
-      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn.segment_reset", acReset, (uint32)iN);
+      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn_snapshot", acReset, (uint32)iN);
   }
   pstRun->u32SteerSplitBudget--;
   bf_acp__reset_runner_segment_bufs(pstRun, pstSlot, DM_FALSE);

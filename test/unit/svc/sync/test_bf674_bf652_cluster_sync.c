@@ -14,6 +14,7 @@
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "api/local_rpc/bf_rpc_priv.h"
@@ -737,8 +738,8 @@ static int test_tc_bf652_01_decision_and_todo_sync(void)
 
 int main(void)
 {
-  const char *pcDir = "/tmp/bf_test_bf674_bf652_sync";
-  char acDbPath[256];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDbPath[BF_TEST_DB_PATH_CAP + 64u];
   bf_svc_push_hooks_st stPushHooks;
   bf_svc_sync_opt_st stSyncOpt;
   dm_db_st *pstDb = NULL;
@@ -750,9 +751,8 @@ int main(void)
   (void)dm_log_init(NULL, "test_bf674_652", DM_LOG_LEVEL_WARN, 0, 0);
   dm_log_set_console(0);
 
-  (void)dm_fs_rm_rf(pcDir);
-  T674_CHECK(DM_OK == dm_fs_mkdir_p(pcDir, 0700));
-  (void)snprintf(acDbPath, sizeof(acDbPath), "%s/bf674_652.db", pcDir);
+  T674_CHECK(DM_OK == bf_test_db_fixture_make_dir("bf674_652", acDir, sizeof(acDir)));
+  (void)snprintf(acDbPath, sizeof(acDbPath), "%s/bf674_652.db", acDir);
 
   dm_set_init_phase(DM_TRUE);
   T674_CHECK(DM_OK == dm_db_open(acDbPath));
@@ -803,7 +803,7 @@ int main(void)
   dm_db_close();
   t674__drain_loop();
   (void)dm_loop_close(dm_default_loop());
-  (void)dm_fs_rm_rf(pcDir);
+  (void)dm_fs_rm_rf(acDir);
   dm_log_close();
 
   if (0 != iRc)

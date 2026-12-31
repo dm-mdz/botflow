@@ -19,11 +19,13 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
 #include <dm/link_http.h>
 #include <dm/mem.h>
+#include "../../common/bf_test_vault_helper.h"
 
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/mcp_server/bf_api_mcp.h"
@@ -271,6 +273,50 @@ static int http_post_mcp(dm_in uint16 u16Port, dm_in const char *pcTok, dm_in co
   return iRc;
 }
 
+static void auto_deny_vault_card_cb(dm_io dm_timer_st *pstT)
+{
+  bf_sec_todo_item_st astTodos[8];
+  uint32 u32Cnt = 0u;
+  uint32 u32I = 0u;
+
+  (void)pstT;
+  memset(astTodos, 0, sizeof(astTodos));
+  if (DM_OK == gate_todo_list(0, "pending", astTodos, 8u, &u32Cnt))
+  {
+    for (u32I = 0u; u32I < u32Cnt; u32I++)
+    {
+      if (0 == strcmp(astTodos[u32I].acKind, "vault_grant_card"))
+      {
+        bf_sec_todo_cas_ans_st stAns;
+        memset(&stAns, 0, sizeof(stAns));
+        stAns.pcTodoID = astTodos[u32I].acTodoID;
+        stAns.pcAction = "deny";
+        stAns.pcAnswerJson = "{\"action\":\"deny\"}";
+        stAns.pcNote = "test_deny";
+        stAns.bIsHuman = DM_TRUE;
+        (void)gate_todo_answer_cas(&stAns);
+      }
+    }
+  }
+}
+
+static int http_post_mcp_auto_deny(dm_in uint16 u16Port, dm_in const char *pcTok,
+                                   dm_in const char *pcBody, dm_out int *piStatusOut,
+                                   dm_out char *pcRespOut, dm_in size_t uRespCap)
+{
+  dm_timer_st stDenyT;
+  int iRc = DM_OK;
+
+  (void)dm_timer_init(dm_default_loop(), &stDenyT);
+  (void)dm_timer_start(&stDenyT, auto_deny_vault_card_cb, 40u, 40u);
+  iRc = http_post_mcp(u16Port, pcTok, pcBody, piStatusOut, pcRespOut, uRespCap);
+  (void)dm_timer_stop(&stDenyT);
+  if (!dm_is_closing((dm_handle_st *)&stDenyT))
+    dm_close((dm_handle_st *)&stDenyT, cli_on_close);
+  (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+  return iRc;
+}
+
 static void stop_timer_cb(dm_io dm_timer_st *pstT)
 {
   (void)pstT;
@@ -495,8 +541,7 @@ static int test_migration_v13(void)
   ASSERT_EQ(bf_chat__legacy_role_prompt_had_vault_tag("<mcp_tools:vault"), DM_FALSE);
 
   dm_set_init_phase(DM_TRUE);
-  snprintf(acDir, sizeof(acDir), "/tmp/bf715_mig13_%llu", (unsigned long long)dm_hrtime());
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf715_mig13", acDir, sizeof(acDir)), DM_OK);
   snprintf(acDbPath, sizeof(acDbPath), "%s/mig13.db", acDir);
   ASSERT_EQ(dm_db_open(acDbPath), DM_OK);
   pstDb = dm_db_init_handle();
@@ -599,7 +644,7 @@ static int test_full_stack_vault_perm(void)
   memset(&g_stE, 0, sizeof(g_stE));
   g_stE.u64FakeMonoMs = 100000ull;
   dm_set_init_phase(DM_TRUE);
-  snprintf(acDir, sizeof(acDir), "/tmp/bf715_full_%llu", (unsigned long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf715_full", acDir, sizeof(acDir)), DM_OK);
   snprintf(acWorkDir, sizeof(acWorkDir), "%s/ws", acDir);
   ASSERT_EQ(dm_fs_mkdir_p(acWorkDir, 0700), DM_OK);
   snprintf(acDbPath, sizeof(acDbPath), "%s/core.db", acDir);
@@ -614,6 +659,7 @@ static int test_full_stack_vault_perm(void)
   stSecHooks.pcDataDir = acDir;
   stSecHooks.bIsolatedSecrets = DM_TRUE;
   ASSERT_EQ(bf_svc_sec_init(&stSecHooks), DM_OK);
+  ASSERT_EQ(bf_test_vault_unlock(acDir), DM_OK);
 
   memset(&stWsHooks, 0, sizeof(stWsHooks));
   stWsHooks.pcLocalDeviceID = "local";
@@ -778,7 +824,7 @@ static int test_full_stack_vault_perm(void)
   memset(&stTermReq, 0, sizeof(stTermReq));
   memset(&stTermInfo, 0, sizeof(stTermInfo));
   stTermReq.i64ProjID = g_stE.i64ProjID;
-  stTermReq.pcProgram = "/bin/cat";
+  stTermReq.pcProgram = (0 == strcmp(dm_os_platform_tag(), "windows")) ? "cmd.exe" : "/bin/cat";
   stTermReq.pcCwd = acWorkDir;
   stTermReq.u16Cols = 80u;
   stTermReq.u16Rows = 24u;
@@ -786,41 +832,35 @@ static int test_full_stack_vault_perm(void)
   ASSERT_EQ(bf_biz_tool_term_open(&stTermReq, &stTermInfo), DM_OK);
   ASSERT_TRUE(stTermInfo.u32TermID > 0u);
 
-  /* Case 3a: mask=0 (Worker with <mcp_profile:all><mcp_tools:vault> AND Director!) */
+  /* Case 3a: BF-750 mask=0 -> vault_list is CORE metadata-only (0 plaintext), fill tools gated by
+   * runtime vault_grant_card (human deny -> 403 + vault_fill_denied audit) */
   ASSERT_EQ(http_post_mcp(u16Port, acTokWorker,
                           "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}",
                           &iHttp, acResp, sizeof(acResp)),
             DM_OK);
   ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_sec_vault_list\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_sec_request_credential\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_tool_term_write_secret\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_browser_autofill\""));
+  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_sec_vault_list\""));
+  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_sec_vault_run\""));
+  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_tool_term_write_secret\""));
+  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_browser_autofill\""));
 
-  /* Director with mask=0 MUST ALSO have 0 vault tools & 403 on direct calls! */
-  ASSERT_EQ(http_post_mcp(u16Port, acTokDir,
-                          "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}",
-                          &iHttp, acResp, sizeof(acResp)),
-            DM_OK);
-  ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_sec_vault_list\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_tool_term_write_secret\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_browser_autofill\""));
-
+  /* Director with mask=0 gets metadata-only vault_list (0 plaintext), runtime card on fill */
   ASSERT_EQ(http_post_mcp(u16Port, acTokDir,
                           "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\","
                           "\"params\":{\"name\":\"botflow_sec_vault_list\",\"arguments\":{}}}",
                           &iHttp, acResp, sizeof(acResp)),
             DM_OK);
-  ASSERT_EQ(iHttp, 403);
-  ASSERT_TRUE(count_audit_rows("vault_fill_denied", g_stE.i64DirBot) >= 1);
+  ASSERT_EQ(iHttp, 200);
+  ASSERT_TRUE(NULL != strstr(acResp, acRefID));
+  ASSERT_TRUE(NULL == strstr(acResp, g_pcSecretPlain));
 
   snprintf(acReq, sizeof(acReq),
            "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\","
            "\"params\":{\"name\":\"botflow_tool_term_write_secret\","
            "\"arguments\":{\"term_id\":%u,\"ref_id\":\"%s\"}}}",
            (unsigned)stTermInfo.u32TermID, acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
+  ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
+            DM_OK);
   ASSERT_EQ(iHttp, 403);
 
   snprintf(acReq, sizeof(acReq),
@@ -828,24 +868,16 @@ static int test_full_stack_vault_perm(void)
            "\"params\":{\"name\":\"botflow_browser_autofill\","
            "\"arguments\":{\"expected_origin\":\"https://example.com\",\"ref_id\":\"%s\"}}}",
            acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
+  ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
+            DM_OK);
   ASSERT_EQ(iHttp, 403);
   ASSERT_TRUE(count_audit_rows("vault_fill_denied", g_stE.i64WorkerBot) >= 2);
 
-  /* Case 3b: mask=1 (TERM only) */
+  /* Case 3b (S1226-200321): legacy vault_fill_mask=1/2/3 MUST NOT bypass runtime approval cards;
+   * role-agnostic 30m lease via vault_grant_card governs access instead (0 plaintext). */
   snprintf(acReq, sizeof(acReq), "{\"id\":%lld,\"vault_fill_mask\":1}",
            (long long)g_stE.i64WorkerBot);
   ASSERT_EQ(call_local_rpc(BF_RPC_CHAT_BOT_UPDATE, acReq), DM_OK);
-
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker,
-                          "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"tools/list\",\"params\":{}}",
-                          &iHttp, acResp, sizeof(acResp)),
-            DM_OK);
-  ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_sec_vault_list\""));
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_sec_request_credential\""));
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_tool_term_write_secret\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_browser_autofill\""));
 
   ASSERT_EQ(http_post_mcp(u16Port, acTokWorker,
                           "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\","
@@ -861,64 +893,76 @@ static int test_full_stack_vault_perm(void)
            "\"params\":{\"name\":\"botflow_tool_term_write_secret\","
            "\"arguments\":{\"term_id\":%u,\"ref_id\":\"%s\"}}}",
            (unsigned)stTermInfo.u32TermID, acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
-  ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL == strstr(acResp, g_pcSecretPlain));
-  ASSERT_TRUE(count_audit_rows("vault_term_fill", g_stE.i64WorkerBot) >= 1);
+  ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
+            DM_OK);
+  ASSERT_EQ(iHttp, 403);
 
   snprintf(acReq, sizeof(acReq),
            "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"tools/call\","
            "\"params\":{\"name\":\"botflow_browser_autofill\","
            "\"arguments\":{\"expected_origin\":\"https://example.com\",\"ref_id\":\"%s\"}}}",
            acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
-  ASSERT_EQ(iHttp, 403);
-
-  /* Case 3c: mask=2 (BROWSER only) */
-  snprintf(acReq, sizeof(acReq), "{\"id\":%lld,\"vault_fill_mask\":2}",
-           (long long)g_stE.i64WorkerBot);
-  ASSERT_EQ(call_local_rpc(BF_RPC_CHAT_BOT_UPDATE, acReq), DM_OK);
-
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker,
-                          "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/list\",\"params\":{}}",
-                          &iHttp, acResp, sizeof(acResp)),
+  ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
             DM_OK);
-  ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_sec_vault_list\""));
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_sec_request_credential\""));
-  ASSERT_TRUE(NULL == strstr(acResp, "\"botflow_tool_term_write_secret\""));
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_browser_autofill\""));
-
-  snprintf(acReq, sizeof(acReq),
-           "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\","
-           "\"params\":{\"name\":\"botflow_browser_autofill\","
-           "\"arguments\":{\"expected_origin\":\"https://example.com\",\"ref_id\":\"%s\"}}}",
-           acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
-  ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL == strstr(acResp, g_pcSecretPlain));
-  ASSERT_TRUE(count_audit_rows("vault_browser_fill", g_stE.i64WorkerBot) >= 1);
-
-  snprintf(acReq, sizeof(acReq),
-           "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\","
-           "\"params\":{\"name\":\"botflow_tool_term_write_secret\","
-           "\"arguments\":{\"term_id\":%u,\"ref_id\":\"%s\"}}}",
-           (unsigned)stTermInfo.u32TermID, acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
   ASSERT_EQ(iHttp, 403);
 
-  /* Case 3d: mask=3 (ALL) + immediate revoke to 0 */
+  /* Case 3c (S1226-200321): mask=3 STILL requires 30m lease; grant 30m lease -> 0-popup pass */
   snprintf(acReq, sizeof(acReq), "{\"id\":%lld,\"vault_fill_mask\":3}",
            (long long)g_stE.i64WorkerBot);
   ASSERT_EQ(call_local_rpc(BF_RPC_CHAT_BOT_UPDATE, acReq), DM_OK);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker,
-                          "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"tools/list\",\"params\":{}}",
-                          &iHttp, acResp, sizeof(acResp)),
+  snprintf(acReq, sizeof(acReq),
+           "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"tools/call\","
+           "\"params\":{\"name\":\"botflow_browser_autofill\","
+           "\"arguments\":{\"expected_origin\":\"https://example.com\",\"ref_id\":\"%s\"}}}",
+           acRefID);
+  ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
             DM_OK);
-  ASSERT_EQ(iHttp, 200);
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_tool_term_write_secret\""));
-  ASSERT_TRUE(NULL != strstr(acResp, "\"botflow_browser_autofill\""));
+  ASSERT_EQ(iHttp, 403);
+  {
+    bf_sec_vault_grant_req_st stGR;
+    char acGid[65];
+    char acBrowserGid[65];
+    memset(&stGR, 0, sizeof(stGR));
+    stGR.pcRefID = acRefID;
+    stGR.i64BotID = g_stE.i64WorkerBot;
+    stGR.pcUsageKind = "*";
+    stGR.pcScopePattern = "*";
+    stGR.pcMode = "lease";
+    ASSERT_EQ(gate_vault_grant_set(&stGR, acGid, sizeof(acGid)), DM_OK);
+    /* GAP-SEC-01: wildcard '*' grant must NOT authorize browser_autofill -> prompts & deny=403 */
+    snprintf(acReq, sizeof(acReq),
+             "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"tools/call\","
+             "\"params\":{\"name\":\"botflow_browser_autofill\","
+             "\"arguments\":{\"expected_origin\":\"https://example.com\",\"ref_id\":\"%s\"}}}",
+             acRefID);
+    ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iHttp, 403);
 
+    /* Concrete origin browser_autofill 30m lease -> 0-popup pass */
+    stGR.pcUsageKind = "browser_autofill";
+    stGR.pcScopePattern = "https://example.com";
+    ASSERT_EQ(gate_vault_grant_set(&stGR, acBrowserGid, sizeof(acBrowserGid)), DM_OK);
+    ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
+    ASSERT_EQ(iHttp, 200);
+    ASSERT_TRUE(NULL == strstr(acResp, g_pcSecretPlain));
+    ASSERT_TRUE(count_audit_rows("vault_browser_fill", g_stE.i64WorkerBot) >= 1);
+
+    snprintf(acReq, sizeof(acReq),
+             "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\","
+             "\"params\":{\"name\":\"botflow_tool_term_write_secret\","
+             "\"arguments\":{\"term_id\":%u,\"ref_id\":\"%s\"}}}",
+             (unsigned)stTermInfo.u32TermID, acRefID);
+    ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
+    ASSERT_EQ(iHttp, 200);
+    ASSERT_TRUE(NULL == strstr(acResp, g_pcSecretPlain));
+    ASSERT_TRUE(count_audit_rows("vault_term_fill", g_stE.i64WorkerBot) >= 1);
+
+    ASSERT_EQ(gate_vault_grant_revoke(acBrowserGid), DM_OK);
+    ASSERT_EQ(gate_vault_grant_revoke(acGid), DM_OK);
+  }
+
+  /* Case 3d: after lease revoke (even with mask=3 or 0), autofill prompts & deny -> 403 */
   snprintf(acReq, sizeof(acReq), "{\"id\":%lld,\"vault_fill_mask\":0}",
            (long long)g_stE.i64WorkerBot);
   ASSERT_EQ(call_local_rpc(BF_RPC_CHAT_BOT_UPDATE, acReq), DM_OK);
@@ -927,10 +971,11 @@ static int test_full_stack_vault_perm(void)
            "\"params\":{\"name\":\"botflow_browser_autofill\","
            "\"arguments\":{\"expected_origin\":\"https://example.com\",\"ref_id\":\"%s\"}}}",
            acRefID);
-  ASSERT_EQ(http_post_mcp(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)), DM_OK);
+  ASSERT_EQ(http_post_mcp_auto_deny(u16Port, acTokWorker, acReq, &iHttp, acResp, sizeof(acResp)),
+            DM_OK);
   ASSERT_EQ(iHttp, 403);
-  printf("  [PASS] Case 3: All 4 mask states (0/1/2/3) + Director fail-closed + 0 plaintext + M4 "
-         "audit\n");
+  printf("  [PASS] Case 3: S1226-200321 role-agnostic 30m lease (no static mask bypass) + 0 "
+         "plaintext + M4 audit\n");
 
   /* Case 4: Strict MCP no-write 403 on bot_create / bot_update / worker_spawn */
   ASSERT_EQ(http_post_mcp(u16Port, acTokDir,
@@ -1016,6 +1061,7 @@ static int test_full_stack_vault_perm(void)
   bf_biz_chat_fini();
   bf_biz_workspace_fini();
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   bf_svc_push_fini();
   bf_svc_sched_fini();
   dm_link_fini();

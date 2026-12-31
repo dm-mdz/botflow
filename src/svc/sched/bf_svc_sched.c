@@ -16,6 +16,7 @@
 #include "common/bf_dfx_log.h"
 #include <dm/mem.h>
 
+#include <stdatomic.h>
 #include <string.h>
 
 /* ============================ 模块错误码与常量 ============================ */
@@ -78,6 +79,7 @@ typedef struct bf__sched_cd_ent
 
 typedef struct bf__sched_cd_job
 {
+  uint32 u32Epoch;
   char acKey[BF_SCHED_KEY_CAP];
   int64 i64ExpireMs;
   int64 i64UpdatedMs;
@@ -98,6 +100,7 @@ typedef struct bf__sched_mgr
 } bf__sched_mgr_st;
 
 static bf__sched_mgr_st g_stSched;
+static _Atomic uint32 g_u32SchedEpoch = 1u;
 
 /* ============================ 时间与共享单定时器 ============================ */
 
@@ -378,6 +381,10 @@ static int bf__sched_cd_upsert_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   {
     return DM_INVALID;
   }
+  if (pstJob->u32Epoch != atomic_load_explicit(&g_u32SchedEpoch, memory_order_acquire))
+  {
+    return DM_OK;
+  }
   iRc = dm_db_begin(pstDb);
   if (DM_OK != iRc)
   {
@@ -427,6 +434,10 @@ static int bf__sched_cd_delete_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   {
     return DM_INVALID;
   }
+  if (pstJob->u32Epoch != atomic_load_explicit(&g_u32SchedEpoch, memory_order_acquire))
+  {
+    return DM_OK;
+  }
   iRc = dm_db_begin(pstDb);
   if (DM_OK != iRc)
   {
@@ -454,7 +465,10 @@ static int bf__sched_cd_delete_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 
 static void bf__sched_cd_done(dm_in int iRc, dm_io void *pvUser)
 {
-  if (DM_OK != iRc)
+  const bf__sched_cd_job_st *pstJob = (const bf__sched_cd_job_st *)pvUser;
+  uint32 u32Cur = atomic_load_explicit(&g_u32SchedEpoch, memory_order_acquire);
+
+  if ((DM_OK != iRc) && (NULL != pstJob) && (pstJob->u32Epoch == u32Cur))
   {
     BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "SCHED_COOLDOWN_PERSIST_FAIL", .i32Rc = iRc}), NULL);
   }
@@ -487,6 +501,7 @@ int bf_svc_sched_init(dm_in bool_t bIsPrimary, dm_in uint64 u64ClusterEpoch)
 
   if (DM_FALSE == bUpgrade)
   {
+    (void)atomic_fetch_add_explicit(&g_u32SchedEpoch, 1u, memory_order_acq_rel);
     memset(g_stSched.astJobs, 0, sizeof(g_stSched.astJobs));
     g_stSched.u32NextJobID = 0u;
   }
@@ -524,10 +539,17 @@ int bf_svc_sched_init(dm_in bool_t bIsPrimary, dm_in uint64 u64ClusterEpoch)
 
 void bf_svc_sched_fini(void)
 {
+  uint32 u32Idx = 0u;
+
   if (DM_FALSE == g_stSched.bInited)
   {
     return;
   }
+  /*
+   * BF-909: 不在 fini 中提前递增 g_u32SchedEpoch，确保关机前已入队的
+   * sched_cooldown 写入/删除在随后的 dm_db_close() 排空期间正常落盘；
+   * 新一轮生命周期隔离由 bf_svc_sched_init() 递增 epoch 保障。
+   */
   g_stSched.bInited = DM_FALSE;
   g_stSched.bAutoBootstrap = DM_FALSE;
   g_stSched.u32LocalUsers = 0u;
@@ -542,6 +564,10 @@ void bf_svc_sched_fini(void)
       g_stSched.u8TimerState = BF__TIMER_ST_CLOSING;
       dm_close((dm_handle_st *)&g_stSched.stTimer, bf__sched_on_timer_close);
     }
+  }
+  for (u32Idx = 0u; (u32Idx < 16u) && (BF__TIMER_ST_CLOSING == g_stSched.u8TimerState); u32Idx++)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
   }
   return;
 }
@@ -594,6 +620,11 @@ void sched_set_primary(dm_in bool_t bIsPrimary, dm_in uint64 u64ClusterEpoch)
     (void)sched_cancel_primary_all();
   }
   return;
+}
+
+bool_t sched_is_primary(void)
+{
+  return ((DM_TRUE == g_stSched.bInited) && (DM_TRUE == g_stSched.bIsPrimary)) ? DM_TRUE : DM_FALSE;
 }
 
 uint32 sched_active_count(dm_in bf_sched_scope_et eScope)
@@ -826,6 +857,7 @@ int sched_cooldown_mark(dm_in const char *pcKey, dm_in int64 i64NowMs, dm_in int
   {
     return DM_ALLOC;
   }
+  pstJob->u32Epoch = atomic_load_explicit(&g_u32SchedEpoch, memory_order_acquire);
   memcpy(pstJob->acKey, pcKey, uKeyLen + 1u);
   pstJob->i64ExpireMs = i64ExpireMs;
   pstJob->i64UpdatedMs = i64NowMs;
@@ -869,6 +901,7 @@ void sched_cooldown_clear(dm_in const char *pcKey)
   {
     return;
   }
+  pstJob->u32Epoch = atomic_load_explicit(&g_u32SchedEpoch, memory_order_acquire);
   memcpy(pstJob->acKey, pcKey, uKeyLen + 1u);
   if (DM_OK != dm_db_submit(bf__sched_cd_delete_job, bf__sched_cd_done, pstJob))
   {

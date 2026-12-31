@@ -1,0 +1,12 @@
+.hvigor/
+build/
+entry/build/
+entry/.cxx/
+oh_modules/
+entry/oh_modules/
+entry/src/main/resources/rawfile/desktop_ui/
+local.properties
+*.p12
+*.cer
+*.p7b
+*.csr

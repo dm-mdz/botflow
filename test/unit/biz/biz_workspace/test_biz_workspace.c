@@ -8,13 +8,11 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/task/bf_biz_task.h"
@@ -29,6 +27,8 @@
 /* 声明 M3 扩展测试入口（不改冻结头）以端到端验证远端同步删除驱逐缓存 P1-7 */
 extern int sync_apply_delta_frame(dm_in dm_db_st *pstDb, dm_in const char *pcFromPeerID,
                                   dm_in const char *pcDeltaJson, dm_in size_t uJsonLen);
+extern int bf_biz_tool_attach_dir_register_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID,
+                                              dm_in const char *pcAttachDir);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -536,7 +536,9 @@ static void test_workspace_full_lifecycle(void)
   mock_ws_hooks_st stMock;
   bf_biz_workspace_hooks_st stHooks;
   bf_svc_sync_opt_st stSyncOpt;
-  test_ws_ctx_st stCtx;
+  test_ws_ctx_st *pstCtx =
+      (test_ws_ctx_st *)dm_calloc_tag(1u, sizeof(*pstCtx), DM_MEM_TAG_SCENARIO);
+#define stCtx (*pstCtx)
   bf_ws_proj_create_req_st stCre;
   bf_ws_proj_update_req_st stUpd;
   bf_ws_proj_copy_req_st stCopy;
@@ -737,15 +739,27 @@ static void test_workspace_full_lifecycle(void)
                   BF_WS_E_PATH_FORBIDDEN);
   }
 
-  /* 6. proj_ui_pref 读写与非法拦截 */
-  ASSERT_EQ_INT(bf_ws_ui_pref_set(acProj1UID, "not_array", on_pref_done, &stCtx), DM_INVALID);
-  ASSERT_EQ_INT(bf_ws_ui_pref_set(acProj1UID, "[]", on_pref_done, &stCtx), DM_INVALID);
+  /* 6. proj_ui_pref 读写与非法拦截（通过公开 bf_ws_proj_update + bf_ws_ui_pref_get） */
+  memset(&stUpd, 0, sizeof(stUpd));
+  stUpd.i64ID = i64Proj1ID;
+  stUpd.u32Mask = BF_PROJ_PATCH_HOME_MODULES;
+  stUpd.pcHomeModulesJson = "not_array";
+  ASSERT_EQ_INT(bf_ws_proj_update(&stUpd, on_get_done, &stCtx), DM_INVALID);
+  stUpd.pcHomeModulesJson = "[]";
+  ASSERT_EQ_INT(bf_ws_proj_update(&stUpd, on_get_done, &stCtx), DM_INVALID);
   memset(&stCtx, 0, sizeof(stCtx));
   stCtx.iPending = 1;
-  ASSERT_EQ_INT(bf_ws_ui_pref_set(acProj1UID, "[\"bot-strip\",\"stages\"]", on_pref_done, &stCtx),
-                DM_OK);
+  stUpd.pcHomeModulesJson = "[\"bot-strip\",\"stages\"]";
+  ASSERT_EQ_INT(bf_ws_proj_update(&stUpd, on_get_done, &stCtx), DM_OK);
   wait_until_done(&stCtx.iPending);
   ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  ASSERT_TRUE(0 == strcmp(stCtx.stProj.acHomeModulesJson, "[\"bot-strip\",\"stages\"]"));
+  memset(&stCtx, 0, sizeof(stCtx));
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_ws_ui_pref_get(acProj1UID, on_pref_done, &stCtx), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  ASSERT_TRUE(0 == strcmp(stCtx.stPref.acHomeModulesJson, "[\"bot-strip\",\"stages\"]"));
 
   /* 7. 复制项目（deep_copy 强制复制记忆 & 显式排除 session_ref） */
   memset(&stCtx, 0, sizeof(stCtx));
@@ -965,6 +979,8 @@ static void test_workspace_full_lifecycle(void)
   dm_db_close();
   drain_loop();
   (void)dm_fs_rm_rf(acBase);
+#undef stCtx
+  dm_free_tag(pstCtx);
   printf("[PASS] B1 workspace full lifecycle, isolation, copy, export/import & P1-7/P1-8/P2-6\n");
 }
 
@@ -1289,12 +1305,16 @@ static void test_ws_real_hooks_copy_and_full_backup_v3(void)
 {
   char acBase1[256], acDb1[320], acWork[320], acExtraDir[320], acBak1[320];
   char acBase2[256], acDb2[320], acBak2[320];
-  char acExportedV3[32768];
+  char *acExportedV3 = (char *)dm_calloc_tag(1u, 32768u, DM_MEM_TAG_SCENARIO);
   bf_biz_workspace_hooks_st stWsHooks;
   bf_biz_chat_hooks_st stChatHooks;
   bf_biz_tool_opt_st stToolOpt;
-  test_ws_ctx_st stWsCtx;
-  ws_closeout_wait_st stW;
+  test_ws_ctx_st *pstWsCtx =
+      (test_ws_ctx_st *)dm_calloc_tag(1u, sizeof(*pstWsCtx), DM_MEM_TAG_SCENARIO);
+  ws_closeout_wait_st *pstW =
+      (ws_closeout_wait_st *)dm_calloc_tag(1u, sizeof(*pstW), DM_MEM_TAG_SCENARIO);
+#define stWsCtx (*pstWsCtx)
+#define stW (*pstW)
   bf_ws_proj_create_req_st stCre;
   bf_ws_proj_update_req_st stUpd;
   bf_ws_proj_copy_req_st stCopy;
@@ -1735,7 +1755,7 @@ static void test_ws_real_hooks_copy_and_full_backup_v3(void)
   ASSERT_TRUE(NULL != strstr(stWsCtx.acExportPayload, "\"attach_policy\":{\"retention_days\":45}"));
   ASSERT_TRUE(NULL != strstr(stWsCtx.acExportPayload, "\"attach_dirs\":["));
   ASSERT_TRUE(NULL != strstr(stWsCtx.acExportPayload, "\"attachments\":["));
-  (void)snprintf(acExportedV3, sizeof(acExportedV3), "%s", stWsCtx.acExportPayload);
+  (void)snprintf(acExportedV3, 32768u, "%s", stWsCtx.acExportPayload);
 
   /* 关闭源库，打开干净新库恢复 */
   drain_loop();
@@ -1904,6 +1924,11 @@ static void test_ws_real_hooks_copy_and_full_backup_v3(void)
   drain_loop();
   (void)dm_fs_rm_rf(acBase1);
   (void)dm_fs_rm_rf(acBase2);
+#undef stW
+#undef stWsCtx
+  dm_free_tag(pstW);
+  dm_free_tag(pstWsCtx);
+  dm_free_tag(acExportedV3);
   printf("[PASS] P1-#3 full DB v3 export/restore, idempotent re-import & v2 compat\n");
 }
 
@@ -1937,8 +1962,12 @@ static void test_w2b_workspace_bot_work_dir(void)
   char acReal[BF_WS_PATH_CAP];
   bool_t bExists = DM_FALSE;
   bf_svc_sync_opt_st stSyncOpt;
-  test_ws_ctx_st stWsCtx;
-  ws_closeout_wait_st stBotW;
+  test_ws_ctx_st *pstWsCtx =
+      (test_ws_ctx_st *)dm_calloc_tag(1u, sizeof(*pstWsCtx), DM_MEM_TAG_SCENARIO);
+  ws_closeout_wait_st *pstBotW =
+      (ws_closeout_wait_st *)dm_calloc_tag(1u, sizeof(*pstBotW), DM_MEM_TAG_SCENARIO);
+#define stWsCtx (*pstWsCtx)
+#define stBotW (*pstBotW)
   w2b_botdir_wait_st stBdW;
   bf_ws_proj_create_req_st stCre;
   bf_chat_bot_create_in_st stBIn;
@@ -2117,6 +2146,10 @@ static void test_w2b_workspace_bot_work_dir(void)
   dm_db_close();
   drain_loop();
   (void)dm_fs_rm_rf(acBase);
+#undef stBotW
+#undef stWsCtx
+  dm_free_tag(pstBotW);
+  dm_free_tag(pstWsCtx);
   printf("[PASS] W2-B bot work_dir (TC-L1-44 & TC-L1-45)\n");
 }
 
@@ -2586,7 +2619,9 @@ static void test_bf610_lossless_export_import_suite(void)
   const char *pcHostOs = dm_os_platform_tag();
   bf_biz_workspace_hooks_st stWsHooks;
   bf_biz_chat_hooks_st stChatHooks;
-  test_ws_ctx_st stWsCtx;
+  test_ws_ctx_st *pstWsCtx =
+      (test_ws_ctx_st *)dm_calloc_tag(1u, sizeof(*pstWsCtx), DM_MEM_TAG_SCENARIO);
+#define stWsCtx (*pstWsCtx)
   bf610_ws_db_ctx_st stDbA;
   bf610_ws_db_ctx_st stDbB;
   int64 ai64BaseCounts[6];
@@ -2965,6 +3000,8 @@ static void test_bf610_lossless_export_import_suite(void)
   drain_loop();
   (void)dm_fs_rm_rf(acBaseA);
   (void)dm_fs_rm_rf(acBaseB);
+#undef stWsCtx
+  dm_free_tag(pstWsCtx);
 }
 
 typedef struct b1new04_export_ctx
@@ -3071,6 +3108,29 @@ static void b1new04_seed_big_done(dm_in int iRc, dm_io void *pvUser)
   pstC->iPending--;
 }
 
+static int b1new04_db_barrier_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  (void)pstDb;
+  (void)pvUser;
+  return DM_OK;
+}
+
+static void b1new04_db_barrier_done(dm_in int iRc, dm_io void *pvUser)
+{
+  int *piPending = (int *)pvUser;
+  (void)iRc;
+  (*piPending)--;
+}
+
+static void on_co_msg_send(dm_in int iRc, dm_in const bf_chat_msg_send_out_st *pstOut,
+                           dm_io void *pvUser)
+{
+  ws_closeout_wait_st *pstW = (ws_closeout_wait_st *)pvUser;
+  (void)pstOut;
+  pstW->iRc = iRc;
+  pstW->iPending--;
+}
+
 static void test_tc_b1new04_export_filter_and_spill(void)
 {
   char acBase[256];
@@ -3081,8 +3141,12 @@ static void test_tc_b1new04_export_filter_and_spill(void)
   bf_biz_workspace_hooks_st stWsHooks;
   bf_biz_chat_hooks_st stChatHooks;
   bf_biz_tool_opt_st stToolOpt;
-  test_ws_ctx_st stWsCtx;
-  ws_closeout_wait_st stW;
+  test_ws_ctx_st *pstWsCtx =
+      (test_ws_ctx_st *)dm_calloc_tag(1u, sizeof(*pstWsCtx), DM_MEM_TAG_SCENARIO);
+  ws_closeout_wait_st *pstW =
+      (ws_closeout_wait_st *)dm_calloc_tag(1u, sizeof(*pstW), DM_MEM_TAG_SCENARIO);
+#define stWsCtx (*pstWsCtx)
+#define stW (*pstW)
   bf_ws_proj_create_req_st stCre;
   bf_ws_export_opt_st stOpt;
   b1new04_export_ctx_st stExp;
@@ -3163,7 +3227,9 @@ static void test_tc_b1new04_export_filter_and_spill(void)
     stSend.pcBodyText = "B1NEW04_MSG_ONLY_A";
     memset(&stW, 0, sizeof(stW));
     stW.iPending = 1;
-    ASSERT_EQ_INT(bf_chat_msg_send(&stSend, NULL, &stW), DM_OK);
+    ASSERT_EQ_INT(bf_chat_msg_send(&stSend, on_co_msg_send, &stW), DM_OK);
+    wait_until_done(&stW.iPending);
+    ASSERT_EQ_INT(stW.iRc, DM_OK);
     drain_loop();
 
     memset(&stSend, 0, sizeof(stSend));
@@ -3171,7 +3237,11 @@ static void test_tc_b1new04_export_filter_and_spill(void)
     stSend.i64TargetBotID = i64BotB;
     stSend.pcClientMsgID = "cm_b1new04_b";
     stSend.pcBodyText = "B1NEW04_MSG_ONLY_B";
-    ASSERT_EQ_INT(bf_chat_msg_send(&stSend, NULL, &stW), DM_OK);
+    memset(&stW, 0, sizeof(stW));
+    stW.iPending = 1;
+    ASSERT_EQ_INT(bf_chat_msg_send(&stSend, on_co_msg_send, &stW), DM_OK);
+    wait_until_done(&stW.iPending);
+    ASSERT_EQ_INT(stW.iRc, DM_OK);
     drain_loop();
 
     memset(&stTReq, 0, sizeof(stTReq));
@@ -3237,7 +3307,8 @@ static void test_tc_b1new04_export_filter_and_spill(void)
   ASSERT_TRUE(NULL != strstr(stExp.pcPayloadCopy, "CrossProjTaskB"));
   dm_free_tag(stExp.pcPayloadCopy);
 
-  /* 3. >8MiB 无 dst_path 自动落盘至 <acBackupDir>/exports/... 且返回 DM_OK + spilled_to_file=true */
+  /* 3. >8MiB 无 dst_path 自动落盘至 <acBackupDir>/exports/... 且返回 DM_OK + spilled_to_file=true
+   */
   {
     b1new04_seed_big_ctx_st stBig;
     char acExpPrefix[360];
@@ -3274,9 +3345,18 @@ static void test_tc_b1new04_export_filter_and_spill(void)
   }
 
   /* 4. acBackupDir 为空且 >8MiB 无 dst_path 确定性返回 DM_OVERFLOW（绝不写 cwd） */
+  /* Stop sync debounce timer and drain in-flight DB worker jobs before main-thread re-init */
+  {
+    int iBarPending = 1;
+    bf_svc_sync_fini();
+    ASSERT_EQ_INT(dm_db_submit(b1new04_db_barrier_job, b1new04_db_barrier_done, &iBarPending),
+                  DM_OK);
+    wait_until_done(&iBarPending);
+  }
   drain_loop();
   bf_biz_workspace_fini();
   dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(bf_svc_sync_init(NULL), DM_OK);
   memset(&stWsHooks, 0, sizeof(stWsHooks));
   stWsHooks.pcLocalDeviceID = "dev_win";
   stWsHooks.pcLocalOs = pcHostOs;
@@ -3308,6 +3388,10 @@ static void test_tc_b1new04_export_filter_and_spill(void)
   dm_db_close();
   drain_loop();
   (void)dm_fs_rm_rf(acBase);
+#undef stW
+#undef stWsCtx
+  dm_free_tag(pstW);
+  dm_free_tag(pstWsCtx);
   printf("[PASS] TC-B1NEW-04 export proj_id filter + include_messages=false + >8MiB spill & "
          "empty backupDir DM_OVERFLOW\n");
 }

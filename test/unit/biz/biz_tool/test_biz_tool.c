@@ -10,7 +10,6 @@
  */
 
 #include "api/local_rpc/bf_rpc_gen.h"
-#include "../../common/bf_test_seams.h"
 #include "biz/tool/bf_biz_tool.h"
 #include "svc/proc/bf_svc_proc.h"
 
@@ -23,6 +22,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+extern int bf_biz_tool_attach_dir_register_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID,
+                                              dm_in const char *pcAttachDir);
 
 #define T_CHECK(cond)                                                                              \
   do                                                                                               \
@@ -492,8 +494,9 @@ static void test_git_security_exec_and_review(dm_db_st *pstDb, const char *pcRep
   bf_biz_tool_git_status_free(&stStatus);
 
   /* git diff 恶意路径被拒 + 合法路径返回 patch */
-  T_EQ_INT(bf_biz_tool_git_diff(pcRepoDir, "-exec=id", &pcDiff, &uDiffLen), DM_INVALID);
-  T_EQ_INT(bf_biz_tool_git_diff(pcRepoDir, "hello.txt", &pcDiff, &uDiffLen), DM_OK);
+  T_EQ_INT(bf_biz_tool_git_diff_ex(pcRepoDir, "-exec=id", DM_FALSE, &pcDiff, &uDiffLen),
+           DM_INVALID);
+  T_EQ_INT(bf_biz_tool_git_diff_ex(pcRepoDir, "hello.txt", DM_FALSE, &pcDiff, &uDiffLen), DM_OK);
   T_CHECK((NULL != pcDiff) && (uDiffLen > 0u));
   T_CHECK(NULL != strstr(pcDiff, "+line2_changed"));
 
@@ -1133,6 +1136,86 @@ static void on_cua_async_done(dm_in int iRc, dm_in int64 i64AuditID, dm_io void 
   pstC->iPending--;
 }
 
+static void test_p1_gap_be03_pty_secret_scrub(dm_in const char *pcWorkDir)
+{
+  bf_tool_term_open_req_st stReq;
+  bf_tool_term_info_st stInfo;
+  bf_tool_term_history_st stHist;
+  const char *pcSec = "sk-pty-live-secret-998877";
+  /* Base64("sk-pty-live-secret-998877") = "c2stcHR5LWxpdmUtc2VjcmV0LTk5ODg3Nw==" */
+  const char *pcSecB64 = "c2stcHR5LWxpdmUtc2VjcmV0LTk5ODg3Nw==";
+  const char *pcPrompt = "dev@box:~/ws$ ";
+  char acEcho[256];
+  size_t uI = 0u;
+  uint32 u32S = 0u;
+
+  /* Invalid term_id rejected fail-closed */
+  T_EQ_INT(bf_biz_tool_term_register_secret(999999u, pcSec, strlen(pcSec)), DM_NOT_FOUND);
+
+  memset(&stReq, 0, sizeof(stReq));
+  memset(&stInfo, 0, sizeof(stInfo));
+  stReq.i64ProjID = 42;
+  stReq.pcProgram = "@shell";
+  stReq.pcCwd = pcWorkDir;
+  stReq.u16Cols = 100u;
+  stReq.u16Rows = 24u;
+  stReq.bPty = DM_TRUE;
+  if (DM_OK != bf_biz_tool_term_open(&stReq, &stInfo))
+  {
+    return;
+  }
+
+  T_EQ_INT(bf_biz_tool_term_register_secret(stInfo.u32TermID, pcSec, strlen(pcSec)), DM_OK);
+
+  /* 1. Prompt emits immediately with zero holdback */
+  T_EQ_INT(bf_biz_tool_term_feed_output(stInfo.u32TermID, (const uint8 *)pcPrompt,
+                                        (uint32)strlen(pcPrompt)),
+           DM_OK);
+  T_EQ_INT(bf_biz_tool_term_history(stInfo.u32TermID, 0u, &stHist), DM_OK);
+  T_CHECK((NULL != stHist.pcRawRing) && (NULL != strstr(stHist.pcRawRing, pcPrompt)));
+  bf_biz_tool_term_history_free(&stHist);
+
+  /* 2. 1-byte split-chunk echo of raw + Base64 secret scrubbed across raw_ring & clean_cmds */
+  (void)snprintf(acEcho, sizeof(acEcho), "echo %s %s\n", pcSec, pcSecB64);
+  for (uI = 0u; uI < strlen(acEcho); uI++)
+  {
+    T_EQ_INT(bf_biz_tool_term_feed_output(stInfo.u32TermID, (const uint8 *)(acEcho + uI), 1u),
+             DM_OK);
+  }
+  T_EQ_INT(bf_biz_tool_term_history(stInfo.u32TermID, 0u, &stHist), DM_OK);
+  T_CHECK(NULL != stHist.pcRawRing);
+  T_CHECK(NULL == strstr(stHist.pcRawRing, pcSec));
+  T_CHECK(NULL == strstr(stHist.pcRawRing, pcSecB64));
+  T_CHECK(NULL != strstr(stHist.pcRawRing, "[REDACTED_VAULT_SECRET]"));
+  for (u32S = 0u; u32S < stHist.u32CleanCmdCount; u32S++)
+  {
+    T_CHECK(NULL == strstr(stHist.aacCleanCmds[u32S], pcSec));
+    T_CHECK(NULL == strstr(stHist.aacCleanCmds[u32S], pcSecB64));
+  }
+  bf_biz_tool_term_history_free(&stHist);
+
+  /* 3. Register 20 secrets (> BF_TERM_SECRET_RING_MAX=16) verifying ring eviction & 0B leak */
+  for (u32S = 0u; u32S < 20u; u32S++)
+  {
+    char acRotSec[64];
+    (void)snprintf(acRotSec, sizeof(acRotSec), "rot_secret_token_%02u_xyz", (unsigned)u32S);
+    T_EQ_INT(bf_biz_tool_term_register_secret(stInfo.u32TermID, acRotSec, strlen(acRotSec)), DM_OK);
+  }
+  {
+    const char *pcLast = "echo rot_secret_token_19_xyz\n";
+    T_EQ_INT(bf_biz_tool_term_feed_output(stInfo.u32TermID, (const uint8 *)pcLast,
+                                          (uint32)strlen(pcLast)),
+             DM_OK);
+    T_EQ_INT(bf_biz_tool_term_history(stInfo.u32TermID, 0u, &stHist), DM_OK);
+    T_CHECK((NULL != stHist.pcRawRing) &&
+            (NULL == strstr(stHist.pcRawRing, "rot_secret_token_19_xyz")));
+    bf_biz_tool_term_history_free(&stHist);
+  }
+
+  T_EQ_INT(bf_biz_tool_term_close(stInfo.u32TermID), DM_OK);
+  (void)printf("[PASS] GAP-BE-03 per-PTY secret scrubbing ring, split-chunk & 0B leak\n");
+}
+
 int main(void)
 {
   char acDataDir[256];
@@ -1242,6 +1325,7 @@ int main(void)
    * 线程执行 */
   dm_set_init_phase(DM_FALSE);
   dm_set_loop_thread();
+  test_p1_gap_be03_pty_secret_scrub(acWorkDir);
   test_git_async_and_loop_guard(acRepoDir);
   {
     bf_tool_cua_action_req_st stExecReq;

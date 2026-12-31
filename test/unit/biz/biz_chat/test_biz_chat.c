@@ -16,7 +16,6 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
@@ -31,6 +30,12 @@
 #include "svc/sync/bf_svc_sync.h"
 #include "svc/sync/bf_svc_sync_priv.h"
 #include "svc/usage/bf_svc_usage_ext.h"
+
+extern void bf_biz_chat_set_queue_limit(dm_in uint32 u32MaxPerConv);
+extern int bf_chat_compact_hook_set(dm_in const bf_chat_compact_hook_cfg_st *pstCfg);
+extern int bf_chat_compact_hook_get(dm_out bf_chat_compact_hook_cfg_st *pstOut);
+extern int bf_chat_unread_list(dm_in int64 i64BotID, dm_in bool_t bOnlyPending,
+                               dm_in bf_chat_unread_cb pfDone, dm_io void *pvUser);
 
 #include <math.h>
 #include <stdio.h>
@@ -4147,7 +4152,8 @@ static void test_bf475_steer_and_queue_safety(void)
   for (u32I = 0u; (u32I < g_stHook.u32PushCount) && (u32I < TEST_PUSH_HIST_MAX); u32I++)
   {
     if ((BF_CHAT_TOPIC_TURN_STREAM == g_stHook.au16PushTopic[u32I]) &&
-        (NULL != strstr(g_stHook.aacPushJson[u32I], "\"kind\":\"turn_segment_reset\"")) &&
+        (NULL != strstr(g_stHook.aacPushJson[u32I], "\"event\":\"turn_snapshot\"")) &&
+        (NULL != strstr(g_stHook.aacPushJson[u32I], "\"reason\":\"segment_reset\"")) &&
         (NULL != strstr(g_stHook.aacPushJson[u32I], "\"flushed_msg_id\":")))
     {
       bSawSegReset = DM_TRUE;
@@ -5699,8 +5705,8 @@ static void test_w2b_chat_features(void)
       {
         memset(&stIdW, 0, sizeof(stIdW));
         stIdW.iPending = 1;
-        ASSERT_EQ_INT(bf_chat_turn_finish(stDispW.i64TurnID, i64GroupConv, i64TargetBot, "ok",
-                                          "{}", "done", on_id_cb, &stIdW),
+        ASSERT_EQ_INT(bf_chat_turn_finish(stDispW.i64TurnID, i64GroupConv, i64TargetBot, "ok", "{}",
+                                          "done", on_id_cb, &stIdW),
                       DM_OK);
         wait_until_zero(&stIdW.iPending);
       }
@@ -5889,7 +5895,8 @@ static void test_w3_bf543_bf544_steer_and_lifecycle_push(void)
   ASSERT_EQ_STR(stSW2.stOut.acActualDeliveryMode, "steered");
   ASSERT_EQ_INT(g_u32Bf475SteerCnt, 1u);
 
-  /* 2b. BF-648: agy 跨会话活跃轮（DM 活跃，群聊人类发话） -> 废除跨窗硬掐断，改为真 DB 入队等待自然结束 */
+  /* 2b. BF-648: agy 跨会话活跃轮（DM 活跃，群聊人类发话） -> 废除跨窗硬掐断，改为真 DB
+   * 入队等待自然结束 */
   g_u32Bf475InterruptCnt = 0u;
   {
     int64 ai64CrossM[1];
@@ -7543,8 +7550,8 @@ static void test_w9_bf592_task_chain_and_storm_guards(void)
     ASSERT_EQ_INT(stWakeW.iRc, DM_OK);
     memset(&stDispW, 0, sizeof(stDispW));
     stDispW.iPending = 1;
-    ASSERT_EQ_INT(bf_chat_wake_dispatch_queued(i64GroupConv, i64TargetBot, on_dispatch_cb, &stDispW),
-                  DM_OK);
+    ASSERT_EQ_INT(
+        bf_chat_wake_dispatch_queued(i64GroupConv, i64TargetBot, on_dispatch_cb, &stDispW), DM_OK);
     wait_until_zero(&stDispW.iPending);
     if ((DM_OK == stDispW.iRc) && (stDispW.i64TurnID > 0))
     {
@@ -7583,8 +7590,8 @@ static void test_w9_bf592_task_chain_and_storm_guards(void)
     ASSERT_EQ_INT(stWakeW.iRc, DM_OK);
     memset(&stDispW, 0, sizeof(stDispW));
     stDispW.iPending = 1;
-    ASSERT_EQ_INT(bf_chat_wake_dispatch_queued(i64GroupConv, i64TargetBot, on_dispatch_cb, &stDispW),
-                  DM_OK);
+    ASSERT_EQ_INT(
+        bf_chat_wake_dispatch_queued(i64GroupConv, i64TargetBot, on_dispatch_cb, &stDispW), DM_OK);
     wait_until_zero(&stDispW.iPending);
     if ((DM_OK == stDispW.iRc) && (stDispW.i64TurnID > 0))
     {
@@ -7614,8 +7621,8 @@ static void test_w9_bf592_task_chain_and_storm_guards(void)
     ASSERT_EQ_INT(stWakeW.iRc, DM_OK);
     memset(&stDispW, 0, sizeof(stDispW));
     stDispW.iPending = 1;
-    ASSERT_EQ_INT(bf_chat_wake_dispatch_queued(i64GroupConv, i64TargetBot, on_dispatch_cb, &stDispW),
-                  DM_OK);
+    ASSERT_EQ_INT(
+        bf_chat_wake_dispatch_queued(i64GroupConv, i64TargetBot, on_dispatch_cb, &stDispW), DM_OK);
     wait_until_zero(&stDispW.iPending);
     if ((DM_OK == stDispW.iRc) && (stDispW.i64TurnID > 0))
     {
@@ -8308,10 +8315,8 @@ static void test_bf643_pingpong_ttl_and_sync_human_reset(void)
   ASSERT_TRUE(DM_TRUE ==
               bf_chat__collab_pair_exceeded_at(i64Proj, 101, 202, (i64T1 + 180002LL) - 5000LL));
   ASSERT_TRUE(DM_TRUE == bf_chat__collab_pair_exceeded_at(i64Proj, 101, 202, i64TBack));
-  ASSERT_TRUE(DM_TRUE ==
-              bf_chat__collab_pair_exceeded_at(i64Proj, 101, 202, i64TBack + 179999LL));
-  ASSERT_TRUE(DM_FALSE ==
-              bf_chat__collab_pair_exceeded_at(i64Proj, 101, 202, i64TBack + 180000LL));
+  ASSERT_TRUE(DM_TRUE == bf_chat__collab_pair_exceeded_at(i64Proj, 101, 202, i64TBack + 179999LL));
+  ASSERT_TRUE(DM_FALSE == bf_chat__collab_pair_exceeded_at(i64Proj, 101, 202, i64TBack + 180000LL));
   bf_chat_reset_proj_pingpong(i64Proj, DM_TRUE);
   printf("  [PASS] TC-BF643-01 pingpong 3m TTL boundary, bump reset & clock skew guards\n");
 
@@ -8326,13 +8331,189 @@ static void test_bf643_pingpong_ttl_and_sync_human_reset(void)
 
   memset(&stCtx, 0, sizeof(stCtx));
   stCtx.iPending = 1;
-  ASSERT_EQ_INT(
-      dm_db_submit(bf643_sync_human_reset_db_job, bf643_sync_human_reset_db_done, &stCtx), DM_OK);
+  ASSERT_EQ_INT(dm_db_submit(bf643_sync_human_reset_db_job, bf643_sync_human_reset_db_done, &stCtx),
+                DM_OK);
   wait_until_zero(&stCtx.iPending);
   ASSERT_EQ_INT(stCtx.iFailStep, 0);
   ASSERT_EQ_INT(stCtx.iRc, DM_OK);
   bf_svc_sync_fini();
   printf("  [PASS] TC-BF643-02 cross-node sync human reset (bot/stale/fresh/dup)\n");
+}
+
+static void test_bf883_bf907_sys_queue_coalesce_and_channel_hdr(void)
+{
+  bf_chat_bot_create_in_st stBIn;
+  bot_create_wait_st stDirW;
+  bot_create_wait_st stQaW;
+  id_wait_st stDmBotW;
+  bf_chat_msg_send_in_st stMIn;
+  send_wait_st stSW;
+  rc_wait_st stCancelW;
+  char acBody[128];
+  char acExpectChan[192];
+  char acExpectRoute[192];
+  int64 i64FirstTurn = 0;
+  uint32 u32I = 0u;
+  uint32 u32DispBefore = 0u;
+
+  memset(&stBIn, 0, sizeof(stBIn));
+  stBIn.i64ProjID = 4;
+  stBIn.pcName = "BF883DirBot";
+  stBIn.pcVendor = "agy";
+  stBIn.pcModel = "gemini-4-neon-high";
+  memset(&stDirW, 0, sizeof(stDirW));
+  stDirW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_bot_create(&stBIn, on_bot_create_cb, &stDirW), DM_OK);
+  wait_until_zero(&stDirW.iPending);
+  ASSERT_EQ_INT(stDirW.iRc, DM_OK);
+
+  stBIn.pcName = "BF883QaBot";
+  memset(&stQaW, 0, sizeof(stQaW));
+  stQaW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_bot_create(&stBIn, on_bot_create_cb, &stQaW), DM_OK);
+  wait_until_zero(&stQaW.iPending);
+  ASSERT_EQ_INT(stQaW.iRc, DM_OK);
+
+  memset(&stDmBotW, 0, sizeof(stDmBotW));
+  stDmBotW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_conv_ensure_dm_bot(4, stDirW.stOut.i64BotID, stQaW.stOut.i64BotID, on_id_cb,
+                                           &stDmBotW),
+                DM_OK);
+  wait_until_zero(&stDmBotW.iPending);
+  ASSERT_EQ_INT(stDmBotW.iRc, DM_OK);
+
+  /* BF-907a: system [任务提审] into dm_bot MUST prepend [CHANNEL ...] + [ROUTE_HINT ... dm_human]
+   */
+  bf_chat__collab_on_human_activity(4);
+  memset(&stMIn, 0, sizeof(stMIn));
+  stMIn.i64ConvID = stDmBotW.i64ID;
+  stMIn.i64TargetBotID = stDirW.stOut.i64BotID;
+  stMIn.pcSenderType = "system";
+  stMIn.pcBodyText =
+      "[\xE4\xBB\xBB\xE5\x8A\xA1\xE6\x8F\x90\xE5\xAE\xA1 #907 uid=tsk_bf907] qa pass";
+  memset(&stSW, 0, sizeof(stSW));
+  stSW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_msg_send(&stMIn, on_send_cb, &stSW), DM_OK);
+  wait_until_zero(&stSW.iPending);
+  ASSERT_EQ_INT(stSW.iRc, DM_OK);
+  i64FirstTurn = stSW.stOut.i64TurnID;
+  ASSERT_TRUE(i64FirstTurn > 0);
+  (void)snprintf(acExpectChan, sizeof(acExpectChan),
+                 "[CHANNEL conv_id=%lld kind=dm_bot peer_bot_id=%lld reply_mode=bot_telegraphic]",
+                 (long long)stDmBotW.i64ID, (long long)stQaW.stOut.i64BotID);
+  (void)snprintf(acExpectRoute, sizeof(acExpectRoute), "botflow_chat_send(conv_id=%lld)",
+                 (long long)stDirW.stOut.i64DmConvID);
+  ASSERT_TRUE(0 == strncmp(g_stHook.acLastDispatchPrompt, acExpectChan, strlen(acExpectChan)));
+  ASSERT_TRUE(NULL != strstr(g_stHook.acLastDispatchPrompt, "[ROUTE_HINT:"));
+  ASSERT_TRUE(NULL != strstr(g_stHook.acLastDispatchPrompt, acExpectRoute));
+  ASSERT_TRUE(NULL != strstr(g_stHook.acLastDispatchPrompt, "tsk_bf907"));
+
+  /* Cancel active turn to test human send (no [CHANNEL prefix) and dm_human system wakes */
+  memset(&stCancelW, 0, sizeof(stCancelW));
+  stCancelW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_turn_cancel(i64FirstTurn, stDirW.stOut.i64BotID, on_rc_cb, &stCancelW),
+                DM_OK);
+  wait_until_zero(&stCancelW.iPending);
+  ASSERT_EQ_INT(stCancelW.iRc, DM_OK);
+
+  /* Plain human send in dm_human must NOT get system [CHANNEL header */
+  memset(&stMIn, 0, sizeof(stMIn));
+  stMIn.i64ConvID = stDirW.stOut.i64DmConvID;
+  stMIn.pcBodyText = "plain human hello";
+  memset(&stSW, 0, sizeof(stSW));
+  stSW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_msg_send(&stMIn, on_send_cb, &stSW), DM_OK);
+  wait_until_zero(&stSW.iPending);
+  ASSERT_EQ_INT(stSW.iRc, DM_OK);
+  ASSERT_TRUE(0 != strncmp(g_stHook.acLastDispatchPrompt, "[CHANNEL ", 9u));
+  ASSERT_TRUE(NULL != strstr(g_stHook.acLastDispatchPrompt, "plain human hello"));
+
+  memset(&stCancelW, 0, sizeof(stCancelW));
+  stCancelW.iPending = 1;
+  ASSERT_EQ_INT(
+      bf_chat_turn_cancel(stSW.stOut.i64TurnID, stDirW.stOut.i64BotID, on_rc_cb, &stCancelW),
+      DM_OK);
+  wait_until_zero(&stCancelW.iPending);
+  ASSERT_EQ_INT(stCancelW.iRc, DM_OK);
+
+  /* BF-907b: system [STALL_GUARD] into dm_human prepends dm_human [CHANNEL ...] */
+  memset(&stMIn, 0, sizeof(stMIn));
+  stMIn.i64ConvID = stDirW.stOut.i64DmConvID;
+  stMIn.i64TargetBotID = stDirW.stOut.i64BotID;
+  stMIn.pcSenderType = "system";
+  stMIn.pcBodyText = "[STALL_GUARD] watchdog check";
+  memset(&stSW, 0, sizeof(stSW));
+  stSW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_msg_send(&stMIn, on_send_cb, &stSW), DM_OK);
+  wait_until_zero(&stSW.iPending);
+  ASSERT_EQ_INT(stSW.iRc, DM_OK);
+  (void)snprintf(acExpectChan, sizeof(acExpectChan),
+                 "[CHANNEL conv_id=%lld kind=dm_human reply_mode=human_facing]",
+                 (long long)stDirW.stOut.i64DmConvID);
+  ASSERT_TRUE(0 == strncmp(g_stHook.acLastDispatchPrompt, acExpectChan, strlen(acExpectChan)));
+  ASSERT_TRUE(NULL != strstr(g_stHook.acLastDispatchPrompt, "[STALL_GUARD]"));
+
+  /* BF-883: fill 32 QUEUED msgs on online dm_human conv while turn is active */
+  for (u32I = 0u; u32I < BF_CHAT_DEFAULT_QUEUE_MAX; u32I++)
+  {
+    (void)snprintf(acBody, sizeof(acBody), "bf883 queued #%u", (unsigned)(u32I + 1u));
+    memset(&stMIn, 0, sizeof(stMIn));
+    stMIn.i64ConvID = stDirW.stOut.i64DmConvID;
+    stMIn.pcBodyText = acBody;
+    stMIn.eDeliveryMode = BF_DELIVERY_QUEUE;
+    memset(&stSW, 0, sizeof(stSW));
+    stSW.iPending = 1;
+    ASSERT_EQ_INT(bf_chat_msg_send(&stMIn, on_send_cb, &stSW), DM_OK);
+    wait_until_zero(&stSW.iPending);
+    ASSERT_EQ_INT(stSW.iRc, DM_OK);
+    ASSERT_EQ_INT(stSW.stOut.eQueueState, BF_QSTATE_QUEUED);
+  }
+  /* Cancel active turn so bot is online+idle while 32 QUEUED messages sit in backlog */
+  memset(&stCancelW, 0, sizeof(stCancelW));
+  stCancelW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_turn_cancel(g_stHook.i64LastDispatchTurnID, stDirW.stOut.i64BotID, on_rc_cb,
+                                    &stCancelW),
+                DM_OK);
+  wait_until_zero(&stCancelW.iPending);
+  ASSERT_EQ_INT(stCancelW.iRc, DM_OK);
+
+  /* 33rd human queue send STILL returns BF_CHAT_E_QUEUE_FULL (-207012) */
+  memset(&stMIn, 0, sizeof(stMIn));
+  stMIn.i64ConvID = stDirW.stOut.i64DmConvID;
+  stMIn.pcBodyText = "human 33rd overflow";
+  stMIn.eDeliveryMode = BF_DELIVERY_QUEUE;
+  memset(&stSW, 0, sizeof(stSW));
+  stSW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_msg_send(&stMIn, on_send_cb, &stSW), DM_OK);
+  wait_until_zero(&stSW.iPending);
+  ASSERT_EQ_INT(stSW.iRc, BF_CHAT_E_QUEUE_FULL);
+
+  /* Online system wake at 32/32 MUST NOT return -207012: coalesces into unread & wakes drain */
+  u32DispBefore = g_stHook.u32DispatchCbCount;
+  memset(&stMIn, 0, sizeof(stMIn));
+  stMIn.i64ConvID = stDirW.stOut.i64DmConvID;
+  stMIn.i64TargetBotID = stDirW.stOut.i64BotID;
+  stMIn.pcSenderType = "system";
+  stMIn.pcBodyText = "[\xE5\xAE\x9A\xE6\x97\xB6\xE6\x97\xA5\xE7\xA8\x8B] bf883 online wake";
+  memset(&stSW, 0, sizeof(stSW));
+  stSW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_msg_send(&stMIn, on_send_cb, &stSW), DM_OK);
+  wait_until_zero(&stSW.iPending);
+  ASSERT_EQ_INT(stSW.iRc, DM_OK);
+  ASSERT_EQ_INT(stSW.stOut.eQueueState, BF_QSTATE_SENT);
+  ASSERT_TRUE(0 == strcmp(stSW.stOut.acActualDeliveryMode, "coalesced_unread"));
+  db_fence_rounds(2u);
+  ASSERT_TRUE(g_stHook.u32DispatchCbCount > u32DispBefore);
+
+  /* Cancel drained turn cleanly */
+  memset(&stCancelW, 0, sizeof(stCancelW));
+  stCancelW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_turn_cancel(g_stHook.i64LastDispatchTurnID, stDirW.stOut.i64BotID, on_rc_cb,
+                                    &stCancelW),
+                DM_OK);
+  wait_until_zero(&stCancelW.iPending);
+  ASSERT_EQ_INT(stCancelW.iRc, DM_OK);
+  printf("  [PASS] test_bf883_bf907_sys_queue_coalesce_and_channel_hdr\n");
 }
 
 int main(void)
@@ -8762,6 +8943,7 @@ int main(void)
   test_bf600_nowake_noreply_and_blank_guard();
   test_bf610_utf8_and_chat_io();
   test_bf643_pingpong_ttl_and_sync_human_reset();
+  test_bf883_bf907_sys_queue_coalesce_and_channel_hdr();
 
   bf_biz_chat_fini();
   dm_db_close();

@@ -24,8 +24,8 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -1353,7 +1353,7 @@ static int tc_bf725_07b_promote_cached_offline_overflow(void)
 
 int main(void)
 {
-  char acDir[256], acDb[320];
+  char acDir[BF_TEST_DB_PATH_CAP], acDb[576];
   bf_biz_workspace_hooks_st stWs = {
       .pcLocalDeviceID = "local", .pcLocalOs = dm_os_platform_tag(), .pcBackupDir = acDir};
   bf_biz_chat_hooks_st stHooks = {.pcLocalDeviceID = "local", .u32QueueMaxPerConv = 16u};
@@ -1364,9 +1364,7 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf725_test_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf725", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/chat.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);

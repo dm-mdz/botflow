@@ -6,9 +6,9 @@
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/cluster/bf_biz_cluster_rturn_priv.h"
-#include "../../common/bf_test_seams.h"
 #include "svc/push/bf_dfx_log.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sched/bf_svc_sched.h"
@@ -18,6 +18,7 @@
 #include "svc/usage/bf_svc_usage_ext.h"
 
 #include <dm.h>
+#include <dm/codec.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/frame.h>
@@ -29,6 +30,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+extern uint32 sched_active_count(dm_in bf_sched_scope_et eScope);
+
+static char g_acClusterRunDir[BF_TEST_DB_PATH_CAP];
 
 #define CHECK(cond)                                                                                \
   do                                                                                               \
@@ -499,8 +504,8 @@ static int test_case_sleep_freeze_ntp_and_demote(const char *pcDbPath)
   stJob.pcKey = "l_job_1";
   CHECK(DM_OK == sched_schedule(&stJob, &u32JobID));
   CHECK(2u == sched_active_count(BF_SCHED_SCOPE_PRIMARY_ONLY));
-  /* BF-320: bf_biz_cluster_init 已注册 cluster.watchdog(LOCAL_ONLY) + 本测 l_job_1 = 2 */
-  CHECK(2u == sched_active_count(BF_SCHED_SCOPE_LOCAL_ONLY));
+  /* BF-320/BF-652: bf_biz_cluster_init 已注册 cluster.watchdog + remote.watchdog + l_job_1 = 3 */
+  CHECK(3u == sched_active_count(BF_SCHED_SCOPE_LOCAL_ONLY));
 
   /* 基线 tick */
   CHECK(DM_OK == bf_cluster_watchdog_tick(g_stEnv.i64WallMs, g_stEnv.u64MonoMs));
@@ -556,7 +561,7 @@ static int test_case_sleep_freeze_ntp_and_demote(const char *pcDbPath)
   CHECK(2u == stSt.u64ClusterEpoch);
   CHECK(0 == strcmp(stSt.acPrimaryDeviceID, "dev_win11"));
   CHECK(0u == sched_active_count(BF_SCHED_SCOPE_PRIMARY_ONLY));
-  CHECK(2u == sched_active_count(BF_SCHED_SCOPE_LOCAL_ONLY));
+  CHECK(3u == sched_active_count(BF_SCHED_SCOPE_LOCAL_ONLY));
   CHECK(BF_CLUSTER_E_STALE_EPOCH == bf_cluster_check_write_epoch(1u));
 
   test__drain_loop();
@@ -916,7 +921,7 @@ static int test_case_managed_and_4_security_gates(const char *pcDbPath)
   dm_set_init_phase(DM_TRUE);
   CHECK(DM_OK == dm_db_open(pcDbPath));
   memset(&stSecHooks, 0, sizeof(stSecHooks));
-  stSecHooks.pcDataDir = "/tmp/bf_p3_test_cluster_run";
+  stSecHooks.pcDataDir = g_acClusterRunDir;
   stSecHooks.bIsolatedSecrets = DM_TRUE;
   CHECK(DM_OK == bf_svc_sec_init(&stSecHooks));
   test__make_opt(&stOpt, "dev_office", BF_ROLE_TIER_DESKTOP, BF_CROLE_PRIMARY);
@@ -2526,7 +2531,8 @@ static int test_case_anom6_api_key_harness_and_persist(const char *pcDbPath)
   CHECK(DM_OK == bf_cluster_node_get("dev_mac_anom6", &stLocal));
   CHECK(NULL != strstr(stLocal.acHarnessesJson, "\"deepseek\""));
   CHECK(DM_OK == bf_cluster_local_harnesses_update(
-                     "[{\"vendor\":\"claude\",\"enabled\":true,\"status\":\"ok\"}]"));
+                     "[{\"vendor\":\"claude\",\"enabled\":true,\"status\":\"ok\"},"
+                     "{\"vendor\":\"codex\",\"enabled\":true,\"status\":\"ok\"}]"));
   test__drain_loop();
 
   bf_biz_cluster_fini();
@@ -2537,6 +2543,14 @@ static int test_case_anom6_api_key_harness_and_persist(const char *pcDbPath)
   memset(&stLocal, 0, sizeof(stLocal));
   CHECK(DM_OK == bf_cluster_node_get("dev_mac_anom6", &stLocal));
   CHECK(NULL != strstr(stLocal.acHarnessesJson, "\"claude\""));
+  CHECK(NULL != strstr(stLocal.acHarnessesJson, "\"codex\""));
+  /* #41509: 探针尚未返回前（u32Cnt==0），bf_cluster_sync_local_harnesses 不得抹掉已持久化非空列表
+   */
+  bf_cluster_sync_local_harnesses();
+  memset(&stLocal, 0, sizeof(stLocal));
+  CHECK(DM_OK == bf_cluster_node_get("dev_mac_anom6", &stLocal));
+  CHECK(NULL != strstr(stLocal.acHarnessesJson, "\"claude\""));
+  CHECK(NULL != strstr(stLocal.acHarnessesJson, "\"codex\""));
 
   test__drain_loop();
   bf_biz_cluster_fini();
@@ -3216,19 +3230,465 @@ static int test_case_bf654_loopback_bind_env(const char *pcDbPath)
   return 0;
 }
 
+static int test_case_bf898_mobile_allowlist_node_list_and_ws_presence(dm_in const char *pcDbPath)
+{
+  bf_biz_cluster_opt_st stOpt;
+  bf_svc_sync_opt_st stSyncOpt;
+  bf_bot_managed_dev_view_st astViews[BF_CLUSTER_NODE_MAX];
+  char acIpadTok[80];
+  char acAndroidTok[80];
+  char acRevokedTok[80];
+  char acDevOut[BF_CLUSTER_DEV_ID_CAP];
+  char acWinner[BF_CLUSTER_DEV_ID_CAP];
+  uint32 u32Cnt = 0u;
+  uint32 u32I = 0u;
+  bool_t bFoundIpad = DM_FALSE;
+  bool_t bFoundAndroid = DM_FALSE;
+  bool_t bFoundRevoked = DM_FALSE;
+
+  memset(&stOpt, 0, sizeof(stOpt));
+  memset(&stSyncOpt, 0, sizeof(stSyncOpt));
+  stSyncOpt.pcLocalDeviceID = "dev_mac_primary";
+  stSyncOpt.u32DebounceMs = 50u;
+  stOpt.pcLocalDeviceID = "dev_mac_primary";
+  stOpt.pcLocalName = "Mac Mini";
+  stOpt.pcLocalOs = "macos";
+  stOpt.pcLocalFormFactor = "desktop";
+  stOpt.u32LocalRoleTier = BF_ROLE_TIER_WORKSTATION;
+
+  dm_set_init_phase(DM_TRUE);
+  CHECK(DM_OK == dm_db_open(pcDbPath));
+  CHECK(DM_OK == bf_svc_sync_init(&stSyncOpt));
+  CHECK(DM_OK == bf_biz_cluster_init(&stOpt));
+  dm_set_init_phase(DM_FALSE);
+
+  CHECK(DM_OK == bf_cluster_session_token_issue("ipad_air4_01", "iPad Air 4",
+                                                BF_ROLE_TIER_CONTROL_ONLY, acIpadTok,
+                                                sizeof(acIpadTok), acDevOut, sizeof(acDevOut)));
+  CHECK(0 == strcmp(acDevOut, "ipad_air4_01"));
+  CHECK(DM_OK == bf_cluster_session_token_issue("android_mob_01", "vivo V2463A",
+                                                BF_ROLE_TIER_CONTROL_ONLY, acAndroidTok,
+                                                sizeof(acAndroidTok), acDevOut, sizeof(acDevOut)));
+  CHECK(DM_OK == bf_cluster_session_token_issue("iphone_revoked_01", "Revoked Phone",
+                                                BF_ROLE_TIER_CONTROL_ONLY, acRevokedTok,
+                                                sizeof(acRevokedTok), acDevOut, sizeof(acDevOut)));
+  CHECK(DM_OK == bf_cluster_allowlist_revoke("iphone_revoked_01"));
+
+  memset(acDevOut, 0, sizeof(acDevOut));
+  CHECK(DM_TRUE == bf_cluster_session_token_verify_dev(acIpadTok, acDevOut, sizeof(acDevOut)));
+  CHECK(0 == strcmp(acDevOut, "ipad_air4_01"));
+
+  /* Connect iPad Air 4 mobile WS session -> online=true in dev.node.list (bot_id=0) */
+  bf_cluster_mobile_session_set("ipad_air4_01", DM_TRUE);
+
+  memset(astViews, 0, sizeof(astViews));
+  CHECK(DM_OK == bf_cluster_node_list(0, astViews, BF_CLUSTER_NODE_MAX, &u32Cnt));
+  CHECK(3u == u32Cnt);
+  for (u32I = 0u; u32I < u32Cnt; u32I++)
+  {
+    if (0 == strcmp(astViews[u32I].acDeviceID, "ipad_air4_01"))
+    {
+      bFoundIpad = DM_TRUE;
+      CHECK(DM_TRUE == astViews[u32I].bOnline);
+      CHECK(BF_ROLE_TIER_CONTROL_ONLY == astViews[u32I].u32RoleTier);
+      CHECK(DM_FALSE == astViews[u32I].bCanRunBot);
+      CHECK(BF_BOT_DEV_CONTROL_ONLY == astViews[u32I].eBotCap);
+      CHECK(0 == strcmp(astViews[u32I].acOs, "ios"));
+      CHECK(0 == strcmp(astViews[u32I].acFormFactor, "tablet"));
+    }
+    else if (0 == strcmp(astViews[u32I].acDeviceID, "android_mob_01"))
+    {
+      bFoundAndroid = DM_TRUE;
+      CHECK(DM_FALSE == astViews[u32I].bOnline);
+      CHECK(BF_ROLE_TIER_CONTROL_ONLY == astViews[u32I].u32RoleTier);
+      CHECK(DM_FALSE == astViews[u32I].bCanRunBot);
+      CHECK(0 == strcmp(astViews[u32I].acOs, "android"));
+      CHECK(0 == strcmp(astViews[u32I].acFormFactor, "phone"));
+    }
+    else if (0 == strcmp(astViews[u32I].acDeviceID, "iphone_revoked_01"))
+    {
+      bFoundRevoked = DM_TRUE;
+    }
+  }
+  CHECK((DM_TRUE == bFoundIpad) && (DM_TRUE == bFoundAndroid) && (DM_FALSE == bFoundRevoked));
+
+  /* Election must still exclude role_tier=1 controllers; bot_id>0 list stays compute-only */
+  memset(acWinner, 0, sizeof(acWinner));
+  CHECK(DM_OK == bf_cluster_elect_winner(acWinner, sizeof(acWinner)));
+  CHECK(0 == strcmp(acWinner, "dev_mac_primary"));
+  CHECK(DM_OK == bf_cluster_node_list(2, astViews, BF_CLUSTER_NODE_MAX, &u32Cnt));
+  CHECK(1u == u32Cnt);
+
+  /* Disconnect iPad WS session -> flips back to online=false */
+  bf_cluster_mobile_session_set("ipad_air4_01", DM_FALSE);
+  CHECK(DM_OK == bf_cluster_node_list(0, astViews, BF_CLUSTER_NODE_MAX, &u32Cnt));
+  for (u32I = 0u; u32I < u32Cnt; u32I++)
+  {
+    if (0 == strcmp(astViews[u32I].acDeviceID, "ipad_air4_01"))
+    {
+      CHECK(DM_FALSE == astViews[u32I].bOnline);
+    }
+  }
+
+  dm_crypto_zero(acIpadTok, sizeof(acIpadTok));
+  dm_crypto_zero(acAndroidTok, sizeof(acAndroidTok));
+  dm_crypto_zero(acRevokedTok, sizeof(acRevokedTok));
+  test__drain_loop();
+  bf_biz_cluster_fini();
+  bf_svc_sync_fini();
+  dm_db_close();
+  printf("  [PASS] TC-BF898: mobile allowlist role_tier=1 & WS online presence in dev.node.list\n");
+  return 0;
+}
+
+typedef struct test_p1_5_tomb_chk
+{
+  const char *pcDevID;
+  bool_t bNodeExists;
+  bool_t bManagedExists;
+  bool_t bTombExists;
+  bool_t bHashExists;
+  const char *pcReplayJson;
+  int iReplayRc;
+  uint32 u32ReplayChanged;
+  int iDone;
+} test_p1_5_tomb_chk_st;
+
+static int test__p1_5_check_and_replay_db(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  test_p1_5_tomb_chk_st *pstC = (test_p1_5_tomb_chk_st *)pvUser;
+  dm_stmt_st *pstS = NULL;
+  char acSha[DM_SHA256_HEX_SIZE];
+
+  if (NULL != pstC->pcReplayJson)
+  {
+    pstC->iReplayRc = sync_apply_delta_frame(pstDb, "dev_offline_peer", pstC->pcReplayJson,
+                                             strlen(pstC->pcReplayJson));
+    pstC->u32ReplayChanged = g_stSync.u32LastDeltaChanged;
+  }
+  pstC->bNodeExists = DM_FALSE;
+  if (DM_OK == dm_db_prep(pstDb, "SELECT 1 FROM dev_node WHERE device_id=?1;", &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pstC->pcDevID, -1);
+    pstC->bNodeExists = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+    dm_db_finalize(pstS);
+  }
+  pstC->bManagedExists = DM_FALSE;
+  if (DM_OK ==
+      dm_db_prep(pstDb, "SELECT 1 FROM bot_managed_device WHERE target_device_id=?1;", &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pstC->pcDevID, -1);
+    pstC->bManagedExists = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+    dm_db_finalize(pstS);
+  }
+  (void)sync__tombstone_exists_db(pstDb, "dev_node", pstC->pcDevID, &pstC->bTombExists);
+  (void)sync__hash_get_db(pstDb, "dev_node", pstC->pcDevID, acSha, &pstC->bHashExists);
+  return DM_OK;
+}
+
+static void test__p1_5_done(dm_in int iRc, dm_io void *pvUser)
+{
+  test_p1_5_tomb_chk_st *pstC = (test_p1_5_tomb_chk_st *)pvUser;
+  (void)iRc;
+  if (NULL != pstC)
+  {
+    pstC->iDone = 1;
+  }
+}
+
+static void test__p1_5_wait(dm_in const test_p1_5_tomb_chk_st *pstC)
+{
+  uint64 u64End = (uint64)bf_now_mono_ms() + 5000u;
+  while ((0 == pstC->iDone) && ((uint64)bf_now_mono_ms() < u64End))
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    if (0 == pstC->iDone)
+    {
+      dm_sleep(1u);
+    }
+  }
+}
+
+static void test__p1_5_wait_dirty(dm_in uint32 u32MinCnt)
+{
+  uint64 u64End = (uint64)bf_now_mono_ms() + 2000u;
+  while ((sync_dirty_count() < u32MinCnt) && ((uint64)bf_now_mono_ms() < u64End))
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    if (sync_dirty_count() < u32MinCnt)
+    {
+      dm_sleep(2u);
+    }
+  }
+}
+
+static int test_case_p1_5_dev_node_tombstone_and_anti_resurrect(dm_in const char *pcDbPath)
+{
+  bf_biz_cluster_opt_st stOpt;
+  bf_svc_sync_opt_st stSyncOpt;
+  bf_cluster_node_st stGhost;
+  bf_cluster_node_st stOld;
+  bf_cluster_node_st stProbe;
+  bf__sync_entity_st *pstEnt = NULL;
+  test_p1_5_tomb_chk_st stChk;
+  uint32 u32Pruned = 0u;
+
+  memset(&stOpt, 0, sizeof(stOpt));
+  memset(&stSyncOpt, 0, sizeof(stSyncOpt));
+  stSyncOpt.pcLocalDeviceID = "dev_p15_primary";
+  stSyncOpt.u32DebounceMs = 5000u;
+  stOpt.pcLocalDeviceID = "dev_p15_primary";
+  stOpt.pcLocalName = "Primary";
+  stOpt.pcLocalOs = "macos";
+  stOpt.pcLocalFormFactor = "desktop";
+  stOpt.u32LocalRoleTier = BF_ROLE_TIER_WORKSTATION;
+
+  dm_set_init_phase(DM_TRUE);
+  CHECK(DM_OK == dm_db_open(pcDbPath));
+  CHECK(DM_OK == bf_svc_sync_init(&stSyncOpt));
+  bf_svc_sync_set_epoch(5u, DM_TRUE);
+  bf_svc_sync_set_primary("dev_p15_primary");
+  CHECK(DM_OK == bf_biz_cluster_init(&stOpt));
+  dm_set_init_phase(DM_FALSE);
+
+  pstEnt = sync__find_entity("dev_node");
+  CHECK((NULL != pstEnt) && (NULL != pstEnt->stReg.pfDelete));
+
+  /* 1. bf_cluster_node_remove -> atomic DB delete + sync_tombstone + stale put rejected */
+  test__make_node(&stGhost, "dev_p15_ghost", "desktop", BF_ROLE_TIER_DESKTOP, DM_FALSE, DM_FALSE,
+                  1u, "[]");
+  stGhost.i64LastSeenMs = g_stEnv.i64WallMs - 10000LL;
+  stGhost.i64UpdatedMs = g_stEnv.i64WallMs;
+  CHECK(DM_OK == bf_cluster_node_upsert(&stGhost));
+  test__drain_loop();
+  CHECK(DM_OK == bf_cluster_node_remove("dev_p15_ghost"));
+  CHECK(DM_NOT_FOUND == bf_cluster_node_get("dev_p15_ghost", &stProbe));
+  test__p1_5_wait_dirty(1u);
+  CHECK(sync_dirty_count() >= 1u);
+
+  memset(&stChk, 0, sizeof(stChk));
+  stChk.pcDevID = "dev_p15_ghost";
+  stChk.pcReplayJson =
+      "{\"type\":\"delta\",\"epoch\":5,\"seq\":9,\"items\":["
+      "{\"entity_type\":\"dev_node\",\"uid\":\"dev_p15_ghost\",\"op\":\"put\",\"deleted_ms\":0,"
+      "\"payload\":{\"device_id\":\"dev_p15_ghost\",\"name\":\"Ghost\",\"os\":\"windows\","
+      "\"device_form_factor\":\"desktop\",\"role_tier\":20,\"online\":1,"
+      "\"updated_ms\":1999999999000}}]}";
+  CHECK(DM_OK == dm_db_submit(test__p1_5_check_and_replay_db, test__p1_5_done, &stChk));
+  test__p1_5_wait(&stChk);
+  CHECK(1 == stChk.iDone);
+  CHECK((DM_OK == stChk.iReplayRc) && (0u == stChk.u32ReplayChanged));
+  CHECK((DM_FALSE == stChk.bNodeExists) && (DM_FALSE == stChk.bManagedExists));
+  CHECK((DM_TRUE == stChk.bTombExists) && (DM_FALSE == stChk.bHashExists));
+
+  /* 2. bf_cluster_node_prune_offline -> atomic DB delete + durable tombstone */
+  test__make_node(&stOld, "dev_p15_old", "desktop", BF_ROLE_TIER_DESKTOP, DM_FALSE, DM_FALSE, 1u,
+                  "[]");
+  stOld.i64LastSeenMs = g_stEnv.i64WallMs - (48LL * 3600LL * 1000LL);
+  stOld.i64UpdatedMs = stOld.i64LastSeenMs;
+  CHECK(DM_OK == bf_cluster_node_upsert(&stOld));
+  test__drain_loop();
+  CHECK(DM_OK == bf_cluster_node_prune_offline(g_stEnv.i64WallMs, 3600LL * 1000LL, &u32Pruned));
+  CHECK(1u == u32Pruned);
+  test__drain_loop();
+  memset(&stChk, 0, sizeof(stChk));
+  stChk.pcDevID = "dev_p15_old";
+  CHECK(DM_OK == dm_db_submit(test__p1_5_check_and_replay_db, test__p1_5_done, &stChk));
+  test__p1_5_wait(&stChk);
+  CHECK(1 == stChk.iDone);
+  CHECK((DM_FALSE == stChk.bNodeExists) && (DM_TRUE == stChk.bTombExists));
+
+  /* 3. Remote op="del" cannot self-delete local_device_id */
+  memset(&stChk, 0, sizeof(stChk));
+  stChk.pcDevID = "dev_p15_primary";
+  stChk.pcReplayJson = "{\"type\":\"delta\",\"epoch\":5,\"seq\":11,\"items\":["
+                       "{\"entity_type\":\"dev_node\",\"uid\":\"dev_p15_primary\",\"op\":\"del\","
+                       "\"deleted_ms\":1796800999000}]}";
+  CHECK(DM_OK == dm_db_submit(test__p1_5_check_and_replay_db, test__p1_5_done, &stChk));
+  test__p1_5_wait(&stChk);
+  CHECK(1 == stChk.iDone);
+  CHECK(DM_TRUE == stChk.bNodeExists);
+
+  test__drain_loop();
+  bf_biz_cluster_fini();
+  bf_svc_sync_fini();
+  dm_db_close();
+  printf("  [PASS] TC-P1-5-DEVNODE: dev_node pfDelete + durable tombstone + anti-resurrect\n");
+  return 0;
+}
+
+typedef struct bf871_loop_peer
+{
+  dm_tcp_st stTcp;
+  dm_connect_st stConn;
+  uint8 au8Priv[DM_CRYPTO_ED25519_PRIV_LEN];
+  uint8 au8Pub[DM_CRYPTO_ED25519_PUB_LEN];
+  char acDevID[64];
+  char acGroupTag[40];
+  bool_t bEofOrErr;
+  bool_t bClosed;
+  char acScratch[1024];
+} bf871_loop_peer_st;
+
+static void bf871__peer_alloc(dm_io dm_handle_st *pstH, dm_in size_t uSug, dm_out dm_buf_st *pstB)
+{
+  bf871_loop_peer_st *pstP = (bf871_loop_peer_st *)pstH->data;
+  (void)uSug;
+  pstB->base = pstP->acScratch;
+  pstB->len = sizeof(pstP->acScratch);
+}
+
+static void bf871__peer_read(dm_io dm_stream_st *pstS, dm_in ssize_t nRead,
+                             dm_in const dm_buf_st *pstB)
+{
+  bf871_loop_peer_st *pstP = (bf871_loop_peer_st *)pstS->data;
+  (void)pstB;
+  if ((NULL != pstP) && (nRead < 0))
+    pstP->bEofOrErr = DM_TRUE;
+}
+
+static void bf871__peer_on_connect(dm_io dm_connect_st *pstReq, dm_in int iStatus)
+{
+  bf871_loop_peer_st *pstP = (bf871_loop_peer_st *)pstReq->data;
+  uint8 au8Sig[DM_CRYPTO_ED25519_SIG_LEN];
+  char acPubHex[65], acSigHex[129], acMsg[128], acHello[512];
+  int iLen = 0;
+
+  if ((NULL == pstP) || (iStatus < 0))
+  {
+    if (NULL != pstP)
+      pstP->bEofOrErr = DM_TRUE;
+    return;
+  }
+  (void)dm_read_start((dm_stream_st *)&pstP->stTcp, bf871__peer_alloc, bf871__peer_read);
+  (void)dm_hex_encode(pstP->au8Pub, sizeof(pstP->au8Pub), acPubHex, sizeof(acPubHex),
+                      DM_HEX_FLAG_LOWER);
+  (void)snprintf(acMsg, sizeof(acMsg), "%s:nonce-bf871", pstP->acDevID);
+  (void)dm_crypto_ed25519_sign(pstP->au8Priv, (const uint8 *)acMsg, strlen(acMsg), au8Sig);
+  (void)dm_hex_encode(au8Sig, sizeof(au8Sig), acSigHex, sizeof(acSigHex), DM_HEX_FLAG_LOWER);
+  iLen = snprintf(acHello, sizeof(acHello),
+                  "{\"proto_ver\":3,\"device_id\":\"%s\",\"name\":\"%s\","
+                  "\"os\":\"linux\",\"device_form_factor\":\"desktop\",\"role\":\"follower\","
+                  "\"role_tier\":20,\"cluster_epoch\":1,\"primary_device_id\":\"dev_bf871\","
+                  "\"group_tag\":\"%s\",\"ed25519_pub\":\"%s\","
+                  "\"nonce\":\"nonce-bf871\",\"sig_hex\":\"%s\",\"sync_port\":0}",
+                  pstP->acDevID, pstP->acDevID, pstP->acGroupTag, acPubHex, acSigHex);
+  (void)sync__tr_send_stream_framed(&pstP->stTcp, BF_CHAN_ID_CTRL, BF_SYNC_OP_HELLO, 1u, acHello,
+                                    (uint32)iLen);
+}
+
+static void bf871__peer_on_closed(dm_io dm_handle_st *pstH)
+{
+  bf871_loop_peer_st *pstP = (bf871_loop_peer_st *)pstH->data;
+  if (NULL != pstP)
+    pstP->bClosed = DM_TRUE;
+}
+
+static int bf871__run_hello_probe(uint16 u16Port, const char *pcDevID, const char *pcGroupTag,
+                                  bool_t bExpectAuthed)
+{
+  bf871_loop_peer_st stPeer;
+  struct sockaddr_in stAddr;
+  uint64 u64End = 0u;
+  bool_t bAuthed = DM_FALSE;
+
+  memset(&stPeer, 0, sizeof(stPeer));
+  bf_str_copy(stPeer.acDevID, sizeof(stPeer.acDevID), pcDevID);
+  bf_str_copy(stPeer.acGroupTag, sizeof(stPeer.acGroupTag), pcGroupTag);
+  CHECK(DM_OK == dm_crypto_ed25519_keygen(stPeer.au8Priv, stPeer.au8Pub));
+  CHECK(0 == dm_tcp_init(dm_default_loop(), &stPeer.stTcp));
+  stPeer.stTcp.data = &stPeer;
+  stPeer.stConn.data = &stPeer;
+  memset(&stAddr, 0, sizeof(stAddr));
+  CHECK(0 == dm_ip4_addr("127.0.0.1", (int)u16Port, &stAddr));
+  CHECK(0 == dm_tcp_connect(&stPeer.stConn, &stPeer.stTcp, (const struct sockaddr *)&stAddr,
+                            bf871__peer_on_connect));
+  u64End = (uint64)bf_now_mono_ms() + 1500u;
+  while ((uint64)bf_now_mono_ms() < u64End)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    if ((DM_TRUE == bExpectAuthed) && (DM_TRUE == bf_svc_sync_is_direct_peer(pcDevID)))
+    {
+      bAuthed = DM_TRUE;
+      break;
+    }
+    if ((DM_FALSE == bExpectAuthed) && (DM_TRUE == stPeer.bEofOrErr))
+      break;
+    dm_sleep(5u);
+  }
+  if (DM_FALSE == bExpectAuthed)
+    bAuthed = bf_svc_sync_is_direct_peer(pcDevID);
+  dm_close((dm_handle_st *)&stPeer.stTcp, bf871__peer_on_closed);
+  u64End = (uint64)bf_now_mono_ms() + 1000u;
+  while ((DM_FALSE == stPeer.bClosed) && ((uint64)bf_now_mono_ms() < u64End))
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    dm_sleep(2u);
+  }
+  CHECK(bAuthed == bExpectAuthed);
+  return 0;
+}
+
+static int test_case_bf871_unenrolled_loopback_hello_denied(const char *pcDbPath)
+{
+  bf_biz_cluster_opt_st stOpt;
+  bf_svc_sync_opt_st stSyncOpt;
+  bf_cluster_node_st stKnown;
+  char acEnroll[] = "{\"action\":\"login\",\"account_name\":\"bf871@example.com\","
+                    "\"passphrase\":\"bf871-pass-1234\"}";
+  char acTag[40];
+  uint16 u16Port = 0u;
+
+  dm_set_init_phase(DM_TRUE);
+  CHECK(DM_OK == dm_db_open(pcDbPath));
+  CHECK(DM_OK == bf_svc_sched_init(DM_TRUE, 1u));
+  memset(&stSyncOpt, 0, sizeof(stSyncOpt));
+  stSyncOpt.pcLocalDeviceID = "dev_bf871";
+  CHECK(DM_OK == bf_svc_sync_init(&stSyncOpt));
+  test__make_opt(&stOpt, "dev_bf871", BF_ROLE_TIER_DESKTOP, BF_CROLE_PRIMARY);
+  bf_cluster_wire_default_opt(&stOpt);
+  CHECK(DM_OK == bf_biz_cluster_init(&stOpt));
+  dm_set_init_phase(DM_FALSE);
+
+  /* Pre-seed dev_node on untouched unenrolled node: MUST STILL reject 127.0.0.1 HELLO (DM_PERM) */
+  test__make_node(&stKnown, "dev_peer_871", "desktop", BF_ROLE_TIER_DESKTOP, DM_TRUE, DM_FALSE, 1u,
+                  "[]");
+  CHECK(DM_OK == bf_cluster_node_upsert(&stKnown));
+  CHECK(DM_OK == bf_cluster_sync_transport_start(0u, NULL, NULL));
+  u16Port = bf_svc_sync_transport_port();
+  CHECK(u16Port > 0u);
+  CHECK(0 == bf871__run_hello_probe(u16Port, "dev_peer_871", "", DM_FALSE));
+
+  /* After enrolling with valid 32-hex group_tag, matching HELLO succeeds */
+  CHECK(DM_OK == bf_cluster_enroll_rpc(DM_FRAME_F_SENSITIVE, acEnroll, strlen(acEnroll), NULL));
+  memset(acTag, 0, sizeof(acTag));
+  CHECK(DM_OK == bf_cluster_lan_group_tag_get(acTag, sizeof(acTag)));
+  CHECK(32u == strlen(acTag));
+  CHECK(0 == bf871__run_hello_probe(u16Port, "dev_peer_871", acTag, DM_TRUE));
+
+  bf_cluster_sync_transport_stop();
+  bf_biz_cluster_fini();
+  bf_svc_sync_fini();
+  bf_svc_sched_fini();
+  dm_db_close();
+  test__drain_loop();
+  printf("[PASS] test_case_bf871_unenrolled_loopback_hello_denied\n");
+  return 0;
+}
+
 int main(void)
 {
-  const char *pcDir = "/tmp/bf_p3_test_cluster_run";
-  char acDbPath[256];
+  const char *pcDir = g_acClusterRunDir;
+  char acDbPath[BF_TEST_DB_PATH_CAP + 64u];
   size_t uLeak = 0u;
 
   dm_mem_tag_init();
   dm_set_loop_thread();
 
-  (void)dm_fs_rm_rf(pcDir);
-  if (DM_OK != dm_fs_mkdir_p(pcDir, 0700))
+  if (DM_OK !=
+      bf_test_db_fixture_make_dir("biz_cluster", g_acClusterRunDir, sizeof(g_acClusterRunDir)))
   {
-    fprintf(stderr, "[FAIL] mkdir_p %s\n", pcDir);
+    fprintf(stderr, "[FAIL] bf_test_db_fixture_make_dir(biz_cluster)\n");
     return 1;
   }
 
@@ -3296,7 +3756,7 @@ int main(void)
   }
 
   {
-    char acSecDb[256];
+    char acSecDb[BF_TEST_DB_PATH_CAP + 64u];
     snprintf(acDbPath, sizeof(acDbPath), "%s/c10_pri.db", pcDir);
     snprintf(acSecDb, sizeof(acSecDb), "%s/c10_sec.db", pcDir);
     if (0 != test_case_bf380_usage_and_budget_sync(acDbPath, acSecDb))
@@ -3349,8 +3809,8 @@ int main(void)
   }
 
   {
-    char acFreshDb[256];
-    char acLegacyDb[256];
+    char acFreshDb[BF_TEST_DB_PATH_CAP + 64u];
+    char acLegacyDb[BF_TEST_DB_PATH_CAP + 64u];
     snprintf(acFreshDb, sizeof(acFreshDb), "%s/c17_bf675_fresh.db", pcDir);
     snprintf(acLegacyDb, sizeof(acLegacyDb), "%s/c17_bf675_legacy.db", pcDir);
     if (0 != test_case_bf675_allow_takeover_default_and_v3_migration(acFreshDb, acLegacyDb))
@@ -3367,6 +3827,27 @@ int main(void)
     return 1;
   }
 
+  snprintf(acDbPath, sizeof(acDbPath), "%s/c19_bf898.db", pcDir);
+  if (0 != test_case_bf898_mobile_allowlist_node_list_and_ws_presence(acDbPath))
+  {
+    (void)dm_fs_rm_rf(pcDir);
+    return 1;
+  }
+
+  snprintf(acDbPath, sizeof(acDbPath), "%s/c20_p1_5.db", pcDir);
+  if (0 != test_case_p1_5_dev_node_tombstone_and_anti_resurrect(acDbPath))
+  {
+    (void)dm_fs_rm_rf(pcDir);
+    return 1;
+  }
+
+  snprintf(acDbPath, sizeof(acDbPath), "%s/c21_bf871.db", pcDir);
+  if (0 != test_case_bf871_unenrolled_loopback_hello_denied(acDbPath))
+  {
+    (void)dm_fs_rm_rf(pcDir);
+    return 1;
+  }
+
   (void)dm_fs_rm_rf(pcDir);
   test__drain_loop();
   (void)dm_loop_close(dm_default_loop());
@@ -3377,6 +3858,6 @@ int main(void)
     fprintf(stderr, "[FAIL] memory leaked: %zu bytes\n", uLeak);
     return 1;
   }
-  printf("[PASS] test_biz_cluster (all 18 suites, leaked=0)\n");
+  printf("[PASS] test_biz_cluster (all 21 suites, leaked=0)\n");
   return 0;
 }

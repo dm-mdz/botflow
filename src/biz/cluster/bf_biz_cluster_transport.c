@@ -8,8 +8,9 @@
 
 #define DM_LOG_MOD "biz.cluster.transport"
 
+#include "bf_biz_account_reg.h"
 #include "bf_biz_cluster_priv.h"
-#include <dm/screen.h>
+#include <dm.h>
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/workspace/bf_biz_workspace.h"
 #include "svc/blob/bf_svc_blob.h"
@@ -18,6 +19,7 @@
 #include <string.h>
 
 #define BF_CLT_BLOB_SWEEP_MS 10000u
+#define BF__CLUSTER_LOCAL_NODE_PUSH_COOLDOWN_MS 2000u
 
 static uint32 g_u32CltBlobSweepJobID = 0u;
 static char s_aacPendingRmPeers[BF_CLUSTER_NODE_MAX][BF_CLUSTER_DEV_ID_CAP];
@@ -142,10 +144,11 @@ static void bf__clt_apply_node_mem_upsert(dm_in const bf_cluster_node_st *pstIn)
   {
     char acOldLan[128];
     char acOldH[BF_CLUSTER_HARNESS_CAP];
-    bool_t bKeepOnline =
-        ((DM_TRUE == bDirect) || (DM_TRUE == pstSlot->stNode.bOnline)) ? DM_TRUE : DM_FALSE;
+    bool_t bWasOnline = pstSlot->stNode.bOnline;
     int64 i64OldSeen = pstSlot->stNode.i64LastSeenMs;
     int64 i64OldUpd = pstSlot->stNode.i64UpdatedMs;
+    bool_t bFresherOnline =
+        ((DM_TRUE == pstIn->bOnline) && (pstIn->i64UpdatedMs > i64OldUpd)) ? DM_TRUE : DM_FALSE;
 
     bf_str_copy(acOldLan, sizeof(acOldLan), pstSlot->stNode.acAddrLan);
     bf_str_copy(acOldH, sizeof(acOldH), pstSlot->stNode.acHarnessesJson);
@@ -156,13 +159,29 @@ static void bf__clt_apply_node_mem_upsert(dm_in const bf_cluster_node_st *pstIn)
     {
       bf_str_copy(pstSlot->stNode.acHarnessesJson, sizeof(pstSlot->stNode.acHarnessesJson), acOldH);
     }
-    if (DM_TRUE == bKeepOnline)
+    if (DM_TRUE == bDirect)
+    {
+      pstSlot->stNode.bOnline = DM_TRUE;
+      pstSlot->stNode.i64LastSeenMs = i64Now;
+    }
+    else if (DM_TRUE == bWasOnline)
     {
       pstSlot->stNode.bOnline = DM_TRUE;
       pstSlot->stNode.i64LastSeenMs =
-          (DM_TRUE == bDirect)
-              ? i64Now
-              : ((i64OldSeen > pstIn->i64LastSeenMs) ? i64OldSeen : pstIn->i64LastSeenMs);
+          ((DM_TRUE == bFresherOnline) && (pstIn->i64LastSeenMs > i64OldSeen))
+              ? pstIn->i64LastSeenMs
+              : i64OldSeen;
+    }
+    else if (DM_TRUE == bFresherOnline)
+    {
+      pstSlot->stNode.bOnline = DM_TRUE;
+      pstSlot->stNode.i64LastSeenMs =
+          (pstIn->i64LastSeenMs > i64OldSeen) ? pstIn->i64LastSeenMs : i64OldSeen;
+    }
+    else
+    {
+      pstSlot->stNode.bOnline = DM_FALSE;
+      pstSlot->stNode.i64LastSeenMs = i64OldSeen;
     }
     if (i64OldUpd > pstSlot->stNode.i64UpdatedMs)
     {
@@ -255,7 +274,7 @@ static void bf__clt_on_blob_frame(dm_in const char *pcPeerID, dm_in uint16 u16Su
                                   dm_io void *pvUser)
 {
   (void)pvUser;
-  if (BF_BLOB_SUB_STREAM_PUSH_CUA == u16SubOp)
+  if ((BF_BLOB_SUB_STREAM_PUSH_CUA == u16SubOp) || (BF_BLOB_SUB_AFAR_RELAY == u16SubOp))
   {
     bf_svc_sync_stream_on_media_frame(pcPeerID, u16SubOp, pu8Data, u32Len);
     return;
@@ -332,12 +351,8 @@ static int bf__clt_sync_verify_peer(dm_in const bf_sync_hello_info_st *pstPeer,
   }
   else
   {
-    bf_cluster_node_st stKnown;
-    if (('\0' != pstPeer->acGroupTag[0]) ||
-        (DM_OK != bf_cluster_node_get(pstPeer->acDeviceID, &stKnown)))
-    {
-      return DM_PERM;
-    }
+    /* BF-871: Unenrolled local node MUST fail-closed (DM_PERM) unconditionally. */
+    return DM_PERM;
   }
 
   memset(&stNode, 0, sizeof(stNode));
@@ -419,6 +434,85 @@ static void bf__clt_sync_on_hb(dm_in const char *pcPeerID, dm_in uint32 u32RttMs
   (void)bf_cluster_reconcile_role();
 }
 
+void bf_cluster_force_push_local_node(dm_in const char *pcReason, dm_in bool_t bBypassCooldown)
+{
+  bf__cluster_node_slot_st *pstSlot = NULL;
+  uint64 u64NowMono = 0u;
+  int64 i64Now = 0;
+
+  if (DM_TRUE != g_stCluster.bInited)
+  {
+    return;
+  }
+  u64NowMono = bf__cluster_now_mono_ms();
+  if ((DM_FALSE == bBypassCooldown) && (g_stCluster.u64LastLocalNodePushMonoMs > 0u) &&
+      (u64NowMono >= g_stCluster.u64LastLocalNodePushMonoMs) &&
+      ((u64NowMono - g_stCluster.u64LastLocalNodePushMonoMs) <
+       (uint64)BF__CLUSTER_LOCAL_NODE_PUSH_COOLDOWN_MS))
+  {
+    return;
+  }
+  pstSlot = bf__cluster_find_node(g_stCluster.stStatus.acLocalDeviceID);
+  if (NULL == pstSlot)
+  {
+    return;
+  }
+  if (DM_FALSE == bf__clt_harness_is_nonempty(pstSlot->stNode.acHarnessesJson))
+  {
+    bf_cluster_sync_local_harnesses();
+    pstSlot = bf__cluster_find_node(g_stCluster.stStatus.acLocalDeviceID);
+    if (NULL == pstSlot)
+    {
+      return;
+    }
+  }
+  i64Now = bf__cluster_now_wall_ms();
+  if (i64Now <= pstSlot->stNode.i64UpdatedMs)
+  {
+    i64Now = pstSlot->stNode.i64UpdatedMs + 1;
+  }
+  pstSlot->stNode.bOnline = DM_TRUE;
+  pstSlot->stNode.i64UpdatedMs = i64Now;
+  if (i64Now > pstSlot->stNode.i64LastSeenMs)
+  {
+    pstSlot->stNode.i64LastSeenMs = i64Now;
+  }
+  pstSlot->i64LastSavedMs = i64Now;
+  g_stCluster.u64LastLocalNodePushMonoMs = (u64NowMono > 0u) ? u64NowMono : 1u;
+  (void)bf__cluster_submit_save_node(&pstSlot->stNode);
+  (void)sync_notify_change("dev_node", pstSlot->stNode.acDeviceID, NULL);
+  BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = "CLUSTER_LOCAL_NODE_FORCE_PUSH"}),
+              "reason=%s dev=%s harnesses_len=%u updated_ms=%lld",
+              (NULL != pcReason) ? pcReason : "unknown", pstSlot->stNode.acDeviceID,
+              (unsigned)strlen(pstSlot->stNode.acHarnessesJson), (long long)i64Now);
+}
+
+static void bf__clt_sync_on_peer_authed(dm_in const char *pcPeerID, dm_io void *pvUser)
+{
+  (void)pvUser;
+  bf_cluster_force_push_local_node("peer_authed", DM_FALSE);
+  if ((DM_TRUE == g_stCluster.bInited) && (BF_CROLE_PRIMARY == g_stCluster.stStatus.eRole) &&
+      (NULL != pcPeerID) && ('\0' != pcPeerID[0]) &&
+      (0 != strcmp(pcPeerID, g_stCluster.stStatus.acLocalDeviceID)))
+  {
+    bf__cluster_node_slot_st *pstPeer = bf__cluster_find_node(pcPeerID);
+    if (NULL != pstPeer)
+    {
+      int64 i64Now = bf__cluster_now_wall_ms();
+      if (i64Now <= pstPeer->stNode.i64UpdatedMs)
+      {
+        i64Now = pstPeer->stNode.i64UpdatedMs + 1;
+      }
+      pstPeer->stNode.bOnline = DM_TRUE;
+      pstPeer->stNode.i64LastSeenMs = i64Now;
+      pstPeer->stNode.i64UpdatedMs = i64Now;
+      pstPeer->i64LastSavedMs = i64Now;
+      (void)bf__cluster_submit_save_node(&pstPeer->stNode);
+      (void)sync_notify_change("dev_node", pstPeer->stNode.acDeviceID, NULL);
+    }
+  }
+}
+
 static void bf__clt_sync_on_peer_lost(dm_in const char *pcPeerID, dm_in const char *pcReason,
                                       dm_io void *pvUser)
 {
@@ -458,11 +552,13 @@ int bf_cluster_sync_transport_start(dm_in uint16 u16HttpPort,
   uint16 u16SyncPort = 0u;
   int iRc = DM_OK;
 
+  g_stCluster.u64LastLocalNodePushMonoMs = 0u;
   memset(&stTr, 0, sizeof(stTr));
   stTr.pfBuildHello = bf__clt_sync_build_hello;
   stTr.pfVerifyPeer = bf__clt_sync_verify_peer;
   stTr.pfOnHeartbeat = bf__clt_sync_on_hb;
   stTr.pfOnPeerLost = bf__clt_sync_on_peer_lost;
+  stTr.pfOnPeerAuthed = bf__clt_sync_on_peer_authed;
   stTr.pfIsProjSyncEnabled = bf__clt_sync_proj_enabled;
   stTr.pfOnBlobFrame = bf__clt_on_blob_frame;
   stTr.pfOnRpcReq = pfOnRpcReq;
@@ -513,10 +609,27 @@ void bf_cluster_sync_transport_stop(void)
   }
   bf_cluster_set_peer_discovered_cb(NULL, NULL);
   bf_svc_sync_transport_stop();
+  g_stCluster.u64LastLocalNodePushMonoMs = 0u;
   if (DM_TRUE == g_stCluster.bAllowLockInit)
   {
     dm_mutex_lock(&g_stCluster.stAllowLock);
     s_u32PendingRmPeerCnt = 0u;
+    s_u32PendingNodeOpCnt = 0u;
+    dm_mutex_unlock(&g_stCluster.stAllowLock);
+  }
+}
+
+void bf_cluster_sync_quiesce_for_switch(void)
+{
+  bf_cluster_lan_beacon_stop();
+  bf_cluster_sync_transport_stop();
+  sync_quiesce_drop_pending();
+  blob_peer_reset_all();
+  if (DM_TRUE == g_stCluster.bAllowLockInit)
+  {
+    dm_mutex_lock(&g_stCluster.stAllowLock);
+    s_u32PendingRmPeerCnt = 0u;
+    s_u32PendingNodeOpCnt = 0u;
     dm_mutex_unlock(&g_stCluster.stAllowLock);
   }
 }

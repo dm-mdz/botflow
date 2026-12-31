@@ -1,1 +1,5 @@
 bf_add_unit_test(test_svc_gate test_svc_gate.c)
+bf_add_unit_test(test_bf660_vault_isolation_grant test_bf660_vault_isolation_grant.c)
+bf_add_unit_test(test_bf683_vault_run_scrubber test_bf683_vault_run_scrubber.c)
+target_link_libraries(test_bf683_vault_run_scrubber PRIVATE dm_plug_full_static)
+bf_add_unit_test(test_bf836_vault_kdf_sec test_bf836_vault_kdf_sec.c)

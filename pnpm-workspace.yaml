@@ -1,0 +1,6 @@
+packages:
+  - 'packages/*'
+  - 'clients/desktop/shell'
+
+onlyBuiltDependencies:
+  - esbuild

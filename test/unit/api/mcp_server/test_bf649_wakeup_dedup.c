@@ -6,7 +6,6 @@
  ******************************************************************************
  */
 
-#include "../../common/bf_test_seams.h"
 #include "api/mcp_server/bf_api_mcp.h"
 #include "bf_mem_tags.h"
 #include "biz/chat/bf_biz_chat.h"
@@ -24,10 +23,10 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,17 +45,21 @@ typedef void (*bf_dfx_log_sink_fn)(dm_in dm_log_level_et eLevel, dm_in const cha
 extern void bf_dfx_log_set_sink(dm_in bf_dfx_log_sink_fn pfSink, dm_io void *pvUser);
 
 #define ASSERT_TRUE(cond)                                                                          \
-  do {                                                                                             \
-    if (!(cond)) {                                                                                 \
+  do                                                                                               \
+  {                                                                                                \
+    if (!(cond))                                                                                   \
+    {                                                                                              \
       (void)fprintf(stderr, "[FAIL] %s:%d: %s\n", __FILE__, __LINE__, #cond);                      \
       return 1;                                                                                    \
     }                                                                                              \
   } while (0)
 
 #define ASSERT_EQ(a, b)                                                                            \
-  do {                                                                                             \
+  do                                                                                               \
+  {                                                                                                \
     long long _va = (long long)(a), _vb = (long long)(b);                                          \
-    if (_va != _vb) {                                                                              \
+    if (_va != _vb)                                                                                \
+    {                                                                                              \
       (void)fprintf(stderr, "[FAIL] %s:%d: %s (%lld) != %s (%lld)\n", __FILE__, __LINE__, #a, _va, \
                     #b, _vb);                                                                      \
       return 1;                                                                                    \
@@ -66,7 +69,8 @@ extern void bf_dfx_log_set_sink(dm_in bf_dfx_log_sink_fn pfSink, dm_io void *pvU
 static void pump_until(dm_in const int *piPend, dm_in uint32 u32MaxMs)
 {
   uint64 u64End = (uint64)bf_now_mono_ms() + (uint64)u32MaxMs;
-  while ((0 != *piPend) && ((uint64)bf_now_mono_ms() < u64End)) {
+  while ((0 != *piPend) && ((uint64)bf_now_mono_ms() < u64End))
+  {
     (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
     bf649_sleep_ms(3u);
   }
@@ -76,26 +80,36 @@ static void pump_until(dm_in const int *piPend, dm_in uint32 u32MaxMs)
 static void pump_ms(dm_in uint32 u32Ms)
 {
   uint64 u64End = (uint64)bf_now_mono_ms() + (uint64)u32Ms;
-  while ((uint64)bf_now_mono_ms() < u64End) {
+  while ((uint64)bf_now_mono_ms() < u64End)
+  {
     (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
     bf649_sleep_ms(5u);
   }
   (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
 }
 
-typedef struct dfx_cap { uint32 u32Cnt, u32DedupCnt; char aacLines[32][512]; } dfx_cap_st;
-static void on_dfx_line(dm_in dm_log_level_et eLvl, dm_in const char *pcLine, dm_io void *pvU) {
+typedef struct dfx_cap
+{
+  uint32 u32Cnt, u32DedupCnt;
+  char aacLines[32][512];
+} dfx_cap_st;
+static void on_dfx_line(dm_in dm_log_level_et eLvl, dm_in const char *pcLine, dm_io void *pvU)
+{
   dfx_cap_st *pstC = (dfx_cap_st *)pvU;
   (void)eLvl;
-  if ((NULL == pstC) || (NULL == pcLine)) return;
-  if (NULL != strstr(pcLine, "WAKE_DEDUP_COALESCED")) pstC->u32DedupCnt++;
+  if ((NULL == pstC) || (NULL == pcLine))
+    return;
+  if (NULL != strstr(pcLine, "WAKE_DEDUP_COALESCED"))
+    pstC->u32DedupCnt++;
   if (pstC->u32Cnt < 32u)
     bf_str_copy(pstC->aacLines[pstC->u32Cnt++], sizeof(pstC->aacLines[0]), pcLine);
 }
-static bool_t dfx_contains_any(dm_in const dfx_cap_st *pstC, dm_in const char *pcNeedle) {
+static bool_t dfx_contains_any(dm_in const dfx_cap_st *pstC, dm_in const char *pcNeedle)
+{
   uint32 u32I = 0u;
   for (u32I = 0u; u32I < pstC->u32Cnt; u32I++)
-    if (NULL != strstr(pstC->aacLines[u32I], pcNeedle)) return DM_TRUE;
+    if (NULL != strstr(pstC->aacLines[u32I], pcNeedle))
+      return DM_TRUE;
   return DM_FALSE;
 }
 
@@ -123,15 +137,18 @@ static void cli_on_close(dm_io dm_handle_st *pstH)
 
 static void cli_finish(dm_io mcp_cli_st *pstC)
 {
-  if (DM_TRUE == pstC->bDone) return;
+  if (DM_TRUE == pstC->bDone)
+    return;
   pstC->bDone = DM_TRUE;
   (void)dm_timer_stop(&pstC->stTimer);
-  if (!dm_is_closing((dm_handle_st *)&pstC->stTcp)) {
+  if (!dm_is_closing((dm_handle_st *)&pstC->stTcp))
+  {
     (void)dm_read_stop((dm_stream_st *)&pstC->stTcp);
     pstC->u32ClosePend++;
     dm_close((dm_handle_st *)&pstC->stTcp, cli_on_close);
   }
-  if (!dm_is_closing((dm_handle_st *)&pstC->stTimer)) {
+  if (!dm_is_closing((dm_handle_st *)&pstC->stTimer))
+  {
     pstC->u32ClosePend++;
     dm_close((dm_handle_st *)&pstC->stTimer, cli_on_close);
   }
@@ -156,23 +173,28 @@ static void cli_on_read(dm_io dm_stream_st *pstS, dm_in ssize_t nRead,
                         dm_in const dm_buf_st *pstBuf)
 {
   mcp_cli_st *pstC = (mcp_cli_st *)pstS->data;
-  if (nRead > 0) {
+  if (nRead > 0)
+  {
     size_t uAdd = (size_t)nRead;
     if ((pstC->uRespLen + uAdd) >= sizeof(pstC->acResp))
       uAdd = sizeof(pstC->acResp) - 1u - pstC->uRespLen;
-    if (uAdd > 0u) {
+    if (uAdd > 0u)
+    {
       memcpy(pstC->acResp + pstC->uRespLen, pstBuf->base, uAdd);
       pstC->uRespLen += uAdd;
       pstC->acResp[pstC->uRespLen] = '\0';
     }
   }
-  if (NULL != pstBuf->base) dm_free_tag(pstBuf->base);
-  if (nRead < 0) cli_finish(pstC);
+  if (NULL != pstBuf->base)
+    dm_free_tag(pstBuf->base);
+  if (nRead < 0)
+    cli_finish(pstC);
 }
 
 static void cli_on_write(dm_io dm_write_st *pstW, dm_in int iSt)
 {
-  if (0 != iSt) {
+  if (0 != iSt)
+  {
     ((mcp_cli_st *)pstW->data)->iErr = DM_IO;
     cli_finish((mcp_cli_st *)pstW->data);
   }
@@ -182,7 +204,8 @@ static void cli_on_conn(dm_io dm_connect_st *pstReq, dm_in int iSt)
 {
   mcp_cli_st *pstC = (mcp_cli_st *)pstReq->data;
   dm_buf_st stB;
-  if (0 != iSt) {
+  if (0 != iSt)
+  {
     pstC->iErr = DM_IO;
     cli_finish(pstC);
     return;
@@ -204,7 +227,8 @@ static int mcp_chat_send_json(dm_in uint16 u16Port, dm_in const char *pcTok, dm_
   const char *pcSep = NULL;
   int iSt = 0, iRc = DM_OK;
 
-  if (NULL == pstC) return DM_ALLOC;
+  if (NULL == pstC)
+    return DM_ALLOC;
   (void)snprintf(acBody, sizeof(acBody),
                  "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
                  "\"params\":{\"name\":\"botflow_chat_send\",\"arguments\":{"
@@ -225,21 +249,28 @@ static int mcp_chat_send_json(dm_in uint16 u16Port, dm_in const char *pcTok, dm_
   (void)dm_timer_start(&pstC->stTimer, cli_on_tmo, 5000u, 0u);
   (void)dm_ip4_addr("127.0.0.1", (int)u16Port, &stAddr);
   (void)dm_tcp_connect(&pstC->stConn, &pstC->stTcp, (const struct sockaddr *)&stAddr, cli_on_conn);
-  while (DM_FALSE == pstC->bDone) (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
-  while (pstC->u32ClosePend > 0u) (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
+  while (DM_FALSE == pstC->bDone)
+    (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
+  while (pstC->u32ClosePend > 0u)
+    (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
   iRc = pstC->iErr;
-  if (DM_OK == iRc) {
+  if (DM_OK == iRc)
+  {
     (void)sscanf(pstC->acResp, "HTTP/1.%*d %d", &iSt);
     pcSep = strstr(pstC->acResp, "\r\n\r\n");
-    if (200 == iSt) {
+    if (200 == iSt)
+    {
       const char *pcRaw = (NULL != pcSep) ? (pcSep + 4) : pstC->acResp;
       dm_json_doc_t *pstDoc = dm_json_read(pcRaw, strlen(pcRaw), 0u, NULL);
       const char *pcTxt =
           (NULL != pstDoc) ? dm_json_str(dm_json_doc_root(pstDoc), "/result/content/0/text", NULL)
                            : NULL;
       bf_str_copy(pcToolText, uCap, (NULL != pcTxt) ? pcTxt : pcRaw);
-      if (NULL != pstDoc) dm_json_doc_free(pstDoc);
-    } else {
+      if (NULL != pstDoc)
+        dm_json_doc_free(pstDoc);
+    }
+    else
+    {
       bf_str_copy(pcToolText, uCap, pstC->acResp);
       iRc = DM_FAILD;
     }
@@ -248,46 +279,67 @@ static int mcp_chat_send_json(dm_in uint16 u16Port, dm_in const char *pcTok, dm_
   return iRc;
 }
 
-typedef struct db_ctx { int iPend, iRc; const char *pcSql; int64 i64Out; } db_ctx_st;
-static int db_exec_cb(dm_in dm_db_st *pstDb, dm_io void *pvU) {
+typedef struct db_ctx
+{
+  int iPend, iRc;
+  const char *pcSql;
+  int64 i64Out;
+} db_ctx_st;
+static int db_exec_cb(dm_in dm_db_st *pstDb, dm_io void *pvU)
+{
   return dm_db_exec(pstDb, ((db_ctx_st *)pvU)->pcSql);
 }
-static int db_i64_cb(dm_in dm_db_st *pstDb, dm_io void *pvU) {
+static int db_i64_cb(dm_in dm_db_st *pstDb, dm_io void *pvU)
+{
   db_ctx_st *pstJ = (db_ctx_st *)pvU;
   dm_stmt_st *pstS = NULL;
   int iRc = dm_db_prep(pstDb, pstJ->pcSql, &pstS);
-  if (DM_OK != iRc) return iRc;
-  if (DM_DB_ROW == dm_db_step(pstS)) pstJ->i64Out = dm_db_col_int64(pstS, 0);
+  if (DM_OK != iRc)
+    return iRc;
+  if (DM_DB_ROW == dm_db_step(pstS))
+    pstJ->i64Out = dm_db_col_int64(pstS, 0);
   dm_db_finalize(pstS);
   return DM_OK;
 }
-static void db_done_cb(dm_in int iRc, dm_io void *pvU) {
+static void db_done_cb(dm_in int iRc, dm_io void *pvU)
+{
   ((db_ctx_st *)pvU)->iRc = iRc;
   ((db_ctx_st *)pvU)->iPend = 0;
 }
-static int run_sql(dm_in const char *pcSql) {
+static int run_sql(dm_in const char *pcSql)
+{
   db_ctx_st stJ = {1, DM_OK, pcSql, 0};
-  if (DM_OK != dm_db_submit(db_exec_cb, db_done_cb, &stJ)) return DM_FAILD;
+  if (DM_OK != dm_db_submit(db_exec_cb, db_done_cb, &stJ))
+    return DM_FAILD;
   pump_until(&stJ.iPend, 2000u);
   return stJ.iRc;
 }
-static int64 query_i64(dm_in const char *pcSql) {
+static int64 query_i64(dm_in const char *pcSql)
+{
   db_ctx_st stJ = {1, DM_OK, pcSql, 0};
-  if (DM_OK != dm_db_submit(db_i64_cb, db_done_cb, &stJ)) return -1;
+  if (DM_OK != dm_db_submit(db_i64_cb, db_done_cb, &stJ))
+    return -1;
   pump_until(&stJ.iPend, 2000u);
   return stJ.i64Out;
 }
 
-typedef struct wake_sync { int iPend, iRc; bf_chat_wake_res_st stRes; } wake_sync_st;
-static void on_wake_sync(dm_in int iRc, dm_in const bf_chat_wake_res_st *pstRes, dm_io void *pvU) {
+typedef struct wake_sync
+{
+  int iPend, iRc;
+  bf_chat_wake_res_st stRes;
+} wake_sync_st;
+static void on_wake_sync(dm_in int iRc, dm_in const bf_chat_wake_res_st *pstRes, dm_io void *pvU)
+{
   wake_sync_st *pstW = (wake_sync_st *)pvU;
   pstW->iRc = iRc;
-  if (NULL != pstRes) pstW->stRes = *pstRes;
+  if (NULL != pstRes)
+    pstW->stRes = *pstRes;
   pstW->iPend = 0;
 }
 static int send_wake_sync(dm_in int64 i64ConvID, dm_in int64 i64SenderBotID,
                           dm_in const char *pcSenderType, dm_in const char *pcBody,
-                          dm_in bool_t bWake, dm_out bf_chat_wake_res_st *pstOut) {
+                          dm_in bool_t bWake, dm_out bf_chat_wake_res_st *pstOut)
+{
   bf_chat_wake_req_st stReq;
   wake_sync_st stS;
   memset(&stReq, 0, sizeof(stReq));
@@ -298,52 +350,71 @@ static int send_wake_sync(dm_in int64 i64ConvID, dm_in int64 i64SenderBotID,
   stReq.pcSenderType = pcSenderType;
   stReq.pcBodyText = pcBody;
   stReq.bTriggerWake = bWake;
-  if (DM_OK != bf_chat_bot_send_and_wake(&stReq, on_wake_sync, &stS)) return DM_FAILD;
+  if (DM_OK != bf_chat_bot_send_and_wake(&stReq, on_wake_sync, &stS))
+    return DM_FAILD;
   pump_until(&stS.iPend, 2000u);
-  if (NULL != pstOut) *pstOut = stS.stRes;
+  if (NULL != pstOut)
+    *pstOut = stS.stRes;
   return stS.iRc;
 }
 
-typedef struct op_sync { int iPend, iRc; int64 i64Val; } op_sync_st;
-static void on_disp_sync(dm_in int iRc, dm_in const bf_chat_dispatch_out_st *pstO, dm_io void *p) {
+typedef struct op_sync
+{
+  int iPend, iRc;
+  int64 i64Val;
+} op_sync_st;
+static void on_disp_sync(dm_in int iRc, dm_in const bf_chat_dispatch_out_st *pstO, dm_io void *p)
+{
   op_sync_st *s = (op_sync_st *)p;
   s->iRc = iRc;
   s->i64Val = (NULL != pstO) ? (int64)pstO->u32FedCount : 0;
   s->iPend = 0;
 }
-static void on_msg_sync(dm_in int iRc, dm_in const bf_chat_msg_send_out_st *pstO, dm_io void *p) {
+static void on_msg_sync(dm_in int iRc, dm_in const bf_chat_msg_send_out_st *pstO, dm_io void *p)
+{
   op_sync_st *s = (op_sync_st *)p;
   s->iRc = iRc;
   s->i64Val = (NULL != pstO) ? pstO->i64MsgID : 0;
   s->iPend = 0;
 }
-static void on_task_op(dm_in int iRc, dm_io void *p) {
+static void on_task_op(dm_in int iRc, dm_io void *p)
+{
   ((op_sync_st *)p)->iRc = iRc;
   ((op_sync_st *)p)->iPend = 0;
 }
-static void on_task_create(dm_in int iRc, dm_in const bf_task_create_res_st *pstR, dm_io void *p) {
+static void on_task_create(dm_in int iRc, dm_in const bf_task_create_res_st *pstR, dm_io void *p)
+{
   op_sync_st *s = (op_sync_st *)p;
   s->iRc = iRc;
   s->i64Val = (NULL != pstR) ? pstR->i64ID : 0;
   s->iPend = 0;
 }
-static void on_task_pause(dm_in int iRc, dm_in const bf_task_pause_res_st *pstR, dm_io void *p) {
+static void on_task_pause(dm_in int iRc, dm_in const bf_task_pause_res_st *pstR, dm_io void *p)
+{
   (void)pstR;
   ((op_sync_st *)p)->iRc = iRc;
   ((op_sync_st *)p)->iPend = 0;
 }
-static void on_task_reject(dm_in int iRc, dm_in const bf_task_reject_res_st *pstR, dm_io void *p) {
+static void on_task_reject(dm_in int iRc, dm_in const bf_task_reject_res_st *pstR, dm_io void *p)
+{
   (void)pstR;
   ((op_sync_st *)p)->iRc = iRc;
   ((op_sync_st *)p)->iPend = 0;
 }
-static bool_t hook_is_mgr(dm_in int64 i64P, dm_in int64 i64B, dm_io void *p) {
-  (void)i64P; (void)p; return (10 == i64B) ? DM_TRUE : DM_FALSE;
+static bool_t hook_is_mgr(dm_in int64 i64P, dm_in int64 i64B, dm_io void *p)
+{
+  (void)i64P;
+  (void)p;
+  return (10 == i64B) ? DM_TRUE : DM_FALSE;
 }
-static bool_t hook_is_foreman(dm_in int64 i64P, dm_in int64 i64B, dm_io void *p) {
-  (void)i64P; (void)p; return (11 == i64B) ? DM_TRUE : DM_FALSE;
+static bool_t hook_is_foreman(dm_in int64 i64P, dm_in int64 i64B, dm_io void *p)
+{
+  (void)i64P;
+  (void)p;
+  return (11 == i64B) ? DM_TRUE : DM_FALSE;
 }
-static int clear_pending_and_turns(void) {
+static int clear_pending_and_turns(void)
+{
   bf_chat_mailbox_reset();
   return run_sql("DELETE FROM chat_unread_pending; DELETE FROM chat_turn;");
 }
@@ -364,9 +435,7 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf649_dedup_test_%d", (int)getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf649_dedup", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/dedup.db", acDir);
 
   ASSERT_EQ(dm_link_init(), DM_OK);
@@ -623,10 +692,9 @@ int main(void)
 
   /* TC-BF649-06: 紧急/阻断/驳回/故障全量绕过 R1+R2+R3 */
   {
-    const char *apcUrg[] = {"[P0a] emergency",  "[BOOT_ORPHAN_TASKS ] recover",
-                            "[TURN_FAULT ] err", "[BLOCKED] stuck",
-                            "[REJECT] fix",     "verdict=REJECTED details",
-                            "status=FAILED retry"};
+    const char *apcUrg[] = {
+        "[P0a] emergency", "[BOOT_ORPHAN_TASKS ] recover", "[TURN_FAULT ] err",  "[BLOCKED] stuck",
+        "[REJECT] fix",    "verdict=REJECTED details",     "status=FAILED retry"};
     size_t uI = 0u;
     ASSERT_EQ(send_wake_sync(200, 11, "bot", "arm-r1-fresh", DM_TRUE, &stRes), DM_OK);
     for (uI = 0u; uI < (sizeof(apcUrg) / sizeof(apcUrg[0])); uI++)

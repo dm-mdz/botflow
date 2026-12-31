@@ -13,6 +13,7 @@
 #include "bf_mem_tags.h"
 
 #include <dm.h>
+#include <dm/codec.h>
 #include <dm/json.h>
 #include <dm/mem.h>
 
@@ -364,80 +365,22 @@ int bf_voice_encode_wav_hdr(dm_in size_t uPcmBytes, dm_in uint32 u32SampleRate,
   return DM_OK;
 }
 
-static int voice_cd__b64_val(dm_in char cCh)
-{
-  if ((cCh >= 'A') && (cCh <= 'Z'))
-  {
-    return (int)(cCh - 'A');
-  }
-  if ((cCh >= 'a') && (cCh <= 'z'))
-  {
-    return (int)(26 + (cCh - 'a'));
-  }
-  if ((cCh >= '0') && (cCh <= '9'))
-  {
-    return (int)(52 + (cCh - '0'));
-  }
-  if ('+' == cCh)
-  {
-    return 62;
-  }
-  if ('/' == cCh)
-  {
-    return 63;
-  }
-  return -1;
-}
-
 int bf_voice_b64_decode(dm_in const char *pcB64, dm_in size_t uB64Len, dm_out uint8 *pu8Out,
                         dm_in size_t uOutCap, dm_out size_t *puOutLen)
 {
-  uint32 u32Buf = 0u;
-  uint32 u32Bits = 0u;
-  size_t uOut = 0u;
-  size_t uI = 0u;
-  bool_t bPadSeen = DM_FALSE;
+  size_t uOut = uOutCap;
+  int iRc = DM_OK;
 
   if ((NULL == pcB64) || (NULL == pu8Out) || (NULL == puOutLen))
   {
     return DM_INVALID;
   }
   *puOutLen = 0u;
-
-  for (uI = 0u; uI < uB64Len; uI++)
+  iRc = dm_base64_decode(pcB64, uB64Len, pu8Out, &uOut,
+                         DM_BASE64_FLAG_STANDARD | DM_BASE64_FLAG_SKIP_WS | DM_BASE64_FLAG_NO_PAD);
+  if (DM_OK != iRc)
   {
-    char cCh = pcB64[uI];
-    int iVal = 0;
-
-    if ((' ' == cCh) || ('\t' == cCh) || ('\r' == cCh) || ('\n' == cCh))
-    {
-      continue;
-    }
-    if ('=' == cCh)
-    {
-      bPadSeen = DM_TRUE;
-      continue;
-    }
-    if (DM_TRUE == bPadSeen)
-    {
-      return DM_INVALID;
-    }
-    iVal = voice_cd__b64_val(cCh);
-    if (iVal < 0)
-    {
-      return DM_INVALID;
-    }
-    u32Buf = (u32Buf << 6u) | (uint32)iVal;
-    u32Bits += 6u;
-    if (u32Bits >= 8u)
-    {
-      u32Bits -= 8u;
-      if (uOut >= uOutCap)
-      {
-        return DM_OVERFLOW;
-      }
-      pu8Out[uOut++] = (uint8)((u32Buf >> u32Bits) & 0xFFu);
-    }
+    return iRc;
   }
   *puOutLen = uOut;
   return DM_OK;
@@ -601,4 +544,137 @@ int bf_voice_parse_response(dm_in const char *pcResp, dm_in size_t uRespLen, dm_
   }
   pcTextOut[uCopy] = '\0';
   return DM_OK;
+}
+
+static int voice_codec__strncasecmp(dm_in const char *pcA, dm_in const char *pcB, dm_in size_t uN)
+{
+  size_t uI = 0u;
+  for (uI = 0u; uI < uN; uI++)
+  {
+    char cA = pcA[uI];
+    char cB = pcB[uI];
+    if ((cA >= 'A') && (cA <= 'Z'))
+      cA = (char)(cA + ('a' - 'A'));
+    if ((cB >= 'A') && (cB <= 'Z'))
+      cB = (char)(cB + ('a' - 'A'));
+    if (cA != cB)
+      return (int)(unsigned char)cA - (int)(unsigned char)cB;
+    if ('\0' == cA)
+      return 0;
+  }
+  return 0;
+}
+
+static bool_t voice_codec__chunked_complete(dm_in const char *pcBody, dm_in size_t uBodyLen)
+{
+  size_t uPos = 0u;
+  while (uPos < uBodyLen)
+  {
+    const char *pcNl = memchr(pcBody + uPos, '\n', uBodyLen - uPos);
+    size_t uChunk = 0u, uLineEnd = 0u, uI = 0u;
+    if (NULL == pcNl)
+      return DM_FALSE;
+    uLineEnd = (size_t)(pcNl - pcBody);
+    for (uI = uPos; uI < uLineEnd; uI++)
+    {
+      char c = pcBody[uI];
+      if ((';' == c) || ('\r' == c) || (' ' == c))
+        break;
+      if ((c >= '0') && (c <= '9'))
+        uChunk = (uChunk * 16u) + (size_t)(c - '0');
+      else if ((c >= 'a') && (c <= 'f'))
+        uChunk = (uChunk * 16u) + (size_t)(10 + (c - 'a'));
+      else if ((c >= 'A') && (c <= 'F'))
+        uChunk = (uChunk * 16u) + (size_t)(10 + (c - 'A'));
+      else
+        return DM_FALSE;
+    }
+    uPos = uLineEnd + 1u;
+    if (0u == uChunk)
+      return (((uPos + 2u) <= uBodyLen) && (0 == memcmp(pcBody + uPos, "\r\n", 2u))) ? DM_TRUE
+                                                                                     : DM_FALSE;
+    if ((uPos + uChunk + 2u) > uBodyLen)
+      return DM_FALSE;
+    uPos += uChunk;
+    if ((uPos < uBodyLen) && ('\r' == pcBody[uPos]))
+      uPos++;
+    if ((uPos < uBodyLen) && ('\n' == pcBody[uPos]))
+      uPos++;
+  }
+  return DM_FALSE;
+}
+
+static bool_t voice_codec__hdr_has_close(dm_in const char *pcLine, dm_in size_t uLineLen)
+{
+  size_t uK = 0u;
+  for (uK = 11u; (uK + 5u) <= uLineLen; uK++)
+  {
+    if (0 == voice_codec__strncasecmp(pcLine + uK, "close", 5u))
+      return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+bool_t bf_voice_http_rx_frame_ready(dm_in const char *pcBuf, dm_in size_t uLen,
+                                    dm_out bool_t *pbCanKeepAlive)
+{
+  const char *pcSep = NULL;
+  const char *pcLine = NULL;
+  const char *pcBody = NULL;
+  size_t uHdrLen = 0u, uBodyLen = 0u;
+  bool_t bChunked = DM_FALSE;
+  bool_t bConnClose = DM_FALSE;
+  bool_t bHttp11 = DM_FALSE;
+  int64 i64ContentLen = -1;
+
+  *pbCanKeepAlive = DM_FALSE;
+  if ((NULL == pcBuf) || (uLen < 12u))
+    return DM_FALSE;
+  pcSep = strstr(pcBuf, "\r\n\r\n");
+  if (NULL == pcSep)
+    return DM_FALSE;
+  bHttp11 = (0 == strncmp(pcBuf, "HTTP/1.1", 8u)) ? DM_TRUE : DM_FALSE;
+  uHdrLen = (size_t)(pcSep - pcBuf);
+  pcLine = strstr(pcBuf, "\r\n");
+  while ((NULL != pcLine) && ((size_t)(pcLine - pcBuf) < uHdrLen))
+  {
+    const char *pcNext = NULL;
+    pcLine += 2;
+    if ((size_t)(pcLine - pcBuf) >= uHdrLen)
+      break;
+    pcNext = strstr(pcLine, "\r\n");
+    if (0 == voice_codec__strncasecmp(pcLine, "Transfer-Encoding:", 18u))
+    {
+      if (NULL != strstr(pcLine, "chunked"))
+        bChunked = DM_TRUE;
+    }
+    else if (0 == voice_codec__strncasecmp(pcLine, "Content-Length:", 15u))
+    {
+      i64ContentLen = (int64)strtoll(pcLine + 15, NULL, 10);
+    }
+    else if (0 == voice_codec__strncasecmp(pcLine, "Connection:", 11u))
+    {
+      size_t uLineLen =
+          (NULL != pcNext) ? (size_t)(pcNext - pcLine) : (uHdrLen - (size_t)(pcLine - pcBuf));
+      if (DM_TRUE == voice_codec__hdr_has_close(pcLine, uLineLen))
+        bConnClose = DM_TRUE;
+    }
+    pcLine = pcNext;
+  }
+  pcBody = pcSep + 4;
+  uBodyLen = uLen - (size_t)(pcBody - pcBuf);
+  if ((i64ContentLen >= 0) && (uBodyLen >= (size_t)i64ContentLen))
+  {
+    *pbCanKeepAlive =
+        ((DM_TRUE == bHttp11) && (DM_FALSE == bConnClose) && (uBodyLen == (size_t)i64ContentLen))
+            ? DM_TRUE
+            : DM_FALSE;
+    return DM_TRUE;
+  }
+  if ((DM_TRUE == bChunked) && (DM_TRUE == voice_codec__chunked_complete(pcBody, uBodyLen)))
+  {
+    *pbCanKeepAlive = ((DM_TRUE == bHttp11) && (DM_FALSE == bConnClose)) ? DM_TRUE : DM_FALSE;
+    return DM_TRUE;
+  }
+  return DM_FALSE;
 }

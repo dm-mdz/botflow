@@ -73,7 +73,11 @@ static bf_sec_todo_slot_st *sec__sync_alloc_slot(dm_in const bf_sec_todo_sync_ev
   pstSlot->i64TurnID = pstEv->i64TurnID;
   bf_str_copy(pstSlot->acTurnUID, sizeof(pstSlot->acTurnUID), pstEv->acTurnUID);
   pstSlot->i64CreatedMs = (pstEv->i64CreatedMs > 0) ? pstEv->i64CreatedMs : bf_now_utc_ms();
-  pstSlot->i64ExpireMs = pstSlot->i64CreatedMs + BF_SEC_GENERAL_TODO_TTL_MS;
+  pstSlot->i64ExpireMs = (BF_SEC_TODO_SECURE_INPUT == pstSlot->eKind)
+                             ? (pstSlot->i64CreatedMs + BF_SEC_TICKET_TTL_MS)
+                             : ((BF_SEC_TODO_VAULT_GRANT == pstSlot->eKind)
+                                    ? (pstSlot->i64CreatedMs + (int64)BF_VAULT_APPROVAL_TIMEOUT_MS)
+                                    : (pstSlot->i64CreatedMs + BF_SEC_GENERAL_TODO_TTL_MS));
   bf_str_copy(pstSlot->acTodoID, sizeof(pstSlot->acTodoID), pstEv->acTodoID);
   bf_str_copy(pstSlot->acTitle, sizeof(pstSlot->acTitle), pstEv->acTitle);
   sec__slot_detail_set(&pstSlot->pcDetailHeap, pstSlot->acDetailInline,
@@ -182,6 +186,11 @@ void sec__todo_apply_synced_mem(dm_in const bf_sec_todo_sync_ev_st *pstEv)
     sec__emit_todo_push_ex("todo_answered", pstEv->acTodoID, pstEv->acKind, pstEv->acStatus,
                            i64PushProj, i64PushConv, i64PushBot, pstEv->acTitle, pstEv->acAction,
                            DM_TRUE);
+    if ((BF_SEC_TODO_ST_PENDING == ePrev) && ((0 == strcmp(pstEv->acKind, "vault_grant_card")) ||
+                                              (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == u32ReplyLinkID)))
+    {
+      gate_vault_card_on_answered(pstEv->acTodoID, pstEv->acAction);
+    }
     if ((BF_SEC_TODO_ST_PENDING == ePrev) && (NULL != g_stSecMgr.stHooks.pfTodoReply))
     {
       g_stSecMgr.stHooks.pfTodoReply(u32ReplyLinkID, pstEv->acTodoID, pstEv->acAction,
@@ -193,14 +202,104 @@ void sec__todo_apply_synced_mem(dm_in const bf_sec_todo_sync_ev_st *pstEv)
 
 int gate_todo_cancel(dm_in const char *pcTodoID, dm_in const char *pcNote)
 {
-  bf_sec_todo_cas_ans_st stAns;
+  return sec__todo_cancel_cas(pcTodoID, pcNote);
+}
 
-  memset(&stAns, 0, sizeof(stAns));
-  stAns.pcTodoID = pcTodoID;
-  stAns.pcAction = "cancel";
-  stAns.pcNote = pcNote;
-  stAns.bIsHuman = DM_TRUE;
-  return gate_todo_answer_cas(&stAns);
+typedef struct sec_cancel_all_job
+{
+  int64 i64NowMs;
+} sec_cancel_all_job_st;
+
+static int sec__todo_cancel_all_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  sec_cancel_all_job_st *pstJ = (sec_cancel_all_job_st *)pvUser;
+  dm_stmt_st *pstStmt = NULL;
+  int iRc = DM_OK;
+
+  if ((NULL == pstDb) || (NULL == pstJ))
+  {
+    return DM_INVALID;
+  }
+  iRc = dm_db_begin(pstDb);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  iRc = dm_db_prep(pstDb,
+                   "UPDATE sec_gate_pending SET status='cancelled', version=version+1, "
+                   "updated_ms=?1 WHERE status='pending';",
+                   &pstStmt);
+  if (DM_OK == iRc)
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64NowMs);
+    iRc = dm_db_step(pstStmt);
+    dm_db_finalize(pstStmt);
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = dm_db_commit(pstDb);
+  }
+  else
+  {
+    dm_db_rollback(pstDb);
+  }
+  return iRc;
+}
+
+static void sec__todo_cancel_all_db_done(dm_in int iRc, dm_io void *pvUser)
+{
+  (void)iRc;
+  dm_free_tag(pvUser);
+}
+
+uint32 gate_todo_cancel_all(dm_in const char *pcNote)
+{
+  const char *pcWhy = ((NULL != pcNote) && ('\0' != pcNote[0])) ? pcNote : "account_switch";
+  uint32 u32I = 0u;
+  uint32 u32Cancelled = 0u;
+  sec_cancel_all_job_st *pstJ = NULL;
+
+  if (DM_FALSE == g_stSecMgr.bInited)
+  {
+    return 0u;
+  }
+  for (u32I = 0u; u32I < BF_SEC_TODO_MAX; u32I++)
+  {
+    bf_sec_todo_slot_st *pstT = &g_stSecMgr.astTodos[u32I];
+    const char *pcKind = NULL;
+
+    if (BF_SEC_TODO_ST_PENDING != pstT->eState)
+    {
+      continue;
+    }
+    pstT->eState = BF_SEC_TODO_ST_CANCELLED;
+    u32Cancelled++;
+    pcKind = sec__slot_kind_str(pstT);
+    sec__emit_todo_push("todo_cancelled", pstT->acTodoID, pcKind, "cancelled", pstT->i64ProjID,
+                        pstT->i64ConvID, pstT->i64BotID, pstT->acTitle, pcWhy);
+    if ((0 == strcmp(pcKind, "vault_grant_card")) ||
+        (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == pstT->u32ReplyLinkID))
+    {
+      gate_vault_card_on_answered(pstT->acTodoID, "cancelled");
+    }
+    if (NULL != g_stSecMgr.stHooks.pfTodoReply)
+    {
+      g_stSecMgr.stHooks.pfTodoReply(pstT->u32ReplyLinkID, pstT->acTodoID, "cancelled", "{}",
+                                     g_stSecMgr.stHooks.pvUser);
+    }
+  }
+  gate_vault_card_cancel_all();
+
+  pstJ = (sec_cancel_all_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
+  if (NULL != pstJ)
+  {
+    pstJ->i64NowMs = bf_now_utc_ms();
+    if (DM_OK != dm_db_submit(sec__todo_cancel_all_db_job, sec__todo_cancel_all_db_done, pstJ))
+    {
+      dm_free_tag(pstJ);
+    }
+  }
+  return u32Cancelled;
 }
 
 typedef struct sec_expire_job
@@ -255,6 +354,11 @@ static void sec__todo_expire_db_done(dm_in int iRc, dm_io void *pvUser)
   {
     sec__emit_todo_push("todo_expired", pstJ->acTodoID, pstJ->acKind, "expired", pstJ->i64ProjID,
                         pstJ->i64ConvID, pstJ->i64BotID, pstJ->acTitle, "expired");
+    if ((0 == strcmp(pstJ->acKind, "vault_grant_card")) ||
+        (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == pstJ->u32ReplyLinkID))
+    {
+      gate_vault_card_on_answered(pstJ->acTodoID, "expired");
+    }
     if (NULL != g_stSecMgr.stHooks.pfTodoReply)
     {
       g_stSecMgr.stHooks.pfTodoReply(pstJ->u32ReplyLinkID, pstJ->acTodoID, "expired", "{}",
@@ -324,6 +428,11 @@ uint32 gate_todo_expire_sweep(dm_in int64 i64NowMs)
     {
       sec__emit_todo_push("todo_expired", pstJ->acTodoID, pstJ->acKind, "expired", pstJ->i64ProjID,
                           pstJ->i64ConvID, pstJ->i64BotID, pstJ->acTitle, "expired");
+      if ((0 == strcmp(pstJ->acKind, "vault_grant_card")) ||
+          (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == pstJ->u32ReplyLinkID))
+      {
+        gate_vault_card_on_answered(pstJ->acTodoID, "expired");
+      }
       if (NULL != g_stSecMgr.stHooks.pfTodoReply)
       {
         g_stSecMgr.stHooks.pfTodoReply(pstJ->u32ReplyLinkID, pstJ->acTodoID, "expired", "{}",
@@ -332,6 +441,7 @@ uint32 gate_todo_expire_sweep(dm_in int64 i64NowMs)
       dm_free_tag(pstJ);
     }
   }
+  u32Expired += gate_vault_card_sweep_timeouts(i64NowMs);
   sec__submit_expire_batch_db(i64NowMs);
   return u32Expired;
 }

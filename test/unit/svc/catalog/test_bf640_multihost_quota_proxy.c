@@ -15,7 +15,7 @@
 #include "api/local_rpc/bf_rpc_priv.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/cluster/bf_biz_cluster_priv.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/sync/bf_svc_sync.h"

@@ -7,24 +7,30 @@ Sources (Single Source of Truth):
   - schema/vendors.json
   - schema/wire_proto.json
   - schema/rpc_api.json
+  - schema/proxy_templates.json
 
 Outputs:
-  C11:
+  C11 (--c-only):
     - src/api/local_rpc/bf_rpc_gen.h
-    - src/svc/catalog/bf_catalog_gen.h
+    - src/api/agent_acp/bf_vendor_caps_gen.h
+    - src/svc/usage/bf_catalog_gen.h
     - src/svc/sync/bf_wire_gen.h
+    - src/api/proxy/bf_proxy_templates_gen.h
   TypeScript:
-    - clients/desktop/ui/src/gen/vendors.gen.ts
-    - clients/desktop/ui/src/gen/wire.gen.ts
-    - clients/desktop/ui/src/gen/rpc.gen.ts
-  Dart:
-    - clients/portable/lib/shared/proto/gen/vendors.gen.dart
-    - clients/portable/lib/shared/proto/gen/wire.gen.dart
-    - clients/portable/lib/shared/proto/gen/rpc.gen.dart
+    - packages/core/protocol/vendors.gen.ts
+    - packages/core/protocol/wire.gen.ts
+    - packages/core/protocol/rpc.gen.ts
+    - packages/core/protocol/proxy_templates.gen.ts
+  Dart (Boss Option A standalone golden contract package):
+    - test/contracts/dart_presence_golden/lib/shared/proto/gen/vendors.gen.dart
+    - test/contracts/dart_presence_golden/lib/shared/proto/gen/wire.gen.dart
+    - test/contracts/dart_presence_golden/lib/shared/proto/gen/rpc.gen.dart
 
 Usage:
-  python3 tools/gen_schema.py          # generate all files
-  python3 tools/gen_schema.py --check  # verify zero drift (exit 0 or 1)
+  python3 tools/gen_schema.py                    # generate all files
+  python3 tools/gen_schema.py --check            # verify zero drift (exit 0 or 1)
+  python3 tools/gen_schema.py --c-only           # generate only the 5 C11 headers
+  python3 tools/gen_schema.py --c-only --check   # verify only the 5 C11 headers
 """
 
 from __future__ import annotations
@@ -99,21 +105,53 @@ def dart_camel(name: str) -> str:
 
 
 def validate_schemas(
-    vendors: dict[str, Any], wire: dict[str, Any], rpc: dict[str, Any]
+    vendors: dict[str, Any],
+    wire: dict[str, Any],
+    rpc: dict[str, Any],
+    proxy_templates: dict[str, Any],
 ) -> None:
     seen_v_ids: set[str] = set()
     seen_v_enums: set[int] = set()
+    forbidden_vendors = frozenset({"mistral", "vibe", "goose"})
     for v in vendors["vendors"]:
         vid = v["id"]
         eid = int(v["enum_id"])
+        assert vid not in forbidden_vendors, f"forbidden vendor id (S1226-055137): {vid}"
         assert vid not in seen_v_ids, f"duplicate vendor id: {vid}"
         assert eid not in seen_v_enums, f"duplicate vendor enum_id: {eid}"
         seen_v_ids.add(vid)
         seen_v_enums.add(eid)
+        if vid == "qwen":
+            assert "--safe-mode" not in v["args"], (
+                "qwen args must NOT contain --safe-mode (drops mcpServers)"
+            )
         assert v["perm_modes"], f"vendor {vid} missing perm_modes"
         assert v["models"], f"vendor {vid} missing models"
         assert len(v["probe_bins"]) <= 8, f"vendor {vid} probe_bins exceeds 8"
         assert len(v["args"]) <= 4, f"vendor {vid} args exceeds 4"
+        h = v.get("harness")
+        assert isinstance(h, dict), f"vendor {vid} missing harness capability block"
+        assert h["protocol"] in ("acp_stdio", "codex_app_server"), (
+            f"vendor {vid} invalid harness.protocol: {h['protocol']}"
+        )
+        assert h["proc_model"] in ("shared_mux", "per_session"), (
+            f"vendor {vid} invalid harness.proc_model: {h['proc_model']}"
+        )
+        assert h["steer_mode"] in ("none", "concurrent_prompt", "rpc"), (
+            f"vendor {vid} invalid harness.steer_mode: {h['steer_mode']}"
+        )
+        assert int(h["max_sessions_per_proc"]) >= 1, (
+            f"vendor {vid} max_sessions_per_proc must be >= 1"
+        )
+        assert int(h["scale_up_threshold"]) >= 1, (
+            f"vendor {vid} scale_up_threshold must be >= 1"
+        )
+        cp = h.get("context_policy")
+        assert isinstance(cp, dict), f"vendor {vid} missing harness.context_policy"
+        assert 1 <= int(cp["presync_pct"]) <= 100
+        assert 1 <= int(cp["handoff_consecutive_pct"]) <= 100
+        assert int(cp["handoff_consecutive_turns"]) >= 1
+        assert int(cp["max_native_compactions_before_shift"]) >= 1
 
     assert int(wire["current_proto_ver"]) == 3, "wire_proto current_proto_ver must be 3"
     assert len(wire["channels"]) == 4, "wire_proto must define 4 isolated channels"
@@ -156,7 +194,60 @@ def validate_schemas(
         assert 0 <= ec <= 9, f"cli_exit_code out of 0..9: {name}={ec}"
         seen_err_codes.add(code)
         seen_err_names.add(name)
-    assert len(rpc["errors"]) == 79, f"expected 79 BF_* errors, got {len(rpc['errors'])}"
+    assert len(rpc["errors"]) == 84, f"expected 84 BF_* errors, got {len(rpc['errors'])}"
+
+    # BF-794: Validate schema/proxy_templates.json (8 families / 14 protocol-pure variants).
+    tpl_list = proxy_templates.get("templates")
+    assert isinstance(tpl_list, list) and len(tpl_list) == 14, (
+        f"proxy_templates.json must define exact 14 variants, got {len(tpl_list or [])}"
+    )
+    seen_tpl_ids: set[str] = set()
+    seen_groups: set[str] = set()
+    valid_protocols = {"openai_compat": "@ai-sdk/openai-compatible", "anthropic_compat": "@ai-sdk/anthropic"}
+    for t in tpl_list:
+        tid = t["id"]
+        grp = t["group"]
+        proto = t["protocol"]
+        assert tid not in seen_tpl_ids, f"duplicate proxy template id: {tid}"
+        seen_tpl_ids.add(tid)
+        seen_groups.add(grp)
+        assert proto in valid_protocols, f"proxy template {tid} invalid protocol: {proto}"
+        assert t["opencode_npm"] == valid_protocols[proto], (
+            f"proxy template {tid} opencode_npm {t['opencode_npm']} mismatches protocol {proto}"
+        )
+        assert t["auth_mode"] in ("bearer", "x_api_key"), (
+            f"proxy template {tid} invalid auth_mode: {t['auth_mode']}"
+        )
+        assert t["probe_path"].startswith("/"), f"proxy template {tid} probe_path must start with /"
+        alt_urls = t.get("alt_base_urls", [])
+        assert len(alt_urls) <= 4, f"proxy template {tid} alt_base_urls exceeds 4"
+        all_urls = ([t["base_url"]] if t["base_url"] else []) + list(alt_urls)
+        for u in all_urls:
+            assert u.startswith("https://") or u.startswith("http://"), (
+                f"proxy template {tid} invalid URL: {u}"
+            )
+            if proto == "anthropic_compat":
+                assert "/compatible-mode/" not in u and "/paas/v4" not in u and not u.endswith("/v1") and not u.endswith("/v3"), (
+                    f"proxy template {tid} cross-protocol URL in anthropic_compat: {u}"
+                )
+            else:
+                assert "/anthropic" not in u, (
+                    f"proxy template {tid} cross-protocol URL in openai_compat: {u}"
+                )
+        extra_hdrs = t.get("extra_headers", {})
+        assert isinstance(extra_hdrs, dict) and len(extra_hdrs) <= 4
+        smodels = t.get("suggested_models", [])
+        assert isinstance(smodels, list) and len(smodels) <= 4
+        if not t.get("requires_explicit_models", False):
+            assert len(smodels) >= 1, f"proxy template {tid} missing suggested_models"
+        if not t.get("requires_explicit_url", False):
+            assert bool(t["base_url"]), f"proxy template {tid} missing non-empty base_url"
+        else:
+            assert t["base_url"] == "", f"proxy template {tid} requires_explicit_url expects empty base_url"
+        for sm in smodels:
+            assert int(sm["context_window"]) > 0, f"proxy template {tid} model {sm['id']} context_window <= 0"
+            assert int(sm["max_output_tokens"]) > 0, f"proxy template {tid} model {sm['id']} max_output_tokens <= 0"
+    assert len(seen_groups) == 8, f"proxy_templates.json must define exact 8 families, got {len(seen_groups)}"
 
 
 def gen_c_rpc_header(rpc: dict[str, Any], digest: str) -> str:
@@ -547,6 +638,198 @@ def gen_c_catalog_header(vendors: dict[str, Any], digest: str) -> str:
     return "\n".join(lines)
 
 
+def gen_c_vendor_caps_header(vendors: dict[str, Any], digest: str) -> str:
+    vlist = vendors["vendors"]
+    proc_enum = {
+        "shared_mux": "BF_VENDOR_PROC_SHARED_MUX",
+        "per_session": "BF_VENDOR_PROC_PER_SESSION",
+    }
+    steer_enum = {
+        "none": "BF_VENDOR_STEER_NONE",
+        "concurrent_prompt": "BF_VENDOR_STEER_CONCURRENT_PROMPT",
+        "rpc": "BF_VENDOR_STEER_RPC",
+    }
+    lines: list[str] = [
+        f"/* GENERATED FROM schema/vendors.json sha256:{digest} DO NOT EDIT */",
+        "/**",
+        " ******************************************************************************",
+        " * @file    bf_vendor_caps_gen.h",
+        " * @brief   Auto-generated declarative Harness capability matrix (BF-693/BF-687):",
+        " *          process model, concurrency caps, context watermark policy, rules mount,",
+        " *          and protocol routing metadata derived solely from schema/vendors.json.",
+        " ******************************************************************************",
+        " */",
+        "#ifndef BF_VENDOR_CAPS_GEN_H",
+        "#define BF_VENDOR_CAPS_GEN_H",
+        "",
+        "#include <dm/type.h>",
+        "#include <string.h>",
+        "",
+        "#ifdef __cplusplus",
+        'extern "C"',
+        "{",
+        "#endif",
+        "",
+        f"#define BF_VENDOR_HARNESS_COUNT {len(vlist)}u",
+        "",
+        "typedef enum bf_vendor_proc_model",
+        "{",
+        "  BF_VENDOR_PROC_SHARED_MUX = 1u,",
+        "  BF_VENDOR_PROC_PER_SESSION = 2u",
+        "} bf_vendor_proc_model_et;",
+        "",
+        "typedef enum bf_vendor_steer_kind",
+        "{",
+        "  BF_VENDOR_STEER_NONE = 0u,",
+        "  BF_VENDOR_STEER_CONCURRENT_PROMPT = 1u,",
+        "  BF_VENDOR_STEER_RPC = 2u",
+        "} bf_vendor_steer_kind_et;",
+        "",
+        "typedef struct bf_vendor_context_policy",
+        "{",
+        "  bool_t bTrustNativeWindow;",
+        "  uint64 u64DefaultFallbackWindow;",
+        "  uint32 u32PresyncPct;",
+        "  uint32 u32HandoffConsecutivePct;",
+        "  uint32 u32HandoffConsecutiveTurns;",
+        "  uint32 u32MaxNativeCompactionsBeforeShift;",
+        "  bool_t bCompactionZeroTokensIsUnknown;",
+        "} bf_vendor_context_policy_st;",
+        "",
+        "typedef struct bf_vendor_rules_mount_caps",
+        "{",
+        "  bool_t bEnabled;",
+        "  uint32 u32MountOrder;",
+        "  const char *pcEnvVar;",
+        "  const char *pcSubDir;",
+        "  const char *pcFileName;",
+        "  bool_t bOptionalAppDataRules;",
+        "} bf_vendor_rules_mount_caps_st;",
+        "",
+        "typedef struct bf_vendor_harness_caps",
+        "{",
+        "  const char *pcVendorID;",
+        "  const char *pcProtocol;",
+        "  bf_vendor_proc_model_et eProcModel;",
+        "  uint32 u32MaxSessionsPerProc;",
+        "  uint32 u32ScaleUpThreshold;",
+        "  uint32 u32IdleReapSec;",
+        "  bool_t bSupportsSessionLoad;",
+        "  bool_t bSupportsSessionClose;",
+        "  bool_t bSupportsSteer;",
+        "  bf_vendor_steer_kind_et eSteerKind;",
+        "  bool_t bSteerProbeMeta;",
+        "  bool_t bSupportsNativeCompaction;",
+        "  bool_t bHasNativeSysChannel;",
+        "  bool_t bSupportsCompactProbe;",
+        "  bool_t bUsesGlobalSharedPool;",
+        "  bool_t bExcludeGeminiApiBin;",
+        "  bool_t bSessionMetaClaudeDisallowed;",
+        "  bool_t bSessionMetaSystemPrompt;",
+        "  bf_vendor_context_policy_st stCtxPolicy;",
+        "  const char *pcSessionProbeGlob;",
+        "  const char *pcMcpInjectMode;",
+        "  const char *pcPermSkipFlag;",
+        "  const char *pcPermSkipMode;",
+        "  const char *pcHardBoundaryNote;",
+        "  bf_vendor_rules_mount_caps_st stRulesMount;",
+        "} bf_vendor_harness_caps_st;",
+        "",
+        "static const bf_vendor_harness_caps_st g_astBfVendorHarnessCaps[BF_VENDOR_HARNESS_COUNT] = {",
+    ]
+    def b_lit(flag: bool) -> str:
+        return "DM_TRUE" if flag else "DM_FALSE"
+
+    for idx, v in enumerate(vlist):
+        h = v["harness"]
+        cp = h["context_policy"]
+        rm = h["rules_mount"]
+        comma = "," if idx + 1 < len(vlist) else ""
+        lines.append(
+            f"  {{{c_str(v['id'])}, {c_str(h['protocol'])}, {proc_enum[h['proc_model']]}, "
+            f"{int(h['max_sessions_per_proc'])}u, {int(h['scale_up_threshold'])}u, "
+            f"{int(h['idle_reap_sec'])}u, "
+            f"{b_lit(h['supports_session_load'])}, {b_lit(h['supports_session_close'])}, "
+            f"{b_lit(h['supports_steer'])}, {steer_enum[h['steer_mode']]}, "
+            f"{b_lit(h['steer_probe_meta'])}, {b_lit(h['supports_native_compaction'])}, "
+            f"{b_lit(h['has_native_sys_channel'])}, {b_lit(h['supports_compact_probe'])}, "
+            f"{b_lit(h['uses_global_shared_pool'])}, {b_lit(h['exclude_gemini_api_bin'])}, "
+            f"{b_lit(h['session_meta_claude_disallowed'])}, {b_lit(h['session_meta_system_prompt'])}, "
+            f"{{{b_lit(cp['trust_native_window'])}, {int(cp['default_fallback_window'])}ULL, "
+            f"{int(cp['presync_pct'])}u, {int(cp['handoff_consecutive_pct'])}u, "
+            f"{int(cp['handoff_consecutive_turns'])}u, "
+            f"{int(cp['max_native_compactions_before_shift'])}u, "
+            f"{b_lit(cp['compaction_zero_tokens_is_unknown'])}}}, "
+            f"{c_str(h['session_probe_glob'])}, {c_str(h['mcp_inject_mode'])}, "
+            f"{c_str(h['perm_skip_flag'])}, {c_str(h['perm_skip_mode'])}, "
+            f"{c_str(h['hard_boundary_note'])}, "
+            f"{{{b_lit(rm['enabled'])}, {int(rm.get('mount_order', 99))}u, {c_str(rm['env_var'])}, "
+            f"{c_str(rm['sub_dir'])}, {c_str(rm['file_name'])}, "
+            f"{b_lit(rm['optional_appdata_rules'])}}}}}{comma}"
+        )
+    lines.extend([
+        "};",
+        "",
+        "static inline const bf_vendor_harness_caps_st *",
+        "bf_vendor_harness_caps_by_id(dm_in const char *pcVendorID)",
+        "{",
+        "  uint32 u32I = 0u;",
+        "  if (NULL == pcVendorID)",
+        "  {",
+        "    return NULL;",
+        "  }",
+        "  for (u32I = 0u; u32I < BF_VENDOR_HARNESS_COUNT; u32I++)",
+        "  {",
+        "    if (0 == strcmp(g_astBfVendorHarnessCaps[u32I].pcVendorID, pcVendorID))",
+        "    {",
+        "      return &g_astBfVendorHarnessCaps[u32I];",
+        "    }",
+        "  }",
+        "  return NULL;",
+        "}",
+        "",
+        "static inline bool_t bf_vendor_harness_is_codex_proto(dm_in const char *pcVendorID)",
+        "{",
+        "  const bf_vendor_harness_caps_st *pstC = bf_vendor_harness_caps_by_id(pcVendorID);",
+        "  return ((NULL != pstC) && (0 == strcmp(pstC->pcProtocol, \"codex_app_server\")))",
+        "             ? DM_TRUE",
+        "             : DM_FALSE;",
+        "}",
+        "",
+        "static inline bool_t bf_vendor_harness_uses_global_pool(dm_in const char *pcVendorID)",
+        "{",
+        "  const bf_vendor_harness_caps_st *pstC = bf_vendor_harness_caps_by_id(pcVendorID);",
+        "  return ((NULL != pstC) && (DM_TRUE == pstC->bUsesGlobalSharedPool)) ? DM_TRUE : DM_FALSE;",
+        "}",
+        "",
+        "static inline bool_t bf_vendor_harness_supports_compact_probe(dm_in const char *pcVendorID)",
+        "{",
+        "  const bf_vendor_harness_caps_st *pstC = bf_vendor_harness_caps_by_id(pcVendorID);",
+        "  return ((NULL != pstC) && (DM_TRUE == pstC->bSupportsCompactProbe)) ? DM_TRUE : DM_FALSE;",
+        "}",
+        "",
+        "static inline bool_t bf_vendor_harness_has_native_sys_channel(dm_in const char *pcVendorID)",
+        "{",
+        "  const bf_vendor_harness_caps_st *pstC = bf_vendor_harness_caps_by_id(pcVendorID);",
+        "  return ((NULL != pstC) && (DM_TRUE == pstC->bHasNativeSysChannel)) ? DM_TRUE : DM_FALSE;",
+        "}",
+        "",
+        "static inline bool_t bf_vendor_harness_exclude_gemini_api(dm_in const char *pcVendorID)",
+        "{",
+        "  const bf_vendor_harness_caps_st *pstC = bf_vendor_harness_caps_by_id(pcVendorID);",
+        "  return ((NULL != pstC) && (DM_TRUE == pstC->bExcludeGeminiApiBin)) ? DM_TRUE : DM_FALSE;",
+        "}",
+        "",
+        "#ifdef __cplusplus",
+        "}",
+        "#endif",
+        "",
+        "#endif /* BF_VENDOR_CAPS_GEN_H */",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def gen_c_wire_header(wire: dict[str, Any], digest: str) -> str:
     lim = wire["frame_limits"]
     lines: list[str] = [
@@ -700,7 +983,8 @@ def gen_c_wire_header(wire: dict[str, Any], digest: str) -> str:
 
 def gen_ts_vendors(vendors: dict[str, Any], digest: str) -> str:
     ids = " | ".join(json.dumps(v["id"]) for v in vendors["vendors"])
-    body = json.dumps(vendors["vendors"], ensure_ascii=False, indent=2)
+    ts_vendors = [{k: val for k, val in v.items() if k != "harness"} for v in vendors["vendors"]]
+    body = json.dumps(ts_vendors, ensure_ascii=False, indent=2)
     return (
         f"// GENERATED FROM schema/vendors.json sha256:{digest} DO NOT EDIT\n\n"
         f"export const VENDORS_SCHEMA_VERSION = {int(vendors['schema_version'])} as const;\n"
@@ -1189,22 +1473,244 @@ def gen_dart_rpc(rpc: dict[str, Any], digest: str) -> str:
     return out
 
 
-def build_outputs() -> dict[Path, str]:
+def gen_c_proxy_templates_header(proxy_templates: dict[str, Any], digest: str) -> str:
+    tlist = proxy_templates["templates"]
+    groups = sorted({t["group"] for t in tlist})
+
+    def b_lit(flag: bool) -> str:
+        return "DM_TRUE" if flag else "DM_FALSE"
+
+    lines: list[str] = [
+        f"/* GENERATED FROM schema/proxy_templates.json sha256:{digest} DO NOT EDIT */",
+        "/**",
+        " ******************************************************************************",
+        " * @file    bf_proxy_templates_gen.h",
+        " * @brief   Auto-generated read-only proxy pool preset templates (BF-794):",
+        " *          8 families / 14 single-protocol pure variants derived solely from",
+        " *          schema/proxy_templates.json (zero hardcoded secrets).",
+        " ******************************************************************************",
+        " */",
+        "#ifndef BF_PROXY_TEMPLATES_GEN_H",
+        "#define BF_PROXY_TEMPLATES_GEN_H",
+        "",
+        "#include <dm/type.h>",
+        "#include <string.h>",
+        "",
+        "#ifdef __cplusplus",
+        'extern "C"',
+        "{",
+        "#endif",
+        "",
+        f"#define BF_PROXY_TEMPLATES_SCHEMA_VERSION {int(proxy_templates['schema_version'])}u",
+        f"#define BF_PROXY_TEMPLATE_COUNT {len(tlist)}u",
+        f"#define BF_PROXY_TEMPLATE_FAMILY_COUNT {len(groups)}u",
+        "#define BF_PROXY_TEMPLATE_ALT_URLS_MAX 4u",
+        "#define BF_PROXY_TEMPLATE_MODEL_MAX 4u",
+        "#define BF_PROXY_TEMPLATE_HEADERS_MAX 4u",
+        "",
+        "typedef struct bf_proxy_tpl_model",
+        "{",
+        "  const char *pcID;",
+        "  const char *pcName;",
+        "  uint32 u32ContextWindow;",
+        "  uint32 u32MaxOutputTokens;",
+        "  bool_t bReasoning;",
+        "} bf_proxy_tpl_model_st;",
+        "",
+        "typedef struct bf_proxy_tpl_header",
+        "{",
+        "  const char *pcKey;",
+        "  const char *pcValue;",
+        "} bf_proxy_tpl_header_st;",
+        "",
+        "typedef struct bf_proxy_template_def",
+        "{",
+        "  const char *pcID;",
+        "  const char *pcGroup;",
+        "  const char *pcLabel;",
+        "  const char *pcProtocol;",
+        "  const char *pcWireApi;",
+        "  const char *pcDefaultVendor;",
+        "  const char *pcBaseUrl;",
+        "  const char *apcAltBaseUrls[BF_PROXY_TEMPLATE_ALT_URLS_MAX];",
+        "  uint32 u32AltBaseUrlCount;",
+        "  const char *pcAuthMode;",
+        "  bool_t bAllowXApiKey;",
+        "  const char *pcProbePath;",
+        "  const char *pcOpencodeNpm;",
+        "  bool_t bSetCacheKey;",
+        "  const char *pcDefaultModelMapJson;",
+        "  bf_proxy_tpl_header_st astExtraHeaders[BF_PROXY_TEMPLATE_HEADERS_MAX];",
+        "  uint32 u32ExtraHeaderCount;",
+        "  bf_proxy_tpl_model_st astModels[BF_PROXY_TEMPLATE_MODEL_MAX];",
+        "  uint32 u32ModelCount;",
+        "  bool_t bEditableBaseUrl;",
+        "  bool_t bRequiresExplicitUrl;",
+        "  bool_t bRequiresExplicitModels;",
+        "  bool_t bAllowSelfSigned;",
+        "} bf_proxy_template_def_st;",
+        "",
+        "static const bf_proxy_template_def_st g_astBfProxyTemplates[BF_PROXY_TEMPLATE_COUNT] = {",
+    ]
+    for idx, t in enumerate(tlist):
+        comma = "," if idx + 1 < len(tlist) else ""
+        alt_urls = t.get("alt_base_urls", [])
+        alt_entries = [c_str(u) for u in alt_urls] + ["NULL"] * (4 - len(alt_urls))
+        hdr_items = list(t.get("extra_headers", {}).items())
+        hdr_entries = [f"{{{c_str(k)}, {c_str(v)}}}" for k, v in hdr_items] + [
+            "{NULL, NULL}"
+        ] * (4 - len(hdr_items))
+        smodels = t.get("suggested_models", [])
+        mod_entries = [
+            f"{{{c_str(m['id'])}, {c_str(m['name'])}, {int(m['context_window'])}u, "
+            f"{int(m['max_output_tokens'])}u, {b_lit(bool(m.get('reasoning', False)))}}}"
+            for m in smodels
+        ] + ["{NULL, NULL, 0u, 0u, DM_FALSE}"] * (4 - len(smodels))
+        mmap_str = json.dumps(
+            t.get("default_model_map", {}), ensure_ascii=False, separators=(",", ":")
+        )
+        lines.append(
+            f"  {{{c_str(t['id'])}, {c_str(t['group'])}, {c_str(t['label'])}, "
+            f"{c_str(t['protocol'])}, {c_str(t['wire_api'])}, {c_str(t['default_vendor'])}, "
+            f"{c_str(t['base_url'])}, {{{', '.join(alt_entries)}}}, {len(alt_urls)}u, "
+            f"{c_str(t['auth_mode'])}, {b_lit(bool(t.get('allow_x_api_key', False)))}, "
+            f"{c_str(t['probe_path'])}, {c_str(t['opencode_npm'])}, "
+            f"{b_lit(bool(t.get('set_cache_key', True)))}, {c_str(mmap_str)}, "
+            f"{{{', '.join(hdr_entries)}}}, {len(hdr_items)}u, "
+            f"{{{', '.join(mod_entries)}}}, {len(smodels)}u, "
+            f"{b_lit(bool(t.get('editable_base_url', True)))}, "
+            f"{b_lit(bool(t.get('requires_explicit_url', False)))}, "
+            f"{b_lit(bool(t.get('requires_explicit_models', False)))}, "
+            f"{b_lit(bool(t.get('allow_self_signed', False)))}}}{comma}"
+        )
+    lines.extend([
+        "};",
+        "",
+        "/* Inline readonly lookup helpers (also prevents -Wunused-const-variable) */",
+        "static inline const bf_proxy_template_def_st *",
+        "bf_proxy_template_by_id(dm_in const char *pcTemplateID)",
+        "{",
+        "  uint32 u32I = 0u;",
+        "  if (NULL == pcTemplateID)",
+        "  {",
+        "    return NULL;",
+        "  }",
+        "  for (u32I = 0u; u32I < BF_PROXY_TEMPLATE_COUNT; u32I++)",
+        "  {",
+        "    if (0 == strcmp(g_astBfProxyTemplates[u32I].pcID, pcTemplateID))",
+        "    {",
+        "      return &g_astBfProxyTemplates[u32I];",
+        "    }",
+        "  }",
+        "  return NULL;",
+        "}",
+        "",
+        "static inline const bf_proxy_template_def_st *bf_proxy_template_at(dm_in uint32 u32Idx)",
+        "{",
+        "  if (u32Idx >= BF_PROXY_TEMPLATE_COUNT)",
+        "  {",
+        "    return NULL;",
+        "  }",
+        "  return &g_astBfProxyTemplates[u32Idx];",
+        "}",
+        "",
+        "#ifdef __cplusplus",
+        "}",
+        "#endif",
+        "",
+        "#endif /* BF_PROXY_TEMPLATES_GEN_H */",
+        "",
+    ])
+    return "\n".join(lines)
+
+
+def gen_ts_proxy_templates(proxy_templates: dict[str, Any], digest: str) -> str:
+    tlist = proxy_templates["templates"]
+    protocols = sorted({str(t["protocol"]) for t in tlist})
+    proto_union = " | ".join(json.dumps(p) for p in protocols)
+    lines = [
+        f"// GENERATED FROM schema/proxy_templates.json sha256:{digest} DO NOT EDIT",
+        "",
+        f"export const PROXY_TEMPLATES_SCHEMA_VERSION = {int(proxy_templates['schema_version'])} as const;",
+        f"export const PROXY_TEMPLATES_VERSION = {json.dumps(str(proxy_templates.get('version', '3.0.0')))} as const;",
+        "",
+        f"export type ProxyTemplateProtocol = {proto_union};",
+        "",
+        "export interface ProxyTemplateSuggestedModel {",
+        "  readonly id: string;",
+        "  readonly name: string;",
+        "  readonly context_window: number;",
+        "  readonly max_output_tokens: number;",
+        "  readonly reasoning: boolean;",
+        "}",
+        "",
+        "export interface ProxyTemplateItem {",
+        "  readonly id: string;",
+        "  readonly group: string;",
+        "  readonly label: string;",
+        "  readonly protocol: ProxyTemplateProtocol;",
+        "  readonly wire_api: string;",
+        "  readonly default_vendor: string;",
+        "  readonly compatible_clis: readonly string[];",
+        "  readonly base_url: string;",
+        "  readonly alt_base_urls: readonly string[];",
+        "  readonly auth_mode: string;",
+        "  readonly allow_x_api_key: boolean;",
+        "  readonly probe_path: string;",
+        "  readonly opencode_npm: string;",
+        "  readonly set_cache_key: boolean;",
+        "  readonly extra_headers: Readonly<Record<string, string>>;",
+        "  readonly default_model_map: Readonly<Record<string, string>>;",
+        "  readonly suggested_models: readonly ProxyTemplateSuggestedModel[];",
+        "  readonly key_hint: string;",
+        "  readonly editable_base_url: boolean;",
+        "  readonly requires_explicit_url: boolean;",
+        "  readonly requires_explicit_models: boolean;",
+        "  readonly allow_self_signed: boolean;",
+        "  readonly proposed_opencode_adapter: boolean;",
+        "  readonly allowed_protocols?: readonly ProxyTemplateProtocol[];",
+        "  readonly base_url_placeholder?: string;",
+        "}",
+        "",
+        f"export const PROXY_TEMPLATES: readonly ProxyTemplateItem[] = {json.dumps(tlist, ensure_ascii=False, indent=2)};",
+        "",
+        "export const PROXY_TEMPLATE_BY_ID: Readonly<Record<string, ProxyTemplateItem>> =",
+        "  Object.fromEntries(PROXY_TEMPLATES.map((item) => [item.id, item]));",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def build_outputs(c_only: bool = False) -> dict[Path, str]:
     vendors, v_sha = load_schema("vendors.json")
     wire, w_sha = load_schema("wire_proto.json")
     rpc, r_sha = load_schema("rpc_api.json")
-    validate_schemas(vendors, wire, rpc)
+    proxy_templates, pt_sha = load_schema("proxy_templates.json")
+    validate_schemas(vendors, wire, rpc, proxy_templates)
+
+    c_outputs: dict[Path, str] = {
+        ROOT / "src/api/local_rpc/bf_rpc_gen.h": gen_c_rpc_header(rpc, r_sha),
+        ROOT / "src/api/agent_acp/bf_vendor_caps_gen.h": gen_c_vendor_caps_header(vendors, v_sha),
+        ROOT / "src/svc/usage/bf_catalog_gen.h": gen_c_catalog_header(vendors, v_sha),
+        ROOT / "src/svc/sync/bf_wire_gen.h": gen_c_wire_header(wire, w_sha),
+        ROOT / "src/api/proxy/bf_proxy_templates_gen.h": gen_c_proxy_templates_header(
+            proxy_templates, pt_sha
+        ),
+    }
+    if c_only:
+        return c_outputs
 
     return {
-        ROOT / "src/api/local_rpc/bf_rpc_gen.h": gen_c_rpc_header(rpc, r_sha),
-        ROOT / "src/svc/catalog/bf_catalog_gen.h": gen_c_catalog_header(vendors, v_sha),
-        ROOT / "src/svc/sync/bf_wire_gen.h": gen_c_wire_header(wire, w_sha),
-        ROOT / "clients/desktop/ui/src/gen/vendors.gen.ts": gen_ts_vendors(vendors, v_sha),
-        ROOT / "clients/desktop/ui/src/gen/wire.gen.ts": gen_ts_wire(wire, w_sha),
-        ROOT / "clients/desktop/ui/src/gen/rpc.gen.ts": gen_ts_rpc(rpc, r_sha),
-        ROOT / "clients/portable/lib/shared/proto/gen/vendors.gen.dart": gen_dart_vendors(vendors, v_sha),
-        ROOT / "clients/portable/lib/shared/proto/gen/wire.gen.dart": gen_dart_wire(wire, w_sha),
-        ROOT / "clients/portable/lib/shared/proto/gen/rpc.gen.dart": gen_dart_rpc(rpc, r_sha),
+        **c_outputs,
+        ROOT / "packages/core/protocol/vendors.gen.ts": gen_ts_vendors(vendors, v_sha),
+        ROOT / "packages/core/protocol/wire.gen.ts": gen_ts_wire(wire, w_sha),
+        ROOT / "packages/core/protocol/rpc.gen.ts": gen_ts_rpc(rpc, r_sha),
+        ROOT / "packages/core/protocol/proxy_templates.gen.ts": gen_ts_proxy_templates(
+            proxy_templates, pt_sha
+        ),
+        ROOT / "test/contracts/dart_presence_golden/lib/shared/proto/gen/vendors.gen.dart": gen_dart_vendors(vendors, v_sha),
+        ROOT / "test/contracts/dart_presence_golden/lib/shared/proto/gen/wire.gen.dart": gen_dart_wire(wire, w_sha),
+        ROOT / "test/contracts/dart_presence_golden/lib/shared/proto/gen/rpc.gen.dart": gen_dart_rpc(rpc, r_sha),
     }
 
 
@@ -1215,9 +1721,14 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Verify generated files match schemas byte-for-byte without modifying disk",
     )
+    parser.add_argument(
+        "--c-only",
+        action="store_true",
+        help="Generate or verify only the 5 C11 schema headers (0 clients/ or packages/ writes)",
+    )
     args = parser.parse_args(argv)
 
-    outputs = build_outputs()
+    outputs = build_outputs(c_only=args.c_only)
     if args.check:
         drifts: list[str] = []
         for path, expected in sorted(outputs.items()):

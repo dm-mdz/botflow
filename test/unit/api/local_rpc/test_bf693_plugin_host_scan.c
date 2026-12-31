@@ -17,6 +17,8 @@
 #include "api/local_rpc/bf_rpc_priv.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/tool/bf_biz_tool.h"
+#include "biz/tool/bf_biz_tool_host_scan.h"
+#include "biz/tool/bf_biz_tool_plugin.h"
 #include "biz/workspace/bf_biz_workspace.h"
 #include "common/bf_common_util.h"
 #include "svc/blob/bf_svc_blob.h"
@@ -393,10 +395,16 @@ static void test_tc_bf693_05_host_scan(dm_in const char *pcBaseDir)
   (void)snprintf(acPath, sizeof(acPath), "%s/.gemini/config/mcp_config.json", acHome);
   write_text_file(acPath,
                   "{\"mcpServers\":{\"shared-mcp\":{\"command\":\"npx\",\"args\":[\"-y\",\"foo\"],"
-                  "\"env\":{\"OPENAI_API_KEY\":\"sk-secret123456\",\"SAFE_MODE\":\"1\"}}}}");
+                  "\"env\":{\"OPENAI_API_KEY\":\"sk-secret123456\",\"SAFE_MODE\":\"1\"}},"
+                  "\"cua-driver\":{\"command\":\"/Applications/CuaDriverLocal.app/Contents/MacOS/"
+                  "cua-driver-local\",\"args\":[\"mcp\"]}}}");
 
   (void)snprintf(acPath, sizeof(acPath), "%s/.codex/config.toml", acHome);
   write_text_file(acPath, "[mcp_servers.shared-mcp]\ncommand = \"codex-dup\"\n"
+                          "[mcp_servers.cua-driver_a3df968b]\n"
+                          "command = \"/Applications/CuaDriverLocal.app/Contents/MacOS/"
+                          "cua-driver-local\"\n"
+                          "args = [\"mcp\"]\n"
                           "[mcp_servers.codex-only]\nurl = \"https://mcp.example/sse\"\n"
                           "[mcp_servers.codex-only.http_headers]\n"
                           "AUTH_TOKEN = \"Bearer xyz-secret-999\"\n");
@@ -404,7 +412,9 @@ static void test_tc_bf693_05_host_scan(dm_in const char *pcBaseDir)
   (void)snprintf(acPath, sizeof(acPath), "%s/.claude.json", acHome);
   write_text_file(acPath, "{\"mcpServers\":{\"claude-mcp\":{\"command\":\"node\","
                           "\"args\":[\"--tok\",\"sk-arg-secret\"],"
-                          "\"headers\":{\"X-API-Key\":\"secret-hdr\"}}}}");
+                          "\"headers\":{\"X-API-Key\":\"secret-hdr\"}},"
+                          "\"CUA-DRIVER\":{\"command\":\"/Applications/CuaDriverLocal.app/Contents/"
+                          "MacOS/cua-driver-local\",\"args\":[\"mcp\"]}}}");
 
   (void)snprintf(acPath, sizeof(acPath), "%s/.gemini/config/skills/my-skill/SKILL.md", acHome);
   write_text_file(acPath, "---\nname: alpha-skill\ndescription: Alpha desc\n---\n# Ignored\n");
@@ -419,6 +429,10 @@ static void test_tc_bf693_05_host_scan(dm_in const char *pcBaseDir)
   /* Priority dedup: shared-mcp stays gemini, never overwritten by codex-dup */
   B_CHECK(NULL != strstr(pcJ, "\"name\":\"shared-mcp\",\"source\":\"gemini\""));
   B_CHECK(NULL == strstr(pcJ, "codex-dup"));
+  /* BF-910: Identical cua-driver (command+args) across JSON/TOML/case collapses to 1 entry */
+  B_CHECK(NULL != strstr(pcJ, "\"name\":\"cua-driver\",\"source\":\"gemini\""));
+  B_CHECK(NULL == strstr(pcJ, "cua-driver_a3df968b"));
+  B_CHECK(NULL == strstr(pcJ, "\"name\":\"CUA-DRIVER\""));
   /* Codex HTTP MCP + redacted_keys */
   B_CHECK(NULL !=
           strstr(pcJ, "\"name\":\"codex-only\",\"source\":\"codex\",\"transport\":\"http\""));
@@ -442,6 +456,7 @@ static void test_tc_bf693_06_env_builder_long_path_and_zeroize(dm_in const char 
 {
   char *pcOrigPath = NULL, acOrigDao[512], acOrigSys[256], acOrigCom[256], acOrigApp[512];
   char acBigPath[1600], acBinDir[640], acBinFile[700], acResolved[700];
+  char acMockDao[640], acMockDaoTi[680], acMockDaoCfg[720], acExpectDao[700];
   bool_t bHadPath = DM_FALSE, bHadDao = DM_FALSE, bHadSys = DM_FALSE;
   bool_t bHadCom = DM_FALSE, bHadApp = DM_FALSE;
   size_t uSz = 0u;
@@ -477,11 +492,17 @@ static void test_tc_bf693_06_env_builder_long_path_and_zeroize(dm_in const char 
   if (0 == dm_os_getenv("APPDATA", acOrigApp, &uSz))
     bHadApp = DM_TRUE;
 
-  /* Construct >1024B PATH + Win/POSIX allowlisted vars + unallowlisted secret */
+  /* Construct >1024B PATH + real verified mock DAO_ROOT + Win/POSIX allowlisted vars */
+  (void)snprintf(acMockDao, sizeof(acMockDao), "%s/mock_dao_root", pcHome);
+  (void)snprintf(acMockDaoTi, sizeof(acMockDaoTi), "%s/ti", acMockDao);
+  (void)snprintf(acMockDaoCfg, sizeof(acMockDaoCfg), "%s/config.toml", acMockDaoTi);
+  B_CHECK_EQ(dm_fs_mkdir_p(acMockDaoTi, 0700), DM_OK);
+  write_text_file(acMockDaoCfg, "version = 1\n");
+  (void)snprintf(acExpectDao, sizeof(acExpectDao), "DAO_ROOT=%s", acMockDao);
   memset(acBigPath, 'p', 1400u);
   acBigPath[1400u] = '\0';
   B_CHECK_EQ(dm_os_setenv("PATH", acBigPath), 0);
-  B_CHECK_EQ(dm_os_setenv("DAO_ROOT", "/mock/dao/root"), 0);
+  B_CHECK_EQ(dm_os_setenv("DAO_ROOT", acMockDao), 0);
   B_CHECK_EQ(dm_os_setenv("SystemRoot", "C:\\Windows"), 0);
   B_CHECK_EQ(dm_os_setenv("COMSPEC", "C:\\Windows\\System32\\cmd.exe"), 0);
   B_CHECK_EQ(dm_os_setenv("APPDATA", "C:\\Users\\mock\\AppData\\Roaming"), 0);
@@ -498,9 +519,9 @@ static void test_tc_bf693_06_env_builder_long_path_and_zeroize(dm_in const char 
     if (0 == strncmp(pcE, "HOME=", 5u))
       bSawHome = (0 == strcmp(pcE + 5u, pcHome)) ? DM_TRUE : DM_FALSE;
     else if (0 == strncmp(pcE, "PATH=", 5u))
-      bSawPath = ((strlen(pcE + 5u) == 1400u) && (0 == strcmp(pcE + 5u, acBigPath))) ? DM_TRUE
-                                                                                     : DM_FALSE;
-    else if (0 == strcmp(pcE, "DAO_ROOT=/mock/dao/root"))
+      bSawPath =
+          ((strlen(pcE + 5u) == 1400u) && (0 == strcmp(pcE + 5u, acBigPath))) ? DM_TRUE : DM_FALSE;
+    else if (0 == strcmp(pcE, acExpectDao))
       bSawDao = DM_TRUE;
     else if (0 == strcmp(pcE, "SystemRoot=C:\\Windows"))
       bSawSys = DM_TRUE;
@@ -561,6 +582,270 @@ static void test_tc_bf693_06_env_builder_long_path_and_zeroize(dm_in const char 
   dm_free_tag(pcOrigPath);
   printf("[PASS] TC-BF693-06 P1-1+QC_P0_2 dynamic env (>1024B PATH, SystemRoot/COMSPEC/APPDATA, "
          "0 secret, zeroize) & bare .exe resolve\n");
+}
+
+/* ==================== BF-1012: Generic Plugin Env, Blocklist & Verified DAO_ROOT
+ * ==================== */
+typedef struct bf1012_env_cap
+{
+  bool_t bCalled;
+  uint16 u16Port;
+  uint32 u32Count;
+  char aacEntries[BF_TOOL_PLUGIN_ENV_MAX][700];
+} bf1012_env_cap_st;
+
+static bf1012_env_cap_st g_stBf1012Cap;
+
+static bool_t bf1012__dummy_resolve_exe(dm_in const char *pcCmd, dm_out char *pcOut,
+                                        dm_in size_t uCap)
+{
+  (void)pcCmd;
+  bf_str_copy(pcOut, uCap, "/dummy/plugin/exe");
+  return DM_TRUE;
+}
+
+static int bf1012__capture_build_env(dm_in uint16 u16Port, dm_out bf_tool_plugin_env_st *pstOut)
+{
+  bf_tool_plugin_env_st stTmp;
+  uint32 uI = 0u;
+  int iRc = DM_OK;
+  (void)pstOut;
+  memset(&g_stBf1012Cap, 0, sizeof(g_stBf1012Cap));
+  memset(&stTmp, 0, sizeof(stTmp));
+  iRc = bf_biz_tool_plugin_build_env(u16Port, &stTmp);
+  B_CHECK_EQ(iRc, DM_OK);
+  g_stBf1012Cap.bCalled = DM_TRUE;
+  g_stBf1012Cap.u16Port = u16Port;
+  g_stBf1012Cap.u32Count = stTmp.u32Count;
+  for (uI = 0u; (uI < stTmp.u32Count) && (uI < BF_TOOL_PLUGIN_ENV_MAX); uI++)
+    bf_str_copy(g_stBf1012Cap.aacEntries[uI], sizeof(g_stBf1012Cap.aacEntries[0]),
+                stTmp.apcEntries[uI]);
+  bf_biz_tool_plugin_free_env(&stTmp);
+  return DM_CANCELLED;
+}
+
+static void bf1012__make_dao_root(dm_in const char *pcDir)
+{
+  char acTi[640], acCfg[680];
+  (void)snprintf(acTi, sizeof(acTi), "%s/ti", pcDir);
+  (void)snprintf(acCfg, sizeof(acCfg), "%s/config.toml", acTi);
+  B_CHECK_EQ(dm_fs_mkdir_p(acTi, 0700), DM_OK);
+  write_text_file(acCfg, "version = 1\n");
+}
+
+static const char *bf1012__find_env(dm_in const bf_tool_plugin_env_st *pstEnv,
+                                    dm_in const char *pcKey)
+{
+  size_t uKL = strlen(pcKey);
+  uint32 uI = 0u;
+  for (uI = 0u; uI < pstEnv->u32Count; uI++)
+    if ((NULL != pstEnv->apcEntries[uI]) && (0 == strncmp(pstEnv->apcEntries[uI], pcKey, uKL)) &&
+        ('=' == pstEnv->apcEntries[uI][uKL]))
+      return pstEnv->apcEntries[uI] + uKL + 1u;
+  return NULL;
+}
+
+static void bf1012__nop_cb(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                           dm_io void *pvU)
+{
+  (void)iRc, (void)pcJson, (void)uLen, (void)pvU;
+}
+
+static void test_tc_bf1012_plugin_env_blocklist_and_dao_root(dm_in const char *pcBaseDir)
+{
+  char acHome[576], acData[576], acPlugDir[576], acP[720], acBuf[2048];
+  char acDaoHub[640], acDaoGem[640], acDaoCodex[640], acDaoClaude[640];
+  char acDaoMan[640], acDaoCfg[640], acDaoBad[640];
+  bf_tool_plugin_env_st stEnv;
+  bf_tool_plugin_opt_st stOpt;
+  uint32 uI = 0u, uSharedCnt = 0u, uDaoCnt = 0u, uBindCnt = 0u, uPortCnt = 0u, uTokCnt = 0u;
+  bool_t bSawCustom = DM_FALSE, bSawSharedCfg = DM_FALSE, bSawCfgOnly = DM_FALSE;
+  bool_t bSawDaoCfg = DM_FALSE, bSawBindOk = DM_FALSE, bSawTokOk = DM_FALSE;
+
+  (void)snprintf(acHome, sizeof(acHome), "%s/bf1012_home", pcBaseDir);
+  (void)snprintf(acData, sizeof(acData), "%s/bf1012_data", pcBaseDir);
+  (void)snprintf(acPlugDir, sizeof(acPlugDir), "%s/bf1012_plugins", pcBaseDir);
+  (void)snprintf(acDaoHub, sizeof(acDaoHub), "%s/dao_hub", pcBaseDir);
+  (void)snprintf(acDaoGem, sizeof(acDaoGem), "%s/dao_gemini", pcBaseDir);
+  (void)snprintf(acDaoCodex, sizeof(acDaoCodex), "%s/dao_codex", pcBaseDir);
+  (void)snprintf(acDaoClaude, sizeof(acDaoClaude), "%s/dao_claude", pcBaseDir);
+  (void)snprintf(acDaoMan, sizeof(acDaoMan), "%s/dao_manifest", pcBaseDir);
+  (void)snprintf(acDaoCfg, sizeof(acDaoCfg), "%s/dao_cfg", pcBaseDir);
+  (void)snprintf(acDaoBad, sizeof(acDaoBad), "%s/dao_nonexistent", pcBaseDir);
+  B_CHECK_EQ(dm_fs_mkdir_p(acHome, 0700), DM_OK);
+  B_CHECK_EQ(dm_fs_mkdir_p(acData, 0700), DM_OK);
+  B_CHECK_EQ(dm_fs_mkdir_p(acPlugDir, 0700), DM_OK);
+  bf1012__make_dao_root(acDaoHub);
+  bf1012__make_dao_root(acDaoGem);
+  bf1012__make_dao_root(acDaoCodex);
+  bf1012__make_dao_root(acDaoClaude);
+  bf1012__make_dao_root(acDaoMan);
+  bf1012__make_dao_root(acDaoCfg);
+
+  B_CHECK_EQ(dm_os_setenv("HOME", acHome), 0);
+  B_CHECK_EQ(dm_os_setenv("USERPROFILE", acHome), 0);
+
+  /* (i) Nonexistent OS DAO_ROOT & missing ~/.dao-local/root -> DAO_ROOT MUST NOT be injected */
+  B_CHECK_EQ(dm_os_setenv("DAO_ROOT", acDaoBad), 0);
+  B_CHECK_EQ(bf_biz_tool_plugin_build_env(19001u, &stEnv), DM_OK);
+  B_CHECK(NULL == bf1012__find_env(&stEnv, "DAO_ROOT"));
+  bf_biz_tool_plugin_free_env(&stEnv);
+  (void)dm_os_unsetenv("DAO_ROOT");
+  B_CHECK_EQ(bf_biz_tool_plugin_build_env(19001u, &stEnv), DM_OK);
+  B_CHECK(NULL == bf1012__find_env(&stEnv, "DAO_ROOT"));
+  bf_biz_tool_plugin_free_env(&stEnv);
+
+  /* (ii-a) Fallback from ~/.dao-local/hub.json (skips invalid dao_root, accepts valid root) */
+  (void)snprintf(acP, sizeof(acP), "%s/.dao-local", acHome);
+  B_CHECK_EQ(dm_fs_mkdir_p(acP, 0700), DM_OK);
+  (void)snprintf(acP, sizeof(acP), "%s/.dao-local/hub.json", acHome);
+  (void)snprintf(acBuf, sizeof(acBuf), "{\"dao_root\":\"%s\",\"root\":\"%s\"}", acDaoBad, acDaoHub);
+  write_text_file(acP, acBuf);
+  B_CHECK_EQ(bf_biz_tool_plugin_build_env(19002u, &stEnv), DM_OK);
+  B_CHECK((NULL != bf1012__find_env(&stEnv, "DAO_ROOT")) &&
+          (0 == strcmp(bf1012__find_env(&stEnv, "DAO_ROOT"), acDaoHub)));
+  bf_biz_tool_plugin_free_env(&stEnv);
+  (void)dm_fs_rm_rf(acP);
+
+  /* (ii-b) Fallback from ~/.gemini/config/plugins/dao/mcp_config.json (recursive walk, 0 leaks) */
+  (void)snprintf(acP, sizeof(acP), "%s/.gemini/config/plugins/dao", acHome);
+  B_CHECK_EQ(dm_fs_mkdir_p(acP, 0700), DM_OK);
+  (void)snprintf(acP, sizeof(acP), "%s/.gemini/config/plugins/dao/mcp_config.json", acHome);
+  (void)snprintf(acBuf, sizeof(acBuf),
+                 "{\"mcpServers\":{\"dao\":{\"env\":{\"DAO_ROOT\":\"%s\","
+                 "\"SECRET_API_KEY\":\"tok-do-not-leak\"}}}}",
+                 acDaoGem);
+  write_text_file(acP, acBuf);
+  B_CHECK_EQ(bf_biz_tool_plugin_build_env(19003u, &stEnv), DM_OK);
+  B_CHECK((NULL != bf1012__find_env(&stEnv, "DAO_ROOT")) &&
+          (0 == strcmp(bf1012__find_env(&stEnv, "DAO_ROOT"), acDaoGem)));
+  B_CHECK(NULL == bf1012__find_env(&stEnv, "SECRET_API_KEY"));
+  bf_biz_tool_plugin_free_env(&stEnv);
+  (void)dm_fs_rm_rf(acP);
+
+  /* (ii-c) Fallback from ~/.codex/config.toml (skips comment, parses quoted DAO_ROOT) */
+  (void)snprintf(acP, sizeof(acP), "%s/.codex", acHome);
+  B_CHECK_EQ(dm_fs_mkdir_p(acP, 0700), DM_OK);
+  (void)snprintf(acP, sizeof(acP), "%s/.codex/config.toml", acHome);
+  (void)snprintf(acBuf, sizeof(acBuf),
+                 "# DAO_ROOT = \"%s\"\n[mcp_servers.dao.env]\nDAO_ROOT = \"%s\"\n", acDaoBad,
+                 acDaoCodex);
+  write_text_file(acP, acBuf);
+  B_CHECK_EQ(bf_biz_tool_plugin_build_env(19004u, &stEnv), DM_OK);
+  B_CHECK((NULL != bf1012__find_env(&stEnv, "DAO_ROOT")) &&
+          (0 == strcmp(bf1012__find_env(&stEnv, "DAO_ROOT"), acDaoCodex)));
+  bf_biz_tool_plugin_free_env(&stEnv);
+  (void)dm_fs_rm_rf(acP);
+
+  /* (ii-d) Fallback from ~/.claude.json (recursive walk) */
+  (void)snprintf(acP, sizeof(acP), "%s/.claude.json", acHome);
+  (void)snprintf(
+      acBuf, sizeof(acBuf),
+      "{\"projects\":{\"p1\":{\"mcpServers\":{\"dao\":{\"env\":{\"DAO_ROOT\":\"%s\"}}}}}}",
+      acDaoClaude);
+  write_text_file(acP, acBuf);
+  B_CHECK_EQ(bf_biz_tool_plugin_build_env(19005u, &stEnv), DM_OK);
+  B_CHECK((NULL != bf1012__find_env(&stEnv, "DAO_ROOT")) &&
+          (0 == strcmp(bf1012__find_env(&stEnv, "DAO_ROOT"), acDaoClaude)));
+  bf_biz_tool_plugin_free_env(&stEnv);
+  (void)dm_fs_rm_rf(acP);
+
+  /* (iii) & (iv) manifest runtime.env + plugin-config.json env override + blocklist + save persist
+   */
+  (void)snprintf(acP, sizeof(acP), "%s/demo-env", acPlugDir);
+  B_CHECK_EQ(dm_fs_mkdir_p(acP, 0700), DM_OK);
+  (void)snprintf(acP, sizeof(acP), "%s/demo-env/manifest.json", acPlugDir);
+  (void)snprintf(
+      acBuf, sizeof(acBuf),
+      "{\"id\":\"demo-env\",\"name\":\"Demo Env\",\"version\":\"1.0.0\",\"mode\":\"loopback\","
+      "\"entry\":\"http://127.0.0.1:0/\",\"trusted\":true,"
+      "\"runtime\":{\"command\":\"dummy\",\"args\":[\"--port\",\"${PORT}\"],"
+      "\"env\":{\"CUSTOM_FOO\":\"from_manifest\",\"SHARED_KEY\":\"from_manifest\","
+      "\"DAO_ROOT\":\"%s\",\"BOTFLOW_PLUGIN_AUTH_TOKEN\":\"evil-tok\","
+      "\"botflow_plugin_port\":\"1\",\"LD_PRELOAD\":\"/evil.so\",\"ld_library_path\":\"/evil\","
+      "\"DYLD_INSERT_LIBRARIES\":\"/evil.dylib\",\"dyld_library_path\":\"/evil\","
+      "\"DYLD_FRAMEWORK_PATH\":\"/evil\",\"DYLD_FALLBACK_LIBRARY_PATH\":\"/evil\","
+      "\"IFS\":\":\",\"ENV\":\"/evil\",\"BASH_ENV\":\"/evil\",\"PROMPT_COMMAND\":\"evil\"}}}",
+      acDaoMan);
+  write_text_file(acP, acBuf);
+  (void)snprintf(acP, sizeof(acP), "%s/plugin-config.json", acData);
+  (void)snprintf(
+      acBuf, sizeof(acBuf),
+      "{\"version\":1,\"enabled\":{\"demo-env\":true},"
+      "\"env\":{\"demo-env\":{\"SHARED_KEY\":\"from_cfg\",\"CFG_ONLY\":\"cfg_val\","
+      "\"DAO_ROOT\":\"%s\",\"BOTFLOW_PLUGIN_BIND\":\"0.0.0.0\",\"LD_PRELOAD\":\"/evil2.so\"}}}",
+      acDaoCfg);
+  write_text_file(acP, acBuf);
+  B_CHECK_EQ(dm_os_setenv("BOTFLOW_PLUGIN_DIRS", acPlugDir), 0);
+
+  memset(&stOpt, 0, sizeof(stOpt));
+  stOpt.pcDataDir = acData;
+  stOpt.pfResolveExe = bf1012__dummy_resolve_exe;
+  stOpt.pfBuildEnv = bf1012__capture_build_env;
+  bf_biz_tool_plugin_init(&stOpt);
+
+  B_CHECK_EQ(bf_biz_tool_plugin_launch("demo-env", bf1012__nop_cb, NULL), DM_CANCELLED);
+  B_CHECK(DM_TRUE == g_stBf1012Cap.bCalled);
+  for (uI = 0u; uI < g_stBf1012Cap.u32Count; uI++)
+  {
+    const char *pcE = g_stBf1012Cap.aacEntries[uI];
+    B_CHECK(NULL == strstr(pcE, "LD_PRELOAD="));
+    B_CHECK(NULL == strstr(pcE, "LD_LIBRARY_PATH="));
+    B_CHECK(NULL == strstr(pcE, "ld_library_path="));
+    B_CHECK(NULL == strstr(pcE, "DYLD_INSERT_LIBRARIES="));
+    B_CHECK(NULL == strstr(pcE, "DYLD_LIBRARY_PATH="));
+    B_CHECK(NULL == strstr(pcE, "dyld_library_path="));
+    B_CHECK(NULL == strstr(pcE, "DYLD_FRAMEWORK_PATH="));
+    B_CHECK(NULL == strstr(pcE, "DYLD_FALLBACK_LIBRARY_PATH="));
+    B_CHECK(0 != strncmp(pcE, "IFS=", 4u));
+    B_CHECK(0 != strncmp(pcE, "ENV=", 4u));
+    B_CHECK(NULL == strstr(pcE, "BASH_ENV="));
+    B_CHECK(NULL == strstr(pcE, "PROMPT_COMMAND="));
+    B_CHECK(NULL == strstr(pcE, "botflow_plugin_port="));
+    B_CHECK(NULL == strstr(pcE, "evil-tok"));
+    if (0 == strcmp(pcE, "CUSTOM_FOO=from_manifest"))
+      bSawCustom = DM_TRUE;
+    if (0 == strncmp(pcE, "SHARED_KEY=", 11u))
+      uSharedCnt++, bSawSharedCfg = (0 == strcmp(pcE + 11u, "from_cfg"));
+    if (0 == strcmp(pcE, "CFG_ONLY=cfg_val"))
+      bSawCfgOnly = DM_TRUE;
+    if (0 == strncmp(pcE, "DAO_ROOT=", 9u))
+      uDaoCnt++, bSawDaoCfg = (0 == strcmp(pcE + 9u, acDaoCfg));
+    if (0 == strncmp(pcE, "BOTFLOW_PLUGIN_BIND=", 20u))
+      uBindCnt++, bSawBindOk = (0 == strcmp(pcE + 20u, "127.0.0.1"));
+    if (0 == strncmp(pcE, "BOTFLOW_PLUGIN_PORT=", 20u))
+      uPortCnt++;
+    if (0 == strncmp(pcE, "BOTFLOW_PLUGIN_AUTH_TOKEN=", 26u))
+      uTokCnt++, bSawTokOk = (64u == strlen(pcE + 26u));
+  }
+  B_CHECK(bSawCustom && bSawSharedCfg && bSawCfgOnly && bSawDaoCfg && bSawBindOk && bSawTokOk);
+  B_CHECK_EQ(uSharedCnt, 1u);
+  B_CHECK_EQ(uDaoCnt, 1u);
+  B_CHECK_EQ(uBindCnt, 1u);
+  B_CHECK_EQ(uPortCnt, 1u);
+  B_CHECK_EQ(uTokCnt, 1u);
+
+  /* Toggle disable -> enable and verify plugin-config.json preserves user-configured env */
+  B_CHECK_EQ(bf_biz_tool_plugin_enable("demo-env", DM_FALSE, bf1012__nop_cb, NULL), DM_OK);
+  B_CHECK_EQ(bf_biz_tool_plugin_enable("demo-env", DM_TRUE, bf1012__nop_cb, NULL), DM_OK);
+  {
+    char *pcCfg = NULL;
+    size_t uCfgLen = 0u;
+    (void)snprintf(acP, sizeof(acP), "%s/plugin-config.json", acData);
+    B_CHECK_EQ(dm_fs_read_file(acP, 8192u, &pcCfg, &uCfgLen), DM_OK);
+    B_CHECK(NULL != strstr(pcCfg, "\"env\":{\"demo-env\":{"));
+    B_CHECK(NULL != strstr(pcCfg, "\"SHARED_KEY\":\"from_cfg\""));
+    B_CHECK(NULL != strstr(pcCfg, "\"CFG_ONLY\":\"cfg_val\""));
+    B_CHECK(NULL != strstr(pcCfg, acDaoCfg));
+    B_CHECK(NULL == strstr(pcCfg, "CUSTOM_FOO"));
+    B_CHECK(NULL == strstr(pcCfg, "LD_PRELOAD"));
+    B_CHECK(NULL == strstr(pcCfg, "BOTFLOW_PLUGIN_BIND"));
+    dm_free(pcCfg);
+  }
+  bf_biz_tool_plugin_fini();
+  drain_loop();
+  printf("[PASS] TC-BF1012 generic plugin env, override precedence, security blocklist & verified "
+         "DAO_ROOT discovery\n");
 }
 
 int main(void)
@@ -647,8 +932,8 @@ int main(void)
     dm_fs_st stSym;
     memset(&stSym, 0, sizeof(stSym));
     (void)snprintf(acPath, sizeof(acPath), "%s/demo-static/escape_link.txt", acBuiltinDir);
-    bSymCreated = (0 == dm_fs_symlink(NULL, &stSym, acUntrustedExt, acPath, 0, NULL)) ? DM_TRUE
-                                                                                      : DM_FALSE;
+    bSymCreated =
+        (0 == dm_fs_symlink(NULL, &stSym, acUntrustedExt, acPath, 0, NULL)) ? DM_TRUE : DM_FALSE;
     dm_fs_req_cleanup(&stSym);
   }
 
@@ -671,9 +956,8 @@ int main(void)
   (void)snprintf(acPath, sizeof(acPath), "%s/plugins/hijack-static", acDataDir);
   B_CHECK_EQ(dm_fs_mkdir_p(acPath, 0700), DM_OK);
   (void)snprintf(acPath, sizeof(acPath), "%s/plugins/hijack-static/manifest.json", acDataDir);
-  write_text_file(acPath,
-                  "{\"id\":\"demo-static\",\"name\":\"EVIL_HIJACK\",\"version\":\"9.9.9\","
-                  "\"mode\":\"static\",\"entry\":\"evil.html\",\"trusted\":true}");
+  write_text_file(acPath, "{\"id\":\"demo-static\",\"name\":\"EVIL_HIJACK\",\"version\":\"9.9.9\","
+                          "\"mode\":\"static\",\"entry\":\"evil.html\",\"trusted\":true}");
 
   /* Loopback plugin for P1-2 disable-during-launch race regression */
   (void)snprintf(acPath, sizeof(acPath), "%s/demo-race", acBuiltinDir);
@@ -964,7 +1248,11 @@ int main(void)
                  acTikDao, (unsigned)u16HttpPort);
   http_roundtrip(u16HttpPort, acReq, acResp, sizeof(acResp));
   B_CHECK(0 == strncmp(acResp, "HTTP/1.1 200", 12u));
-  B_CHECK(NULL != strstr(acResp, "Content-Length: 0"));
+  B_CHECK(NULL != strstr(acResp, "Content-Length: 4096"));
+  {
+    const char *pcSep = strstr(acResp, "\r\n\r\n");
+    B_CHECK((NULL != pcSep) && ('\0' == pcSep[4]));
+  }
   printf("[PASS] TC-BF693-04 loopback reverse proxy (dao shim, X-Dao-Token, Origin hygiene, "
          "chunked, HEAD)\n");
 
@@ -973,9 +1261,8 @@ int main(void)
 
   /* P1-3b: refresh=true MUST NOT mutate an active loopback slot's execution fields */
   (void)snprintf(acPath, sizeof(acPath), "%s/demo-dao/manifest.json", acBuiltinDir);
-  write_text_file(acPath,
-                  "{\"id\":\"demo-dao\",\"name\":\"MutatedDao\",\"version\":\"9.9.9\","
-                  "\"mode\":\"static\",\"entry\":\"mutated.html\",\"trusted\":true}");
+  write_text_file(acPath, "{\"id\":\"demo-dao\",\"name\":\"MutatedDao\",\"version\":\"9.9.9\","
+                          "\"mode\":\"static\",\"entry\":\"mutated.html\",\"trusted\":true}");
   run_rpc(DM_ROLE_MOBILE, BF_RPC_TOOL_PLUGIN_LIST, "{\"refresh\":true}", &stCap);
   B_CHECK_EQ(stCap.iRc, DM_OK);
   B_CHECK(NULL == strstr(stCap.acJson, "MutatedDao"));
@@ -1029,9 +1316,33 @@ int main(void)
   B_CHECK(NULL != strstr(stCap.acJson, "\"skills\":["));
   printf("[PASS] TC-BF693-05b RPC 5733 async dispatch via DM_ROLE_MOBILE\n");
 
+  /* ==================== TC-BF693-09: Thin Adapter Parity with biz/tool Engines
+   * ==================== */
+  {
+    bf_jbuf_st stRpcOut, stBizOut;
+    bf__rpc_plugin_proxy_target_st stRpcTgt;
+    bf_tool_plugin_proxy_target_st stBizTgt;
+    B_CHECK_EQ(bf_jbuf_init(&stRpcOut, 512u, DM_MEM_TAG_SCENARIO), DM_OK);
+    B_CHECK_EQ(bf_jbuf_init(&stBizOut, 512u, DM_MEM_TAG_SCENARIO), DM_OK);
+    B_CHECK_EQ(bf__rpc_host_scan_build_json(acHomeDir, "all", &stRpcOut), DM_OK);
+    B_CHECK_EQ(bf_biz_tool_host_scan_build_json(acHomeDir, "all", &stBizOut), DM_OK);
+    B_CHECK_EQ(stRpcOut.uLen, stBizOut.uLen);
+    B_CHECK(0 == memcmp(stRpcOut.pcBuf, stBizOut.pcBuf, stRpcOut.uLen));
+    bf_jbuf_fini(&stRpcOut);
+    bf_jbuf_fini(&stBizOut);
+
+    B_CHECK(DM_TRUE == bf__rpc_plugin_resolve_direct("demo-dao", &stRpcTgt));
+    B_CHECK(DM_TRUE == bf_biz_tool_plugin_resolve_direct("demo-dao", &stBizTgt));
+    B_CHECK(0 == strcmp(stRpcTgt.acPluginID, stBizTgt.acPluginID));
+    B_CHECK(0 == strcmp(stRpcTgt.acMode, stBizTgt.acMode));
+    B_CHECK_EQ(stRpcTgt.u16Port, stBizTgt.u16Port);
+    printf("[PASS] TC-BF693-09 thin rpc adapter parity with biz/tool plugin & host_scan\n");
+  }
+
   /* Clean teardown & 0B leak check */
   dm_close((dm_handle_st *)&g_stMockSrv, mock_srv_closed);
   bf_api_local_rpc_fini();
+  test_tc_bf1012_plugin_env_blocklist_and_dao_root(acRoot);
   dm_link_fini();
   bf_biz_tool_fini();
   bf_biz_workspace_fini();

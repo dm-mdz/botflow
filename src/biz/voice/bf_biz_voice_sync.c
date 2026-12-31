@@ -13,11 +13,13 @@
 #define DM_LOG_MOD "biz.voice.sync"
 
 #include "bf_biz_voice_priv.h"
+#include "biz/cluster/bf_biz_cluster.h"
 #include "common/bf_common_util.h"
 #include "common/bf_jbuf.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sync/bf_svc_sync.h"
 
+#include <dm/codec.h>
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include "common/bf_dfx_log.h"
@@ -68,6 +70,10 @@ void bf_voice__cfg_defaults(dm_out bf_voice_asr_cfg_st *pstCfg)
   bf_str_copy(pstCfg->acMode, sizeof(pstCfg->acMode), "local");
   pstCfg->u32TimeoutMs = BF_VOICE_TIMEOUT_DEFAULT_MS;
   pstCfg->bFormatBullets = DM_TRUE;
+  pstCfg->u32PauseShortMs = BF_VOICE_PAUSE_SHORT_DEFAULT_MS;
+  pstCfg->u32PauseLongMs = BF_VOICE_PAUSE_LONG_DEFAULT_MS;
+  pstCfg->fSnrOnDb = BF_VOICE_SNR_ON_DEFAULT_DB;
+  pstCfg->fSnrOffDb = BF_VOICE_SNR_OFF_DEFAULT_DB;
   bf_str_copy(pstCfg->acProxyPolicy, sizeof(pstCfg->acProxyPolicy), BF_VOICE_POLICY_AUTO_FAILOVER);
 }
 
@@ -111,6 +117,22 @@ static void voice_sync__parse_common_json(dm_in const dm_json_val_t *pstRoot,
   pstOut->u32TimeoutMs = bf_voice__clamp_timeout(
       (uint32)dm_json_u64(pstRoot, "/timeout_ms", BF_VOICE_TIMEOUT_DEFAULT_MS));
   pstOut->bFormatBullets = dm_json_bool(pstRoot, "/format_bullets", DM_TRUE);
+  pstOut->u32PauseShortMs =
+      (uint32)dm_json_u64(pstRoot, "/pause_short_ms", BF_VOICE_PAUSE_SHORT_DEFAULT_MS);
+  if ((pstOut->u32PauseShortMs < 200u) || (pstOut->u32PauseShortMs > 3000u))
+    pstOut->u32PauseShortMs = BF_VOICE_PAUSE_SHORT_DEFAULT_MS;
+  pstOut->u32PauseLongMs =
+      (uint32)dm_json_u64(pstRoot, "/pause_long_ms", BF_VOICE_PAUSE_LONG_DEFAULT_MS);
+  if ((pstOut->u32PauseLongMs < 300u) || (pstOut->u32PauseLongMs > 5000u))
+    pstOut->u32PauseLongMs = BF_VOICE_PAUSE_LONG_DEFAULT_MS;
+  pstOut->fSnrOnDb =
+      (float)dm_json_double(pstRoot, "/snr_on_db", (double)BF_VOICE_SNR_ON_DEFAULT_DB);
+  if ((pstOut->fSnrOnDb < 2.0f) || (pstOut->fSnrOnDb > 24.0f))
+    pstOut->fSnrOnDb = BF_VOICE_SNR_ON_DEFAULT_DB;
+  pstOut->fSnrOffDb =
+      (float)dm_json_double(pstRoot, "/snr_off_db", (double)BF_VOICE_SNR_OFF_DEFAULT_DB);
+  if ((pstOut->fSnrOffDb < 1.0f) || (pstOut->fSnrOffDb > 20.0f))
+    pstOut->fSnrOffDb = BF_VOICE_SNR_OFF_DEFAULT_DB;
   bf_str_copy(pstOut->acProxyDeviceID, sizeof(pstOut->acProxyDeviceID),
               dm_json_str(pstRoot, "/proxy_device_id", ""));
   bf_str_copy(pstOut->acProxyPolicy, sizeof(pstOut->acProxyPolicy),
@@ -163,6 +185,8 @@ int bf_voice__cfg_load_file_raw(dm_in const char *pcPath, dm_out bf_voice_asr_cf
   }
   pstRoot = dm_json_doc_root(pstDoc);
   voice_sync__parse_common_json(pstRoot, pstOut);
+  bf_str_copy(pstOut->acPreferredMic, sizeof(pstOut->acPreferredMic),
+              dm_json_str(pstRoot, "/preferred_mic", ""));
   bf_str_copy(pstOut->acVaultRefID, sizeof(pstOut->acVaultRefID),
               dm_json_str(pstRoot, "/vault_ref_id", ""));
   dm_json_doc_free(pstDoc);
@@ -209,8 +233,25 @@ static int voice_sync__build_cfg_json(dm_in const bf_voice_asr_cfg_st *pstCfg,
   (void)bf_jbuf_append_s(&stB, ",\"timeout_ms\":");
   (void)bf_jbuf_append_u64(&stB, (uint64)pstCfg->u32TimeoutMs);
   voice_sync__kv_bool(&stB, DM_TRUE, "format_bullets", pstCfg->bFormatBullets);
+  (void)bf_jbuf_append_s(&stB, ",\"pause_short_ms\":");
+  (void)bf_jbuf_append_u64(&stB, (uint64)((pstCfg->u32PauseShortMs > 0u)
+                                              ? pstCfg->u32PauseShortMs
+                                              : BF_VOICE_PAUSE_SHORT_DEFAULT_MS));
+  (void)bf_jbuf_append_s(&stB, ",\"pause_long_ms\":");
+  (void)bf_jbuf_append_u64(&stB, (uint64)((pstCfg->u32PauseLongMs > 0u)
+                                              ? pstCfg->u32PauseLongMs
+                                              : BF_VOICE_PAUSE_LONG_DEFAULT_MS));
+  {
+    char acSnr[64];
+    (void)snprintf(
+        acSnr, sizeof(acSnr), ",\"snr_on_db\":%.2f,\"snr_off_db\":%.2f",
+        (double)((pstCfg->fSnrOnDb > 0.5f) ? pstCfg->fSnrOnDb : BF_VOICE_SNR_ON_DEFAULT_DB),
+        (double)((pstCfg->fSnrOffDb > 0.5f) ? pstCfg->fSnrOffDb : BF_VOICE_SNR_OFF_DEFAULT_DB));
+    (void)bf_jbuf_append_s(&stB, acSnr);
+  }
   if (DM_TRUE == bIncludeVaultRef)
   {
+    voice_sync__kv_str(&stB, DM_TRUE, "preferred_mic", pstCfg->acPreferredMic);
     voice_sync__kv_str(&stB, DM_TRUE, "vault_ref_id", pstCfg->acVaultRefID);
   }
   voice_sync__kv_str(&stB, DM_TRUE, "proxy_device_id", pstCfg->acProxyDeviceID);
@@ -266,10 +307,8 @@ int bf_voice__cfg_save_file_raw(dm_in const char *pcPath, dm_in const bf_voice_a
 static void voice_sync__sha256_hex(dm_in const void *pvData, dm_in size_t uLen,
                                    dm_out char acHexOut[65])
 {
-  static const char s_acHex[] = "0123456789abcdef";
   uint8 au8Dig[DM_SHA256_DIGEST_SIZE];
   dm_sha256_ctx_t stCtx;
-  size_t uI = 0u;
 
   memset(au8Dig, 0, sizeof(au8Dig));
   dm_sha256_init(&stCtx);
@@ -278,24 +317,117 @@ static void voice_sync__sha256_hex(dm_in const void *pvData, dm_in size_t uLen,
     dm_sha256_update(&stCtx, (const uint8 *)pvData, uLen);
   }
   dm_sha256_final(&stCtx, au8Dig);
-  for (uI = 0u; uI < sizeof(au8Dig); uI++)
+  (void)dm_hex_encode(au8Dig, sizeof(au8Dig), acHexOut, 65u, DM_HEX_FLAG_LOWER);
+}
+
+static bool_t voice_sync__host_is_loopback(dm_in const char *pcHost, dm_in size_t uLen)
+{
+  if (0u == uLen)
   {
-    acHexOut[uI * 2u] = s_acHex[(au8Dig[uI] >> 4u) & 0x0Fu];
-    acHexOut[(uI * 2u) + 1u] = s_acHex[au8Dig[uI] & 0x0Fu];
+    return DM_FALSE;
   }
-  acHexOut[64] = '\0';
+  if ((9u == uLen) && (0 == memcmp(pcHost, "127.0.0.1", 9u)))
+  {
+    return DM_TRUE;
+  }
+  if ((7u == uLen) && (0 == memcmp(pcHost, "0.0.0.0", 7u)))
+  {
+    return DM_TRUE;
+  }
+  if ((5u == uLen) && (0 == memcmp(pcHost, "[::1]", 5u)))
+  {
+    return DM_TRUE;
+  }
+  if ((3u == uLen) && (0 == memcmp(pcHost, "::1", 3u)))
+  {
+    return DM_TRUE;
+  }
+  if (9u == uLen)
+  {
+    static const char s_acLoc[] = "localhost";
+    size_t uI = 0u;
+    for (uI = 0u; uI < 9u; uI++)
+    {
+      char c = pcHost[uI];
+      if ((c >= 'A') && (c <= 'Z'))
+      {
+        c = (char)(c + ('a' - 'A'));
+      }
+      if (c != s_acLoc[uI])
+      {
+        return DM_FALSE;
+      }
+    }
+    return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+static bool_t voice_sync__url_is_loopback(dm_in const char *pcUrl)
+{
+  const char *pcHost = NULL;
+  const char *pcEnd = NULL;
+
+  if ((NULL == pcUrl) || ('\0' == pcUrl[0]))
+  {
+    return DM_FALSE;
+  }
+  if (0 == strncmp(pcUrl, "http://", 7u))
+  {
+    pcHost = pcUrl + 7u;
+  }
+  else if (0 == strncmp(pcUrl, "https://", 8u))
+  {
+    pcHost = pcUrl + 8u;
+  }
+  else
+  {
+    return DM_FALSE;
+  }
+  if ('[' == pcHost[0])
+  {
+    pcEnd = strchr(pcHost, ']');
+    if (NULL == pcEnd)
+    {
+      return DM_FALSE;
+    }
+    return voice_sync__host_is_loopback(pcHost, (size_t)(pcEnd - pcHost) + 1u);
+  }
+  pcEnd = pcHost;
+  while (('\0' != *pcEnd) && (':' != *pcEnd) && ('/' != *pcEnd) && ('?' != *pcEnd) &&
+         ('#' != *pcEnd))
+  {
+    pcEnd++;
+  }
+  return voice_sync__host_is_loopback(pcHost, (size_t)(pcEnd - pcHost));
 }
 
 /* 严格非敏感序列化（绝不包含 api_key / vault_ref_id / has_api_key），返回 dm_malloc_tag 内存 */
 static int voice_sync__serialize_cfg(dm_in const bf_voice_asr_cfg_st *pstCfg,
                                      dm_out char **ppcJsonOut)
 {
+  bf_voice_asr_cfg_st stWire;
+
   if ((NULL == pstCfg) || (NULL == ppcJsonOut))
   {
     return DM_INVALID;
   }
   *ppcJsonOut = NULL;
-  return voice_sync__build_cfg_json(pstCfg, DM_FALSE, ppcJsonOut, NULL);
+  stWire = *pstCfg;
+  if (DM_TRUE == voice_sync__url_is_loopback(stWire.acEndpointUrl))
+  {
+    if ('\0' == stWire.acProxyDeviceID[0])
+    {
+      bf_cluster_status_st stCl;
+      memset(&stCl, 0, sizeof(stCl));
+      if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
+      {
+        bf_str_copy(stWire.acProxyDeviceID, sizeof(stWire.acProxyDeviceID), stCl.acLocalDeviceID);
+      }
+    }
+    stWire.acEndpointUrl[0] = '\0';
+  }
+  return voice_sync__build_cfg_json(&stWire, DM_FALSE, ppcJsonOut, NULL);
 }
 
 static int voice_sync__ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
@@ -349,7 +481,12 @@ static int voice_sync__apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   voice_sync__parse_common_json(pstRoot, &stRemote);
   dm_json_doc_free(pstDoc);
 
-  if ((DM_TRUE == stRemote.bEnabled) || ('\0' != stRemote.acEndpointUrl[0]))
+  if (DM_TRUE == voice_sync__url_is_loopback(stRemote.acEndpointUrl))
+  {
+    stRemote.acEndpointUrl[0] = '\0';
+  }
+  if (('\0' != stRemote.acEndpointUrl[0]) ||
+      ((DM_TRUE == stRemote.bEnabled) && ('\0' == stRemote.acProxyDeviceID[0])))
   {
     if (DM_OK != bf_voice_check_asr_url(stRemote.acEndpointUrl))
     {

@@ -19,6 +19,7 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -566,9 +567,8 @@ int main(void)
   pcResp = (char *)dm_malloc_tag(120000u, BF_MEM_TAG_HTTP);
   ASSERT_TRUE(NULL != pcResp);
 
-  snprintf(acDir, sizeof(acDir), "/tmp/bf724_t1_%llu", (unsigned long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf724_t1", acDir, sizeof(acDir)), DM_OK);
   snprintf(acDb, sizeof(acDb), "%s/t1.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
 
   ASSERT_EQ(dm_link_init(), DM_OK);
   ASSERT_EQ(dm_db_open(acDb), DM_OK);
@@ -808,8 +808,10 @@ int main(void)
            "'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secret\n"
            "sk-live1234567890abcdef ghp_abcdefghijklmnopqrstuvwxyz123456\n"
            "X-BotFlow-Token: tok_abc987654 password=MySecret123 AKIAIOSFODNN7EXAMPLE\n"
-           "-----BEGIN " "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
-           "-----END " "OPENSSH PRIVATE KEY-----',"
+           "-----BEGIN "
+           "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n"
+           "-----END "
+           "OPENSSH PRIVATE KEY-----',"
            "'[{\"attachment_id\":\"att_1\",\"name\":\"a.png\",\"sha256\":\"deadbeef\","
            "\"mime_type\":\"image/png\",\"size_bytes\":42,\"kind\":\"image\","
            "\"path\":\"/Users/example/secret/a.png\"}]','SENT',1798000090000,1798000090000);",
@@ -845,7 +847,7 @@ int main(void)
   {
     const char *apcToks[5] = {acTokWorkA, acTokForA, acTokDirA, acTokQaA, acTokEphA};
     int iT = 0;
-    ASSERT_EQ(BF_MCP_BUILTIN_TOOL_COUNT, 45u);
+    ASSERT_EQ(BF_MCP_BUILTIN_TOOL_COUNT, 54u);
     for (iT = 0; iT < 5; iT++)
     {
       ASSERT_EQ(http_post_mcp(u16Port, apcToks[iT],

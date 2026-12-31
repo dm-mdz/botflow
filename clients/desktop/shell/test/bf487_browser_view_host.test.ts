@@ -95,6 +95,7 @@ describe('BF-487: Electron BrowserViewHost 4-root-cause fixes & host_bridge IPC'
     const { win } = makeHostWindow();
     const iv = makeInteractiveView();
     const host = new BrowserViewHost(win, () => iv.view);
+    host.setActiveAccount('acct_test');
 
     expect(await host.navigate(1, 'https://localhost')).toMatchObject({ ok: false, code: 'BARE_HTTPS_LOCALHOST' });
     expect(await host.navigate(1, 'about:blank')).toEqual({ ok: true, url: 'about:blank' });
@@ -114,6 +115,7 @@ describe('BF-487: Electron BrowserViewHost 4-root-cause fixes & host_bridge IPC'
     const { win, setDestroyed } = makeHostWindow();
     const createView = vi.fn(() => makeInteractiveView().view);
     const host = new BrowserViewHost(win, createView);
+    host.setActiveAccount('acct_test');
 
     // 0-size bounds before view creation must not mount a view
     host.showAndSyncBounds(1, { x: 0, y: 0, width: 0, height: 0 });
@@ -145,6 +147,7 @@ describe('BF-487: Electron BrowserViewHost 4-root-cause fixes & host_bridge IPC'
       onEvent: (ev) => events.push(ev),
       onContextMenu: (v, params) => ctxMenus.push(buildBrowserContextMenuTemplate(v.webContents, params)),
     });
+    host.setActiveAccount('acct_test');
 
     host.getOrCreateView(5);
     iv.setState({ url: 'https://example.com/page2', back: true, fwd: false });
@@ -205,7 +208,7 @@ describe('BF-487: Electron BrowserViewHost 4-root-cause fixes & host_bridge IPC'
       buildMenu: () => ({ popup: menuPopup }),
       showErrorBox: vi.fn(), openFileDialog: async () => [], openDirDialog: async () => null, openExternalPath: async () => {},
       resourcesDir: mkTmp('bf487-res-'), preloadPath: '/p/preload.js', uiEntryUrl: 'http://127.0.0.1:41688',
-      adapter: macPlatformAdapter, skipManifestCheck: true, spawnCoreFn: () => fakeChild, argv: [], disableBrowserBridge: true,
+      adapter: macPlatformAdapter, skipManifestCheck: true, spawnCoreFn: () => fakeChild, argv: [], disableBrowserBridge: true, initialAccountId: 'acct_test',
     });
     expect(running).not.toBeNull();
 
@@ -255,6 +258,7 @@ describe('BF-487: Electron BrowserViewHost 4-root-cause fixes & host_bridge IPC'
     const { win } = makeHostWindow();
     const iv = makeInteractiveView('https://example.com');
     const host = new BrowserViewHost(win, () => iv.view);
+    host.setActiveAccount('acct_test');
     const replies: Array<{ ok: boolean; code?: string; req_id: string }> = [];
 
     const badReq = parseBrowserBridgeRequest({

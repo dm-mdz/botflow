@@ -1,3 +1,6 @@
 bf_add_unit_test(test_common_util test_common_util.c)
 bf_add_unit_test(test_db_fixture test_db_fixture.c)
 bf_add_unit_test(test_bf658_dfx_logging test_bf658_dfx_logging.c)
+bf_add_unit_test(test_bf1110_time_reentrant test_bf1110_time_reentrant.c)
+bf_add_unit_test(test_bf836_boot_rollback test_bf836_boot_rollback.c "${CMAKE_SOURCE_DIR}/src/main_hooks.c")
+target_include_directories(test_bf836_boot_rollback PRIVATE "${CMAKE_SOURCE_DIR}/public/ext/third_party/sqlite3")

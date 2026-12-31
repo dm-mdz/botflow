@@ -51,6 +51,13 @@ int sync__tr_send_hello(dm_io bf__sync_conn_st *pstC)
   return iRc;
 }
 
+static void sync__tr_send_tombstones_req(dm_in const char *pcPeerID)
+{
+  static const char s_acReq[] = "{\"since_ms\":0,\"need_snapshot\":false,\"tombstones_only\":true}";
+  (void)sync__send_framed_chan3(pcPeerID, BF_SYNC_OP_OPLOG_REQ, (uint32)(++g_stSync.u64LocalSeq),
+                                s_acReq, (uint32)(sizeof(s_acReq) - 1u));
+}
+
 static void sync__tr_handle_hello(dm_io bf__sync_conn_st *pstC, dm_in const char *pcJson,
                                   dm_in uint32 u32Len)
 {
@@ -151,7 +158,15 @@ static void sync__tr_handle_hello(dm_io bf__sync_conn_st *pstC, dm_in const char
         (('\0' == g_stSync.acPrimaryDevID[0]) ||
          (0 == strcmp(pstC->acPeerID, g_stSync.acPrimaryDevID))))
     {
-      sync__tr_send_oplog_req(pstC->acPeerID, 0);
+      sync__tr_send_oplog_req_from_cursor(pstC->acPeerID);
+    }
+    else if (DM_TRUE == g_stSync.bIsPrimary)
+    {
+      sync__tr_send_tombstones_req(pstC->acPeerID);
+    }
+    if (NULL != g_stTr.stHooks.pfOnPeerAuthed)
+    {
+      g_stTr.stHooks.pfOnPeerAuthed(pstC->acPeerID, g_stTr.stHooks.pvUser);
     }
     bf_svc_sync_stream_on_peer_authed(pstC->acPeerID);
     if (sync_dirty_count() > 0u)

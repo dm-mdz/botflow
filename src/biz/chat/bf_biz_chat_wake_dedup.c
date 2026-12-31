@@ -59,11 +59,22 @@ typedef struct bf_dedup_reason_ent
   uint32 u32Seq;
 } bf_dedup_reason_ent_st;
 
+typedef struct bf_dedup_task_status_ent
+{
+  bool_t bUsed;
+  int64 i64ProjID;
+  int64 i64TaskID;
+  int64 i64TargetBotID;
+  char acStatus[24];
+  int64 i64StampMs;
+} bf_dedup_task_status_ent_st;
+
 static dm_mutex_t s_stDedupMu;
 static bool_t s_bDedupMuInited = DM_FALSE;
 static bf_dedup_task_ent_st s_astTaskRing[BF_DEDUP_SLOTS];
 static bf_dedup_payload_ent_st s_astPayloadRing[BF_DEDUP_SLOTS];
 static bf_dedup_reason_ent_st s_astReasonRing[BF_DEDUP_SLOTS];
+static bf_dedup_task_status_ent_st s_astTaskStatusRing[BF_DEDUP_SLOTS];
 static uint32 s_u32ReasonSeq = 0u;
 static bf_dfx_rl_bucket_st s_stWakeDedupRl;
 
@@ -463,6 +474,7 @@ void bf_chat_wake_dedup_init(void)
   memset(s_astTaskRing, 0, sizeof(s_astTaskRing));
   memset(s_astPayloadRing, 0, sizeof(s_astPayloadRing));
   memset(s_astReasonRing, 0, sizeof(s_astReasonRing));
+  memset(s_astTaskStatusRing, 0, sizeof(s_astTaskStatusRing));
   memset(&s_stWakeDedupRl, 0, sizeof(s_stWakeDedupRl));
   s_u32ReasonSeq = 0u;
   if (0 == dm_mutex_init(&s_stDedupMu))
@@ -477,6 +489,7 @@ void bf_chat_wake_dedup_fini(void)
   memset(s_astTaskRing, 0, sizeof(s_astTaskRing));
   memset(s_astPayloadRing, 0, sizeof(s_astPayloadRing));
   memset(s_astReasonRing, 0, sizeof(s_astReasonRing));
+  memset(s_astTaskStatusRing, 0, sizeof(s_astTaskStatusRing));
   memset(&s_stWakeDedupRl, 0, sizeof(s_stWakeDedupRl));
   s_u32ReasonSeq = 0u;
   dedup__unlock();
@@ -915,6 +928,99 @@ void bf_chat_wake_dedup_reset_proj(dm_in int64 i64ProjID, dm_in bool_t bClearTas
       {
         memset(&s_astTaskRing[u32I], 0, sizeof(s_astTaskRing[u32I]));
       }
+      if ((DM_TRUE == s_astTaskStatusRing[u32I].bUsed) &&
+          ((i64ProjID <= 0) || (s_astTaskStatusRing[u32I].i64ProjID == i64ProjID)))
+      {
+        memset(&s_astTaskStatusRing[u32I], 0, sizeof(s_astTaskStatusRing[u32I]));
+      }
+    }
+  }
+  dedup__unlock();
+}
+
+bool_t bf_chat_wake_dedup_check_mark_task_status(dm_in int64 i64ProjID, dm_in int64 i64TaskID,
+                                                 dm_in const char *pcStatus,
+                                                 dm_in int64 i64TargetBotID, dm_in int64 i64NowMs)
+{
+  char acNorm[24];
+  size_t uLen = 0u;
+  size_t uI = 0u;
+  const char *pcTrim = NULL;
+  int64 i64Now = (i64NowMs > 0) ? i64NowMs : bf_now_utc_ms();
+  int32 i32Slot = -1;
+  uint32 u32Victim = 0u;
+  int64 i64Oldest = INT64_MAX;
+  uint32 u32I = 0u;
+  bf_dedup_task_status_ent_st *pstDst = NULL;
+
+  if ((i64TaskID <= 0) || (i64TargetBotID <= 0) || (NULL == pcStatus) || ('\0' == pcStatus[0]))
+  {
+    return DM_FALSE;
+  }
+  uLen = dedup__trimmed_span(pcStatus, &pcTrim);
+  if ((0u == uLen) || (uLen >= sizeof(acNorm)))
+  {
+    return DM_FALSE;
+  }
+  for (uI = 0u; uI < uLen; uI++)
+  {
+    acNorm[uI] = (char)toupper((int)(unsigned char)pcTrim[uI]);
+  }
+  acNorm[uLen] = '\0';
+
+  dedup__lock();
+  for (u32I = 0u; u32I < BF_DEDUP_SLOTS; u32I++)
+  {
+    bf_dedup_task_status_ent_st *pstE = &s_astTaskStatusRing[u32I];
+    if ((DM_TRUE == pstE->bUsed) && (pstE->i64TaskID == i64TaskID) &&
+        (pstE->i64TargetBotID == i64TargetBotID) && (0 == strcmp(pstE->acStatus, acNorm)))
+    {
+      int64 i64Elapsed = i64Now - pstE->i64StampMs;
+      if ((i64Elapsed >= 0) && (i64Elapsed < BF_CHAT_TASK_STATUS_DEDUP_TTL_MS))
+      {
+        dedup__unlock();
+        return DM_TRUE;
+      }
+      i32Slot = (int32)u32I;
+      break;
+    }
+    if ((DM_FALSE == pstE->bUsed) && (i32Slot < 0))
+    {
+      i32Slot = (int32)u32I;
+    }
+    if ((DM_TRUE == pstE->bUsed) && (pstE->i64StampMs < i64Oldest))
+    {
+      i64Oldest = pstE->i64StampMs;
+      u32Victim = u32I;
+    }
+  }
+  pstDst = &s_astTaskStatusRing[(i32Slot >= 0) ? (uint32)i32Slot : u32Victim];
+  memset(pstDst, 0, sizeof(*pstDst));
+  pstDst->bUsed = DM_TRUE;
+  pstDst->i64ProjID = i64ProjID;
+  pstDst->i64TaskID = i64TaskID;
+  pstDst->i64TargetBotID = i64TargetBotID;
+  bf_str_copy(pstDst->acStatus, sizeof(pstDst->acStatus), acNorm);
+  pstDst->i64StampMs = i64Now;
+  dedup__unlock();
+  return DM_FALSE;
+}
+
+void bf_chat_wake_dedup_clear_task_status(dm_in int64 i64ProjID, dm_in int64 i64TaskID)
+{
+  uint32 u32I = 0u;
+  if (i64TaskID <= 0)
+  {
+    return;
+  }
+  dedup__lock();
+  for (u32I = 0u; u32I < BF_DEDUP_SLOTS; u32I++)
+  {
+    if ((DM_TRUE == s_astTaskStatusRing[u32I].bUsed) &&
+        (s_astTaskStatusRing[u32I].i64TaskID == i64TaskID) &&
+        ((i64ProjID <= 0) || (s_astTaskStatusRing[u32I].i64ProjID == i64ProjID)))
+    {
+      memset(&s_astTaskStatusRing[u32I], 0, sizeof(s_astTaskStatusRing[u32I]));
     }
   }
   dedup__unlock();

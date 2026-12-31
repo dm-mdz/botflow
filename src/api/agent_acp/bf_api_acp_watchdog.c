@@ -366,6 +366,10 @@ const char *bf_acp__classify_err_code(dm_in const char *pcErrMsg)
   {
     return "ACP_TURN_ERROR";
   }
+  if (DM_TRUE == bf_contains_ci(pcErrMsg, "BF_ACCT_E_BUDGET_BLOCKED"))
+  {
+    return "BF_ACCT_E_BUDGET_BLOCKED";
+  }
   if ((DM_TRUE == bf_contains_ci(pcErrMsg, "executable not found")) ||
       (DM_TRUE == bf_contains_ci(pcErrMsg, "BIN_MISSING")))
   {
@@ -542,6 +546,11 @@ void bf_acp__watchdog_emit_remote_finish(dm_in const char *pcOriginDev, dm_in in
                                  stFat.acTtlSource);
       }
     }
+  }
+  else if ((DM_TRUE == bErr) && (NULL != pcErrMsgOpt) &&
+           (DM_TRUE == bf_contains_ci(pcErrMsgOpt, "BF_ACCT_E_BUDGET_BLOCKED")))
+  {
+    stRf.pcErrCode = "BF_ACCT_E_BUDGET_BLOCKED";
   }
   if (NULL != g_stAcpMgr.stHooks.pfRemoteFinish)
   {

@@ -19,6 +19,7 @@
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/frame.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -733,6 +734,25 @@ static int cluster_bot_commit_switch(dm_in int64 i64BotID, dm_in const char *pcT
   return DM_OK;
 }
 
+static int cluster_bot_mirror_commit(dm_in int64 i64BotID, dm_in const char *pcTargetDev,
+                                     dm_in int64 i64BindEpoch,
+                                     dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                     dm_io void *pvDoneUser, dm_io void *pvUser)
+{
+  test_env_st *pstE = (test_env_st *)pvUser;
+  if (i64BotID != pstE->i64WorkerBotID)
+  {
+    return DM_NOT_FOUND;
+  }
+  (void)snprintf(pstE->acWorkerExecDev, sizeof(pstE->acWorkerExecDev), "%s", pcTargetDev);
+  pstE->i64WorkerBindEpoch = i64BindEpoch;
+  if (NULL != pfDone)
+  {
+    pfDone(DM_OK, i64BindEpoch, pvDoneUser);
+  }
+  return DM_OK;
+}
+
 static int cluster_bot_wake_queued(dm_in int64 i64BotID, dm_out uint32 *pu32Dispatched,
                                    dm_io void *pvUser)
 {
@@ -1121,10 +1141,18 @@ int main(void)
   memset(&g_stEnv, 0, sizeof(g_stEnv));
   g_stEnv.u64FakeMonoMs = 10000ull;
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_p4b_mcp_%llu",
-                 (unsigned long long)(dm_hrtime() % 1000000ull));
+  ASSERT_EQ(bf_test_db_fixture_make_dir("p4b_mcp", acDir, sizeof(acDir)), DM_OK);
+  {
+    char *pcSlash = NULL;
+    for (pcSlash = acDir; '\0' != *pcSlash; pcSlash++)
+    {
+      if ('\\' == *pcSlash)
+      {
+        *pcSlash = '/';
+      }
+    }
+  }
   (void)snprintf(acDbPath, sizeof(acDbPath), "%s/mcp_test.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755), DM_OK);
 
   ASSERT_EQ(dm_link_init(), DM_OK);
   ASSERT_EQ(dm_db_open(acDbPath), DM_OK);
@@ -1139,7 +1167,7 @@ int main(void)
 
   memset(&stWsHooks, 0, sizeof(stWsHooks));
   stWsHooks.pcLocalDeviceID = "dev_mac";
-  stWsHooks.pcLocalOs = "mac";
+  stWsHooks.pcLocalOs = dm_os_platform_tag();
   stWsHooks.pcBackupDir = acDir;
   ASSERT_EQ(bf_biz_workspace_init(&stWsHooks), DM_OK);
 
@@ -1169,6 +1197,7 @@ int main(void)
   stClOpt.eInitialRole = BF_CROLE_PRIMARY;
   stClOpt.pfBotGetInfo = cluster_bot_get;
   stClOpt.pfBotCommitSwitch = cluster_bot_commit_switch;
+  stClOpt.pfBotMirrorCommit = cluster_bot_mirror_commit;
   stClOpt.pfBotWakeQueued = cluster_bot_wake_queued;
   stClOpt.pvUser = &g_stEnv;
   ASSERT_EQ(bf_biz_cluster_init(&stClOpt), DM_OK);
@@ -1329,9 +1358,22 @@ int main(void)
             DM_OK);
   ASSERT_EQ(iStatus, 200);
   ASSERT_TRUE(NULL != strstr(acResp, "botflow_bot_switch_exec_device"));
-  /* BF-639 P0-11B: botflow_bot_set_managed_devices 归属 ADMIN 档，未显式声明 <mcp_tools:admin>
-   * 时不注入 Director 默认 27 项清单，但直调 tools/call 仍由服务端按权限校验放行 */
+  /* #41502-A: botflow_bot_set_managed_devices belongs to BF_MCP_RM_DIRECTOR with full schema */
+  {
+    const char *pcMdevTool = strstr(acResp, "\"name\":\"botflow_bot_set_managed_devices\"");
+    ASSERT_TRUE(NULL != pcMdevTool);
+    ASSERT_TRUE(NULL != strstr(pcMdevTool, "\"device_ids\""));
+    ASSERT_TRUE(NULL != strstr(pcMdevTool, "\"grant_all\""));
+    ASSERT_TRUE(NULL != strstr(pcMdevTool, "\"scope_mask\""));
+    ASSERT_TRUE(NULL != strstr(pcMdevTool, "\"items\""));
+  }
+  ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokNormal,
+                        "{\"jsonrpc\":\"2.0\",\"id\":1001,\"method\":\"tools/list\"}", DM_FALSE,
+                        &iStatus, acResp, sizeof(acResp)),
+            DM_OK);
+  ASSERT_EQ(iStatus, 200);
   ASSERT_TRUE(NULL == strstr(acResp, "botflow_bot_set_managed_devices"));
+  g_stEnv.u64FakeMonoMs += 1500ull;
 
   /* 2. 鉴权失败（缺失/非法 Token -> 401 + BF_MCP_E_UNAUTH(-204001)） */
   ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", NULL,
@@ -1505,6 +1547,191 @@ int main(void)
                           sizeof(acResp)),
               DM_OK);
     ASSERT_EQ(parse_err_code(acResp), BF_CLUSTER_E_NOT_MANAGED);
+
+    /* 8b. #41502-A: worker/cross-project/bad-arg denials + device_ids + grant_all + revoke */
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":141,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_office\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokNormal, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 403);
+    ASSERT_EQ(parse_err_code(acResp), BF_MCP_E_FORBIDDEN);
+
+    /* Director targeting cross-project bot -> 403 + DM_PERM */
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":142,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_office\"]}}}",
+                   (long long)g_stEnv.i64OtherProjMgrBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 403);
+    ASSERT_EQ(parse_err_code(acResp), DM_PERM);
+
+    /* Director targeting non-existent bot -> 404 + DM_NOT_FOUND */
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr,
+                          "{\"jsonrpc\":\"2.0\",\"id\":143,\"method\":\"tools/call\","
+                          "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                          "\"arguments\":{\"bot_id\":999999,\"grant_all\":true}}}",
+                          DM_FALSE, &iStatus, acResp, sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 404);
+    ASSERT_EQ(parse_err_code(acResp), DM_NOT_FOUND);
+
+    /* Missing mode / conflicting args / bad scope_mask / empty & non-string device_id -> 400 */
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":144,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 400);
+    ASSERT_EQ(parse_err_code(acResp), BF_MCP_E_BAD_REQ);
+
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":145,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"grant_all\":true,"
+                   "\"device_ids\":[\"dev_office\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 400);
+    ASSERT_EQ(parse_err_code(acResp), BF_MCP_E_BAD_REQ);
+
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":146,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"scope_mask\":-1,\"grant_all\":true}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 400);
+    ASSERT_EQ(parse_err_code(acResp), BF_MCP_E_BAD_REQ);
+
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":147,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 400);
+    ASSERT_EQ(parse_err_code(acResp), BF_MCP_E_BAD_REQ);
+
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":148,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[123]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 400);
+    ASSERT_EQ(parse_err_code(acResp), BF_MCP_E_BAD_REQ);
+
+    /* device_ids allowlist: grant dev_office + dev_win11 */
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":149,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,"
+                   "\"device_ids\":[\"dev_office\",\"dev_win11\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_TRUE(NULL != strstr(acResp, "\"managed_count\":2"));
+    ASSERT_TRUE(NULL != strstr(acResp, "dev_office"));
+    ASSERT_TRUE(NULL != strstr(acResp, "dev_win11"));
+
+    /* Reject tier=1 tablet & unknown device_id atomically */
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":150,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_ipad\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(parse_err_code(acResp), BF_CLUSTER_E_CAP_UNSUPPORTED);
+
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":151,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_unknown_41502\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 404);
+    ASSERT_EQ(parse_err_code(acResp), DM_NOT_FOUND);
+
+    /* device_ids: [] revokes all managed devices */
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":152,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_TRUE(NULL != strstr(acResp, "\"managed_count\":0"));
+
+    /* grant_all: true grants all desktop nodes (dev_mac, dev_win11, dev_office), excludes dev_ipad
+     */
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":153,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"grant_all\":true,\"scope_mask\":3}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_TRUE(NULL != strstr(acResp, "\"managed_count\":3"));
+    ASSERT_TRUE(NULL != strstr(acResp, "dev_mac"));
+    ASSERT_TRUE(NULL != strstr(acResp, "dev_win11"));
+    ASSERT_TRUE(NULL != strstr(acResp, "dev_office"));
+    ASSERT_TRUE(NULL == strstr(acResp, "dev_ipad"));
+
+    /* grant_all: false revokes all managed devices */
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":154,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"grant_all\":false}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_TRUE(NULL != strstr(acResp, "\"managed_count\":0"));
+
+    /* Restore dev_office managed state for subsequent tests */
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":155,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_office\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_TRUE(NULL != strstr(acResp, "\"managed_count\":1"));
   }
 
   g_stEnv.u64FakeMonoMs += 1500ull;
@@ -2096,8 +2323,9 @@ int main(void)
       (void)gate_todo_cancel(stWake.acSeenTodoID, "test_done");
     }
 
-    /* 11l. BF-639 P0-11B + BF-724 + BF-732: 45 项内置工具按岗位切片发现 */
-    ASSERT_EQ(BF_MCP_BUILTIN_TOOL_COUNT, 45u);
+    /* 11l. BF-639 P0-11B + BF-724 + BF-732 + BF-762 + BF-750/683/701 + S1226-200321: 49 项内置工具
+     */
+    ASSERT_EQ(BF_MCP_BUILTIN_TOOL_COUNT, 54u);
     g_stEnv.u64FakeMonoMs += 2000ull;
     ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokNormal,
                           "{\"jsonrpc\":\"2.0\",\"id\":5330,\"method\":\"tools/list\"}", DM_FALSE,
@@ -3094,6 +3322,34 @@ int main(void)
     ASSERT_EQ(stWire.u32ManagedCalls, 1u);
     ASSERT_TRUE(NULL != strstr(stWire.acLastBody, "\"bot_uid\":"));
     ASSERT_TRUE(NULL != strstr(acResp, "\"managed_count\":2"));
+
+    /* #41502-A: follower forwards device_ids[] & blocks cross-project target BEFORE forwarding */
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":61821,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_office\"]}}}",
+                   (long long)g_stEnv.i64OtherProjMgrBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 403);
+    ASSERT_EQ(parse_err_code(acResp), DM_PERM);
+    ASSERT_EQ(stWire.u32ManagedCalls, 1u);
+
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":61822,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_bot_set_managed_devices\","
+                   "\"arguments\":{\"bot_id\":%lld,\"device_ids\":[\"dev_office\"]}}}",
+                   (long long)g_stEnv.i64WorkerBotID);
+    ASSERT_EQ(http_do_req(u16Port, "POST", "/mcp", acTokMgr, acReq, DM_FALSE, &iStatus, acResp,
+                          sizeof(acResp)),
+              DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_EQ(stWire.u32ManagedCalls, 2u);
+    ASSERT_TRUE(NULL != strstr(stWire.acLastBody, "\"bot_uid\":"));
+    ASSERT_TRUE(NULL != strstr(stWire.acLastBody, "dev_office"));
 
     bf_svc_sync_transport_stop();
 

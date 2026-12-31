@@ -11,7 +11,9 @@
 
 #define DM_LOG_MOD "api.acp.rules_mnt"
 
+#include "bf_api_acp_priv.h"
 #include "bf_api_acp_rules_mount.h"
+#include "bf_vendor_caps_gen.h"
 #include "common/bf_common_util.h"
 #include "common/bf_dfx_log.h"
 
@@ -43,9 +45,21 @@ typedef struct bf_rules_scan_res
   size_t uEndAfter;
 } bf_rules_scan_res_st;
 
+#define BF_RULES_MNT_DAO_BEGIN_PRE "<!-- dao:begin"
+#define BF_RULES_MNT_DAO_END_LIT "<!-- dao:end -->"
+
+typedef struct bf_rules_host_tel
+{
+  bool_t bHostExists;
+  uint64 u64HostBytes;
+  bool_t bHasBotflowMarker;
+  bool_t bHasDaoMarker;
+} bf_rules_host_tel_st;
+
 static dm_mutex_t g_stMntMu;
 static bool_t g_bMntMuInit = DM_FALSE;
 static bf_chat_rules_mount_stat_st g_astMntCache[3];
+static bf_rules_host_tel_st g_astMntHost[3];
 static bool_t g_bMntCacheReady = DM_FALSE;
 static bf_dfx_rl_bucket_st g_stMntSkipRl;
 static bf_dfx_rl_bucket_st g_stMntMalformedRl;
@@ -62,22 +76,107 @@ static void bf_rmnt__mu_ensure(void)
 
 static void bf_rmnt__cache_init_defaults(void)
 {
-  static const char *const s_apcVendors[3] = {"claude", "codex", "agy"};
   uint32 u32I = 0u;
 
   if (DM_TRUE == g_bMntCacheReady)
   {
     return;
   }
-  for (u32I = 0u; u32I < 3u; u32I++)
+  for (u32I = 0u; u32I < BF_VENDOR_HARNESS_COUNT; u32I++)
   {
-    memset(&g_astMntCache[u32I], 0, sizeof(g_astMntCache[u32I]));
-    bf_str_copy(g_astMntCache[u32I].acVendor, sizeof(g_astMntCache[u32I].acVendor),
-                s_apcVendors[u32I]);
-    bf_str_copy(g_astMntCache[u32I].acStatus, sizeof(g_astMntCache[u32I].acStatus),
+    const bf_vendor_harness_caps_st *pstHC = &g_astBfVendorHarnessCaps[u32I];
+    uint32 u32Slot = pstHC->stRulesMount.u32MountOrder;
+    if ((DM_TRUE != pstHC->stRulesMount.bEnabled) || (u32Slot >= 3u))
+    {
+      continue;
+    }
+    memset(&g_astMntCache[u32Slot], 0, sizeof(g_astMntCache[u32Slot]));
+    bf_str_copy(g_astMntCache[u32Slot].acVendor, sizeof(g_astMntCache[u32Slot].acVendor),
+                pstHC->pcVendorID);
+    bf_str_copy(g_astMntCache[u32Slot].acStatus, sizeof(g_astMntCache[u32Slot].acStatus),
                 "uninitialized");
   }
   g_bMntCacheReady = DM_TRUE;
+}
+
+static bool_t bf_rmnt__has_dao_block(dm_in const char *pcS, dm_in size_t uLen)
+{
+  const char *pcB = NULL;
+  const char *pcE = NULL;
+  if ((NULL == pcS) || (0u == uLen))
+  {
+    return DM_FALSE;
+  }
+  pcB = strstr(pcS, BF_RULES_MNT_DAO_BEGIN_PRE);
+  if (NULL == pcB)
+  {
+    return DM_FALSE;
+  }
+  pcE = strstr(pcB, BF_RULES_MNT_DAO_END_LIT);
+  return (NULL != pcE) ? DM_TRUE : DM_FALSE;
+}
+
+static char *bf_rmnt__strip_dao_block(dm_in const char *pcSrc, dm_in size_t uLen,
+                                      dm_out size_t *puOutLen)
+{
+  const char *pcB = NULL;
+  const char *pcE = NULL;
+  size_t uPreLen = 0u;
+  size_t uAfter = 0u;
+  size_t uSufLen = 0u;
+  char *pcOut = NULL;
+
+  *puOutLen = 0u;
+  if ((NULL == pcSrc) || (0u == uLen))
+  {
+    return NULL;
+  }
+  pcB = strstr(pcSrc, BF_RULES_MNT_DAO_BEGIN_PRE);
+  if (NULL == pcB)
+  {
+    return NULL;
+  }
+  pcE = strstr(pcB, BF_RULES_MNT_DAO_END_LIT);
+  if (NULL == pcE)
+  {
+    return NULL;
+  }
+  uPreLen = (size_t)(pcB - pcSrc);
+  uAfter = (size_t)((pcE - pcSrc) + (sizeof(BF_RULES_MNT_DAO_END_LIT) - 1u));
+  while ((uAfter < uLen) && (('\r' == pcSrc[uAfter]) || ('\n' == pcSrc[uAfter])))
+  {
+    uAfter++;
+  }
+  uSufLen = (uLen > uAfter) ? (uLen - uAfter) : 0u;
+  pcOut = (char *)dm_malloc_tag(uPreLen + uSufLen + 1u, DM_MEM_TAG_SCENARIO);
+  if (NULL == pcOut)
+  {
+    return NULL;
+  }
+  if (uPreLen > 0u)
+  {
+    memcpy(pcOut, pcSrc, uPreLen);
+  }
+  if (uSufLen > 0u)
+  {
+    memcpy(pcOut + uPreLen, pcSrc + uAfter, uSufLen);
+  }
+  pcOut[uPreLen + uSufLen] = '\0';
+  *puOutLen = uPreLen + uSufLen;
+  return pcOut;
+}
+
+static void bf_rmnt__host_tel_set(dm_in uint32 u32Idx, dm_in const bf_rules_host_tel_st *pstTel)
+{
+  if ((u32Idx >= 3u) || (NULL == pstTel))
+  {
+    return;
+  }
+  bf_rmnt__mu_ensure();
+  dm_mutex_lock(&g_stMntMu);
+  bf_rmnt__cache_init_defaults();
+  g_astMntHost[u32Idx] = *pstTel;
+  dm_mutex_unlock(&g_stMntMu);
 }
 
 static void bf_rmnt__cache_set(dm_in uint32 u32Idx, dm_in const char *pcVendor,
@@ -292,6 +391,48 @@ static size_t bf_rmnt__calc_sep_eols(dm_in const char *pcS, dm_in size_t uMinSta
   return 2u;
 }
 
+static int bf_rmnt__build_deduped_block(dm_in const char *pcEx, dm_in size_t uExistingLen,
+                                        dm_in const char *pcContent, dm_in size_t uContentLen,
+                                        dm_in int64 i64Rev, dm_in const char *pcEol,
+                                        dm_out char **ppcBlockOut, dm_out size_t *puBlockLenOut)
+{
+  const char *pcUseContent = pcContent;
+  size_t uUseLen = uContentLen;
+  char *pcStripped = NULL;
+  size_t uStrippedLen = 0u;
+  char *pcBlock = NULL;
+  size_t uBlockLen = 0u;
+
+  if ((DM_TRUE == bf_rmnt__has_dao_block(pcEx, uExistingLen)) &&
+      (DM_TRUE == bf_rmnt__has_dao_block(pcContent, uContentLen)))
+  {
+    pcStripped = bf_rmnt__strip_dao_block(pcContent, uContentLen, &uStrippedLen);
+    if (NULL != pcStripped)
+    {
+      pcUseContent = pcStripped;
+      uUseLen = uStrippedLen;
+    }
+  }
+  pcBlock = (char *)dm_malloc_tag(uUseLen + 256u, DM_MEM_TAG_SCENARIO);
+  if (NULL == pcBlock)
+  {
+    if (NULL != pcStripped)
+      dm_free_tag(pcStripped);
+    return DM_ALLOC;
+  }
+  uBlockLen = bf_rmnt__build_block(pcBlock, uUseLen + 256u, pcUseContent, uUseLen, i64Rev, pcEol);
+  if (NULL != pcStripped)
+    dm_free_tag(pcStripped);
+  if (0u == uBlockLen)
+  {
+    dm_free_tag(pcBlock);
+    return DM_INVALID;
+  }
+  *ppcBlockOut = pcBlock;
+  *puBlockLenOut = uBlockLen;
+  return DM_OK;
+}
+
 int bf_acp_rules_merge_block(dm_in const char *pcExisting, dm_in size_t uExistingLen,
                              dm_in const char *pcContent, dm_in size_t uContentLen,
                              dm_in int64 i64Rev, dm_out char **ppcOut, dm_out size_t *puOutLen,
@@ -369,18 +510,12 @@ int bf_acp_rules_merge_block(dm_in const char *pcExisting, dm_in size_t uExistin
     return DM_OK;
   }
 
-  /* Case B: 规范正文非空 -> 构造块并原地替换或安全追加 */
-  pcBlock = (char *)dm_malloc_tag(uContentLen + 256u, DM_MEM_TAG_SCENARIO);
-  if (NULL == pcBlock)
+  /* Case B: 规范正文非空 -> 构造块并原地替换或安全追加（BF-878: 宿与入参均含 dao 块时自动去重） */
+  iRc = bf_rmnt__build_deduped_block(pcEx, uExistingLen, pcContent, uContentLen, i64Rev, pcEol,
+                                     &pcBlock, &uBlockLen);
+  if (DM_OK != iRc)
   {
-    return DM_ALLOC;
-  }
-  uBlockLen =
-      bf_rmnt__build_block(pcBlock, uContentLen + 256u, pcContent, uContentLen, i64Rev, pcEol);
-  if (0u == uBlockLen)
-  {
-    dm_free_tag(pcBlock);
-    return DM_INVALID;
+    return iRc;
   }
 
   uCap = uExistingLen + uBlockLen + 16u;
@@ -853,15 +988,15 @@ static bool_t bf_rmnt__resolve_vendor_paths(dm_in const char *pcSandboxOpt,
                                             dm_in size_t uDirCap, dm_out char *pcFileOut,
                                             dm_in size_t uFileCap)
 {
-  const char *pcP1 = getenv(pcEnvName);
+  char acP1[BF_RULES_MNT_PATH_CAP];
   bool_t bUseP1 = DM_FALSE;
   int iN = 0;
 
-  if ((NULL != pcP1) && ('\0' != pcP1[0]))
+  if (DM_TRUE == bf_env_get(pcEnvName, acP1, sizeof(acP1)))
   {
     if ((NULL != pcSandboxOpt) && ('\0' != pcSandboxOpt[0]))
     {
-      bUseP1 = bf_rmnt__is_under_root(pcSandboxOpt, pcP1);
+      bUseP1 = bf_rmnt__is_under_root(pcSandboxOpt, acP1);
     }
     else
     {
@@ -870,8 +1005,8 @@ static bool_t bf_rmnt__resolve_vendor_paths(dm_in const char *pcSandboxOpt,
   }
   if (DM_TRUE == bUseP1)
   {
-    bf_str_copy(pcRootOut, uRootCap, pcP1);
-    bf_str_copy(pcDirOut, uDirCap, pcP1);
+    bf_str_copy(pcRootOut, uRootCap, acP1);
+    bf_str_copy(pcDirOut, uDirCap, acP1);
   }
   else
   {
@@ -890,25 +1025,26 @@ static bool_t bf_rmnt__resolve_vendor_paths(dm_in const char *pcSandboxOpt,
   return ((iN > 0) && ((size_t)iN < uFileCap)) ? DM_TRUE : DM_FALSE;
 }
 
-static void bf_rmnt__try_agy_optional_rules(dm_in const char *pcSandboxOpt,
-                                            dm_in const char *pcContent, dm_in size_t uLen,
-                                            dm_in int64 i64Rev)
+static void bf_rmnt__try_optional_appdata_rules(dm_in const char *pcVendor,
+                                                dm_in const char *pcSandboxOpt,
+                                                dm_in const char *pcContent, dm_in size_t uLen,
+                                                dm_in int64 i64Rev)
 {
-  const char *pcAppData = getenv("ANTIGRAVITY_APP_DATA_DIR");
+  char acAppData[BF_RULES_MNT_PATH_CAP];
   char acRulesDir[BF_RULES_MNT_PATH_CAP];
   char acTarget[BF_RULES_MNT_PATH_CAP];
   int iN = 0;
 
-  if ((NULL == pcAppData) || ('\0' == pcAppData[0]))
+  if (DM_TRUE != bf_env_get("ANTIGRAVITY_APP_DATA_DIR", acAppData, sizeof(acAppData)))
   {
     return;
   }
   if ((NULL != pcSandboxOpt) && ('\0' != pcSandboxOpt[0]) &&
-      (DM_FALSE == bf_rmnt__is_under_root(pcSandboxOpt, pcAppData)))
+      (DM_FALSE == bf_rmnt__is_under_root(pcSandboxOpt, acAppData)))
   {
     return;
   }
-  iN = snprintf(acRulesDir, sizeof(acRulesDir), "%s/rules", pcAppData);
+  iN = snprintf(acRulesDir, sizeof(acRulesDir), "%s/rules", acAppData);
   if ((iN <= 0) || ((size_t)iN >= sizeof(acRulesDir)))
   {
     return;
@@ -918,70 +1054,69 @@ static void bf_rmnt__try_agy_optional_rules(dm_in const char *pcSandboxOpt,
   {
     return;
   }
-  (void)bf_rmnt__mount_one_file("agy", pcAppData, pcSandboxOpt, acRulesDir, acTarget, pcContent,
+  (void)bf_rmnt__mount_one_file(pcVendor, acAppData, pcSandboxOpt, acRulesDir, acTarget, pcContent,
                                 uLen, i64Rev);
 }
 
 void bf_acp_rules_mount_apply(dm_in const char *pcContent, dm_in size_t uLen, dm_in int64 i64Rev,
                               dm_io void *pvUser)
 {
-  static const struct
-  {
-    const char *pcVendor;
-    const char *pcEnv;
-    const char *pcSubDir;
-    const char *pcFile;
-  } s_astV[3] = {{"claude", "CLAUDE_CONFIG_DIR", ".claude", "CLAUDE.md"},
-                 {"codex", "CODEX_HOME", ".codex", "AGENTS.md"},
-                 {"agy", "ANTIGRAVITY_GEMINI_DIR", ".gemini", "AGENTS.md"}};
-  const char *pcSandbox = getenv("BOTFLOW_RULES_MOUNT_ROOT");
+  char acSandboxBuf[BF_RULES_MNT_PATH_CAP];
+  char acHomeBuf[BF_RULES_MNT_PATH_CAP];
+  const char *pcSandbox = NULL;
   const char *pcHome = NULL;
   uint32 u32I = 0u;
   (void)pvUser;
 
-  if ((NULL != pcSandbox) && ('\0' != pcSandbox[0]))
+  if (DM_TRUE == bf_env_get("BOTFLOW_RULES_MOUNT_ROOT", acSandboxBuf, sizeof(acSandboxBuf)))
   {
-    pcHome = pcSandbox;
+    pcSandbox = acSandboxBuf;
+    pcHome = acSandboxBuf;
   }
-  else
+  else if ((DM_TRUE == bf_env_get("HOME", acHomeBuf, sizeof(acHomeBuf))) ||
+           (DM_TRUE == bf_env_get("USERPROFILE", acHomeBuf, sizeof(acHomeBuf))))
   {
-    pcSandbox = NULL;
-    pcHome = getenv("HOME");
-    if ((NULL == pcHome) || ('\0' == pcHome[0]))
-    {
-      pcHome = getenv("USERPROFILE");
-    }
+    pcHome = acHomeBuf;
   }
 
-  for (u32I = 0u; u32I < 3u; u32I++)
+  for (u32I = 0u; u32I < BF_VENDOR_HARNESS_COUNT; u32I++)
   {
+    const bf_vendor_harness_caps_st *pstHC = &g_astBfVendorHarnessCaps[u32I];
+    uint32 u32Slot = pstHC->stRulesMount.u32MountOrder;
     char acRoot[BF_RULES_MNT_PATH_CAP];
     char acDir[BF_RULES_MNT_PATH_CAP];
     char acFile[BF_RULES_MNT_PATH_CAP];
     int iRc = DM_NOT_FOUND;
 
-    if (DM_TRUE == bf_rmnt__resolve_vendor_paths(pcSandbox, pcHome, s_astV[u32I].pcEnv,
-                                                 s_astV[u32I].pcSubDir, s_astV[u32I].pcFile, acRoot,
-                                                 sizeof(acRoot), acDir, sizeof(acDir), acFile,
-                                                 sizeof(acFile)))
+    if ((DM_TRUE != pstHC->stRulesMount.bEnabled) || (u32Slot >= 3u))
     {
-      iRc = bf_rmnt__mount_one_file(s_astV[u32I].pcVendor, acRoot, pcSandbox, acDir, acFile,
-                                    pcContent, uLen, i64Rev);
+      continue;
+    }
+    if (DM_TRUE == bf_rmnt__resolve_vendor_paths(
+                       pcSandbox, pcHome, pstHC->stRulesMount.pcEnvVar,
+                       pstHC->stRulesMount.pcSubDir, pstHC->stRulesMount.pcFileName, acRoot,
+                       sizeof(acRoot), acDir, sizeof(acDir), acFile, sizeof(acFile)))
+    {
+      iRc = bf_rmnt__mount_one_file(pstHC->pcVendorID, acRoot, pcSandbox, acDir, acFile, pcContent,
+                                    uLen, i64Rev);
     }
     if (DM_OK == iRc)
     {
-      bf_rmnt__cache_set(u32I, s_astV[u32I].pcVendor, "mounted", i64Rev, 0);
+      bf_rmnt__cache_set(u32Slot, pstHC->pcVendorID, "mounted", i64Rev, 0);
     }
     else if (DM_NOT_FOUND == iRc)
     {
-      bf_rmnt__cache_set(u32I, s_astV[u32I].pcVendor, "skipped_missing_dir", i64Rev, 0);
+      bf_rmnt__cache_set(u32Slot, pstHC->pcVendorID, "skipped_missing_dir", i64Rev, 0);
     }
     else
     {
-      bf_rmnt__cache_set(u32I, s_astV[u32I].pcVendor, "error", i64Rev, (int32)iRc);
+      bf_rmnt__cache_set(u32Slot, pstHC->pcVendorID, "error", i64Rev, (int32)iRc);
+    }
+    if (DM_TRUE == pstHC->stRulesMount.bOptionalAppDataRules)
+    {
+      bf_rmnt__try_optional_appdata_rules(pstHC->pcVendorID, pcSandbox, pcContent, uLen, i64Rev);
     }
   }
-  bf_rmnt__try_agy_optional_rules(pcSandbox, pcContent, uLen, i64Rev);
 }
 
 uint32 bf_acp_rules_mount_get_status(dm_out bf_chat_rules_mount_stat_st *pastOut,
@@ -1007,12 +1142,176 @@ uint32 bf_acp_rules_mount_get_status(dm_out bf_chat_rules_mount_stat_st *pastOut
   return u32N;
 }
 
+static void bf_rmnt__probe_one_host(dm_in const char *pcExpectedRoot,
+                                    dm_in const char *pcSandboxOpt, dm_in const char *pcParentDir,
+                                    dm_in const char *pcTargetFile,
+                                    dm_out bf_rules_host_tel_st *pstTel)
+{
+  char *pcOld = NULL;
+  size_t uOldLen = 0u;
+  bf_rules_scan_res_st stScan;
+
+  memset(pstTel, 0, sizeof(*pstTel));
+  if (DM_OK != bf_rmnt__validate_target(pcExpectedRoot, pcSandboxOpt, pcParentDir, pcTargetFile))
+  {
+    return;
+  }
+  if (DM_OK != dm_fs_read_file(pcTargetFile, BF_RULES_MNT_HOST_MAX_BYTES, &pcOld, &uOldLen))
+  {
+    return;
+  }
+  pstTel->bHostExists = DM_TRUE;
+  pstTel->u64HostBytes = (uint64)uOldLen;
+  if ((NULL != pcOld) && (uOldLen > 0u))
+  {
+    size_t uBom = ((uOldLen >= 3u) && (0xEFu == (uint8)pcOld[0]) && (0xBBu == (uint8)pcOld[1]) &&
+                   (0xBFu == (uint8)pcOld[2]))
+                      ? 3u
+                      : 0u;
+    if ((DM_OK == bf_rmnt__scan_markers(pcOld, uBom, uOldLen, &stScan)) &&
+        (stScan.u32BeginCnt > 0u))
+    {
+      pstTel->bHasBotflowMarker = DM_TRUE;
+    }
+    pstTel->bHasDaoMarker = bf_rmnt__has_dao_block(pcOld, uOldLen);
+  }
+  if (NULL != pcOld)
+  {
+    dm_free(pcOld);
+  }
+}
+
+static void bf_rmnt__probe_all_hosts_readonly(void)
+{
+  char acSandboxBuf[BF_RULES_MNT_PATH_CAP];
+  char acHomeBuf[BF_RULES_MNT_PATH_CAP];
+  const char *pcSandbox = NULL;
+  const char *pcHome = NULL;
+  uint32 u32I = 0u;
+
+  if (DM_TRUE == bf_env_get("BOTFLOW_RULES_MOUNT_ROOT", acSandboxBuf, sizeof(acSandboxBuf)))
+  {
+    pcSandbox = acSandboxBuf;
+    pcHome = acSandboxBuf;
+  }
+  else if ((DM_TRUE == bf_env_get("HOME", acHomeBuf, sizeof(acHomeBuf))) ||
+           (DM_TRUE == bf_env_get("USERPROFILE", acHomeBuf, sizeof(acHomeBuf))))
+  {
+    pcHome = acHomeBuf;
+  }
+  for (u32I = 0u; u32I < BF_VENDOR_HARNESS_COUNT; u32I++)
+  {
+    const bf_vendor_harness_caps_st *pstHC = &g_astBfVendorHarnessCaps[u32I];
+    uint32 u32Slot = pstHC->stRulesMount.u32MountOrder;
+    char acRoot[BF_RULES_MNT_PATH_CAP];
+    char acDir[BF_RULES_MNT_PATH_CAP];
+    char acFile[BF_RULES_MNT_PATH_CAP];
+    bf_rules_host_tel_st stTel;
+
+    if ((DM_TRUE != pstHC->stRulesMount.bEnabled) || (u32Slot >= 3u))
+    {
+      continue;
+    }
+    memset(&stTel, 0, sizeof(stTel));
+    if (DM_TRUE == bf_rmnt__resolve_vendor_paths(
+                       pcSandbox, pcHome, pstHC->stRulesMount.pcEnvVar,
+                       pstHC->stRulesMount.pcSubDir, pstHC->stRulesMount.pcFileName, acRoot,
+                       sizeof(acRoot), acDir, sizeof(acDir), acFile, sizeof(acFile)))
+    {
+      bf_rmnt__probe_one_host(acRoot, pcSandbox, acDir, acFile, &stTel);
+    }
+    /* BF-878: agy 若 ~/.gemini/AGENTS.md 不存在，只读回退探测
+     * ~/.gemini/config/plugins/dao/rules/AGENTS.md */
+    if ((DM_FALSE == stTel.bHostExists) && (0 == strcmp(pstHC->pcVendorID, "agy")) &&
+        (NULL != pcHome) && ('\0' != pcHome[0]))
+    {
+      char acDaoDir[BF_RULES_MNT_PATH_CAP];
+      char acDaoFile[BF_RULES_MNT_PATH_CAP];
+      if ((snprintf(acDaoDir, sizeof(acDaoDir), "%s/.gemini/config/plugins/dao/rules", pcHome) >
+           0) &&
+          (snprintf(acDaoFile, sizeof(acDaoFile), "%s/AGENTS.md", acDaoDir) > 0))
+      {
+        bf_rmnt__probe_one_host(pcHome, pcSandbox, acDaoDir, acDaoFile, &stTel);
+      }
+    }
+    bf_rmnt__host_tel_set(u32Slot, &stTel);
+  }
+}
+
+int bf_acp_rules_mount_rpc_telemetry(dm_in bf_acp_rpc_done_cb pfDone, dm_io void *pvDoneUser)
+{
+  bf_chat_rules_mount_stat_st astSt[3];
+  bf_rules_host_tel_st astTel[3];
+  char *pcBuf = NULL;
+  size_t uLen = 0u;
+  size_t uCap = 0u;
+  uint32 u32I = 0u;
+  int iRc = DM_OK;
+
+  bf_rmnt__probe_all_hosts_readonly();
+  bf_rmnt__mu_ensure();
+  dm_mutex_lock(&g_stMntMu);
+  bf_rmnt__cache_init_defaults();
+  for (u32I = 0u; u32I < 3u; u32I++)
+  {
+    astSt[u32I] = g_astMntCache[u32I];
+    astTel[u32I] = g_astMntHost[u32I];
+  }
+  dm_mutex_unlock(&g_stMntMu);
+
+  iRc = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, "[");
+  for (u32I = 0u; (DM_OK == iRc) && (u32I < 3u); u32I++)
+  {
+    char acTail[192];
+    if (u32I > 0u)
+      iRc = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, "{\"vendor\":");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, astSt[u32I].acVendor);
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"status\":");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_json_str(&pcBuf, &uLen, &uCap, astSt[u32I].acStatus);
+    (void)snprintf(acTail, sizeof(acTail),
+                   ",\"rev\":%lld,\"host_exists\":%s,\"host_bytes\":%llu,"
+                   "\"has_botflow_marker\":%s,\"has_dao_marker\":%s}",
+                   (long long)astSt[u32I].i64Rev,
+                   (DM_TRUE == astTel[u32I].bHostExists) ? "true" : "false",
+                   (unsigned long long)astTel[u32I].u64HostBytes,
+                   (DM_TRUE == astTel[u32I].bHasBotflowMarker) ? "true" : "false",
+                   (DM_TRUE == astTel[u32I].bHasDaoMarker) ? "true" : "false");
+    if (DM_OK == iRc)
+      iRc = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, acTail);
+  }
+  if (DM_OK == iRc)
+    iRc = bf_acp__sb_append_cstr(&pcBuf, &uLen, &uCap, "]");
+
+  if (NULL != pfDone)
+  {
+    if ((DM_OK == iRc) && (NULL != pcBuf))
+    {
+      pfDone(DM_OK, pcBuf, uLen, pvDoneUser);
+    }
+    else
+    {
+      pfDone(DM_ALLOC, "[]", 2u, pvDoneUser);
+    }
+  }
+  if (NULL != pcBuf)
+  {
+    dm_free_tag(pcBuf);
+  }
+  return iRc;
+}
+
 void bf_acp_rules_mount_reset(void)
 {
   if (DM_TRUE == g_bMntMuInit)
   {
     dm_mutex_lock(&g_stMntMu);
     memset(g_astMntCache, 0, sizeof(g_astMntCache));
+    memset(g_astMntHost, 0, sizeof(g_astMntHost));
     g_bMntCacheReady = DM_FALSE;
     dm_mutex_unlock(&g_stMntMu);
     dm_mutex_destroy(&g_stMntMu);

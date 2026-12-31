@@ -1256,6 +1256,11 @@ bool_t bf__rpc_proxy_voice_try(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in 
   uint32 u32BudgetMs = 0u;
 
   *piRcOut = DM_OK;
+  /* BF-867: 5724..5728 本地采集/管线 RPC 绝不代理转发 */
+  if ((u32LinkID < BF_RPC_VOICE_ASR_CONFIG_GET) || (u32LinkID > BF_RPC_VOICE_ASR_TRANSCRIBE))
+  {
+    return DM_FALSE;
+  }
   /* 防环铁律：DM_ROLE_PEER 始终本机执行，绝不二次转发 */
   if ((0u != (u32Role & DM_ROLE_PEER)) || (DM_OK != bf_cluster_status_get(&stSt)))
   {

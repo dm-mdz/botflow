@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "biz.cluster.sync"
 
 #include "bf_biz_cluster_priv.h"
+#include "common/bf_common_util.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -96,10 +97,14 @@ bf__cluster_node_slot_st *bf__cluster_alloc_or_find_node(dm_in const char *pcDev
 
 static void bf__cluster_scan_seed_peers(void)
 {
-  const char *pcSeeds = getenv("BOTFLOW_SYNC_SEEDS");
-  const char *pcCur = pcSeeds;
+  char acSeeds[512];
+  const char *pcCur = acSeeds;
   uint32 u32Idx = 0u;
 
+  if (DM_TRUE != bf_env_get("BOTFLOW_SYNC_SEEDS", acSeeds, sizeof(acSeeds)))
+  {
+    return;
+  }
   while ((NULL != pcCur) && ('\0' != *pcCur) && (u32Idx < 8u))
   {
     const char *pcEnd = NULL;
@@ -204,6 +209,8 @@ static void bf__cluster_apply_reconcile_role(dm_in bool_t bAsPrimary, dm_in cons
   bf_svc_sync_set_epoch(g_stCluster.stStatus.u64ClusterEpoch, bAsPrimary);
   bf_svc_sync_set_primary(g_stCluster.stStatus.acPrimaryDeviceID);
   (void)bf__cluster_submit_save_state();
+  if (DM_FALSE == bAsPrimary)
+    bf_cluster_force_push_local_node("reconcile_follower", DM_TRUE);
   BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = pcTag}), "role=%s primary=%s epoch=%llu",
               bAsPrimary ? "PRIMARY" : "FOLLOWER_SYNCED", pcPrimary,
               (unsigned long long)g_stCluster.stStatus.u64ClusterEpoch);
@@ -868,6 +875,10 @@ static int cl_sync__node_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   return cl_sync__write_mut(pstDoc, ppcOut);
 }
 
+static int bf__cluster_exec_del_dev_db(dm_in dm_db_st *pstDb, dm_in const char *pcDevID,
+                                       dm_in bool_t bRecordTombstone);
+static int cl_sync__node_del_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_io void *pvCtx);
+
 static int cl_sync__node_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
                                   dm_in const char *pcJson, dm_io void *pvCtx)
 {
@@ -896,22 +907,8 @@ static int cl_sync__node_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   if (DM_TRUE == dm_json_bool(pstR, "/deleted", DM_FALSE))
   {
     dm_json_doc_free(pstDoc);
-    if (DM_OK == dm_db_prep(pstDb, "DELETE FROM dev_node WHERE device_id=?1;", &pstS))
-    {
-      (void)dm_db_bind_text(pstS, 1, stN.acDeviceID, -1);
-      (void)dm_db_step(pstS);
-      dm_db_finalize(pstS);
-    }
-    if (DM_OK ==
-        dm_db_prep(pstDb, "DELETE FROM bot_managed_device WHERE target_device_id=?1;", &pstS))
-    {
-      (void)dm_db_bind_text(pstS, 1, stN.acDeviceID, -1);
-      (void)dm_db_step(pstS);
-      dm_db_finalize(pstS);
-    }
-    bf__cluster_queue_node_mem_op(DM_TRUE, &stN);
-    bf__cluster_queue_transport_remove_peer(stN.acDeviceID);
-    return DM_OK;
+    (void)sync_record_delete_tombstone_db(pstDb, "dev_node", stN.acDeviceID);
+    return cl_sync__node_del_db(pstDb, stN.acDeviceID, pvCtx);
   }
   bf_str_copy(stN.acName, sizeof(stN.acName), dm_json_str(pstR, "/name", stN.acDeviceID));
   bf_str_copy(stN.acOs, sizeof(stN.acOs), dm_json_str(pstR, "/os", "unknown"));
@@ -926,7 +923,8 @@ static int cl_sync__node_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   bf_str_copy(stN.acHarnessesJson, sizeof(stN.acHarnessesJson),
               dm_json_str(pstR, "/harnesses_json", "[]"));
   stN.u64LastSyncSeq = (uint64)dm_json_int(pstR, "/last_sync_seq", 0);
-  stN.i64LastSeenMs = dm_json_int(pstR, "/last_seen_ms", bf__cluster_now_wall_ms());
+  stN.i64LastSeenMs =
+      (DM_TRUE == stN.bOnline) ? bf__cluster_now_wall_ms() : dm_json_int(pstR, "/last_seen_ms", 0);
   stN.i64UpdatedMs = dm_json_int(pstR, "/updated_ms", stN.i64LastSeenMs);
   dm_json_doc_free(pstDoc);
 
@@ -938,19 +936,24 @@ static int cl_sync__node_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
       "ON CONFLICT(device_id) DO UPDATE SET name=excluded.name, os=excluded.os, "
       "device_form_factor=excluded.device_form_factor, role_tier=excluded.role_tier, "
       "is_metered=excluded.is_metered, "
-      "online=CASE WHEN dev_node.online=1 THEN 1 ELSE excluded.online END, "
+      "online=CASE WHEN dev_node.online=1 THEN 1 "
+      "WHEN excluded.online=1 AND excluded.updated_ms>dev_node.updated_ms THEN 1 ELSE 0 END, "
       "harnesses_json=CASE WHEN excluded.harnesses_json NOT IN ('','[]') "
       "THEN excluded.harnesses_json ELSE dev_node.harnesses_json END, "
       "last_sync_seq=MAX(dev_node.last_sync_seq, excluded.last_sync_seq), "
+      "last_seen_ms=CASE WHEN excluded.online=1 AND excluded.updated_ms>dev_node.updated_ms "
+      "AND (dev_node.online=0 OR excluded.last_seen_ms>=dev_node.last_seen_ms+15000) "
+      "THEN MAX(dev_node.last_seen_ms,excluded.last_seen_ms) ELSE dev_node.last_seen_ms END, "
       "updated_ms=MAX(dev_node.updated_ms, excluded.updated_ms) "
       "WHERE (excluded.updated_ms >= dev_node.updated_ms AND "
       "(dev_node.name!=excluded.name OR dev_node.os!=excluded.os OR "
       "dev_node.device_form_factor!=excluded.device_form_factor OR "
       "dev_node.role_tier!=excluded.role_tier OR dev_node.is_metered!=excluded.is_metered OR "
-      "(dev_node.online=0 AND excluded.online=1) OR "
       "(excluded.harnesses_json NOT IN ('','[]') AND "
       "dev_node.harnesses_json!=excluded.harnesses_json) OR "
       "excluded.last_sync_seq>dev_node.last_sync_seq)) OR "
+      "(excluded.online=1 AND excluded.updated_ms>dev_node.updated_ms AND "
+      "(dev_node.online=0 OR excluded.last_seen_ms>=dev_node.last_seen_ms+15000)) OR "
       "(dev_node.harnesses_json IN ('','[]') AND excluded.harnesses_json NOT IN ('','[]'));",
       &pstS);
   if (DM_OK == iRc)
@@ -974,6 +977,29 @@ static int cl_sync__node_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   if (DM_OK == iRc)
   {
     bf__cluster_queue_node_mem_op(DM_FALSE, &stN);
+  }
+  return iRc;
+}
+
+static int cl_sync__node_del_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_io void *pvCtx)
+{
+  bf_cluster_node_st stN;
+  int iRc = DM_OK;
+
+  (void)pvCtx;
+  if ((NULL == pstDb) || (NULL == pcUid) || ('\0' == pcUid[0]) ||
+      ((DM_TRUE == g_stCluster.bInited) &&
+       (0 == strcmp(pcUid, g_stCluster.stStatus.acLocalDeviceID))))
+  {
+    return DM_OK;
+  }
+  iRc = bf__cluster_exec_del_dev_db(pstDb, pcUid, DM_FALSE);
+  if (DM_OK == iRc)
+  {
+    memset(&stN, 0, sizeof(stN));
+    bf_str_copy(stN.acDeviceID, sizeof(stN.acDeviceID), pcUid);
+    bf__cluster_queue_node_mem_op(DM_TRUE, &stN);
+    bf__cluster_queue_transport_remove_peer(pcUid);
   }
   return iRc;
 }
@@ -1025,6 +1051,7 @@ void bf__cluster_sync_register(void)
   astRegs[3].u32SchemaVer = 1u;
   astRegs[3].pfSerialize = cl_sync__node_ser_db;
   astRegs[3].pfApply = cl_sync__node_apply_db;
+  astRegs[3].pfDelete = cl_sync__node_del_db;
   astRegs[3].pfDigest = cl_sync__node_dig_db;
   astRegs[3].pfAfterCommit = cl_sync__node_after_commit;
   astRegs[3].bProjectScoped = DM_FALSE;
@@ -1126,31 +1153,53 @@ static bool_t bf__cluster_os_compatible(dm_in const char *pcA, dm_in const char 
   return (0 == strcmp(pcA, pcB)) ? DM_TRUE : DM_FALSE;
 }
 
-static void bf__cluster_exec_del_dev_db(dm_in dm_db_st *pstDb, dm_in const char *pcDevID)
+static int bf__cluster_exec_del_dev_db(dm_in dm_db_st *pstDb, dm_in const char *pcDevID,
+                                       dm_in bool_t bRecordTombstone)
 {
   dm_stmt_st *pstS = NULL;
-  if (DM_OK == dm_db_prep(pstDb, "DELETE FROM dev_node WHERE device_id=?1;", &pstS))
+  int iRc = dm_db_prep(pstDb, "DELETE FROM dev_node WHERE device_id=?1;", &pstS);
+  if (DM_OK == iRc)
+  {
+    (void)dm_db_bind_text(pstS, 1, pcDevID, -1);
+    iRc = dm_db_step(pstS);
+    dm_db_finalize(pstS);
+  }
+  if ((DM_OK == iRc) &&
+      (DM_OK ==
+       dm_db_prep(pstDb, "DELETE FROM bot_managed_device WHERE target_device_id=?1;", &pstS)))
   {
     (void)dm_db_bind_text(pstS, 1, pcDevID, -1);
     (void)dm_db_step(pstS);
     dm_db_finalize(pstS);
   }
-  if (DM_OK ==
-      dm_db_prep(pstDb, "DELETE FROM bot_managed_device WHERE target_device_id=?1;", &pstS))
-  {
-    (void)dm_db_bind_text(pstS, 1, pcDevID, -1);
-    (void)dm_db_step(pstS);
-    dm_db_finalize(pstS);
-  }
+  if ((DM_OK == iRc) && (DM_TRUE == bRecordTombstone))
+    iRc = sync_record_delete_tombstone_db(pstDb, "dev_node", pcDevID);
+  return iRc;
+}
+
+static int bf__cluster_del_batch_tx_db(dm_in dm_db_st *pstDb,
+                                       dm_in const char (*paacDevs)[BF_CLUSTER_DEV_ID_CAP],
+                                       dm_in uint32 u32Cnt)
+{
+  int iRc = dm_db_begin(pstDb);
+  uint32 u32I = 0u;
+  if (DM_OK != iRc)
+    return iRc;
+  for (u32I = 0u; (DM_OK == iRc) && (u32I < u32Cnt); u32I++)
+    iRc = bf__cluster_exec_del_dev_db(pstDb, paacDevs[u32I], DM_TRUE);
+  if (DM_OK == iRc)
+    return dm_db_commit(pstDb);
+  dm_db_rollback(pstDb);
+  return iRc;
 }
 
 static int bf__cluster_del_node_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 {
   bf__cluster_del_node_job_st *pstJ = (bf__cluster_del_node_job_st *)pvUser;
+  char aacOne[1][BF_CLUSTER_DEV_ID_CAP];
+  int iRc = DM_OK;
   if ((NULL == pstDb) || (NULL == pstJ) || ('\0' == pstJ->acDeviceID[0]))
-  {
     return DM_INVALID;
-  }
   if (DM_TRUE == pstJ->bSkipIfBotBound)
   {
     dm_stmt_st *pstChk = NULL;
@@ -1168,24 +1217,22 @@ static int bf__cluster_del_node_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
       return DM_OK;
     }
   }
-  bf__cluster_exec_del_dev_db(pstDb, pstJ->acDeviceID);
-  pstJ->bDeleted = DM_TRUE;
-  return DM_OK;
+  bf_str_copy(aacOne[0], sizeof(aacOne[0]), pstJ->acDeviceID);
+  iRc = bf__cluster_del_batch_tx_db(pstDb, (const char (*)[BF_CLUSTER_DEV_ID_CAP])aacOne, 1u);
+  pstJ->bDeleted = (DM_OK == iRc) ? DM_TRUE : DM_FALSE;
+  return iRc;
 }
 
 static void bf__cluster_evict_one_mem(dm_in const char *pcDevID, dm_in bool_t bEmitSync)
 {
   bf__cluster_node_slot_st *pstSlot = bf__cluster_find_node(pcDevID);
   char acEv[160];
-
   if (NULL != pstSlot)
-  {
     memset(pstSlot, 0, sizeof(*pstSlot));
-  }
   bf_svc_sync_transport_remove_peer(pcDevID);
   if (DM_TRUE == bEmitSync)
   {
-    (void)sync_notify_change("dev_node", pcDevID, "{\"deleted\":true}");
+    (void)sync_notify_delete("dev_node", pcDevID);
     (void)snprintf(acEv, sizeof(acEv), "{\"device_id\":\"%s\"}", pcDevID);
     bf__cluster_emit_event(BF_CLUSTER_TOPIC_DEV, "dev.node.removed", acEv);
   }
@@ -1195,13 +1242,9 @@ static void bf__cluster_del_node_db_done(dm_in int iRc, dm_io void *pvUser)
 {
   bf__cluster_del_node_job_st *pstJ = (bf__cluster_del_node_job_st *)pvUser;
   if (NULL == pstJ)
-  {
     return;
-  }
   if ((DM_OK == iRc) && (DM_TRUE == pstJ->bDeleted) && (DM_TRUE == g_stCluster.bInited))
-  {
     bf__cluster_evict_one_mem(pstJ->acDeviceID, pstJ->bEmitSync);
-  }
   dm_free_tag(pstJ);
 }
 
@@ -1210,16 +1253,11 @@ static void bf__cluster_submit_del_node(dm_in const char *pcDevID, dm_in bool_t 
 {
   dm_db_st *pstInitDb = dm_db_init_handle();
   bf__cluster_del_node_job_st *pstJ = NULL;
-
   if ((NULL == pcDevID) || ('\0' == pcDevID[0]))
-  {
     return;
-  }
   pstJ = (bf__cluster_del_node_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
-  {
     return;
-  }
   bf_str_copy(pstJ->acDeviceID, sizeof(pstJ->acDeviceID), pcDevID);
   pstJ->bSkipIfBotBound = bSkipIfBotBound;
   pstJ->bEmitSync = bEmitSyncOnDone;
@@ -1227,65 +1265,41 @@ static void bf__cluster_submit_del_node(dm_in const char *pcDevID, dm_in bool_t 
   {
     (void)bf__cluster_del_node_db_job(pstInitDb, pstJ);
     if (DM_TRUE == pstJ->bDeleted)
-    {
       bf__cluster_evict_one_mem(pstJ->acDeviceID, pstJ->bEmitSync);
-    }
     dm_free_tag(pstJ);
     return;
   }
   if (DM_OK != dm_db_submit(bf__cluster_del_node_db_job, bf__cluster_del_node_db_done, pstJ))
-  {
     dm_free_tag(pstJ);
-  }
 }
 
 void bf__cluster_dedup_host_nodes(dm_in const bf_cluster_node_st *pstOnlineNode)
 {
   char acLanHost[64];
   uint16 u16P = 0u;
-  bool_t bHaveLan = DM_FALSE;
   uint32 u32I = 0u;
 
   if ((NULL == pstOnlineNode) || (DM_TRUE != pstOnlineNode->bOnline) ||
       (0 == strcmp(pstOnlineNode->acDeviceID, g_stCluster.stStatus.acLocalDeviceID)))
-  {
     return;
-  }
   memset(acLanHost, 0, sizeof(acLanHost));
-  if ((DM_TRUE == bf__cluster_split_host_port(pstOnlineNode->acAddrLan, acLanHost,
-                                              sizeof(acLanHost), &u16P)) &&
-      (DM_FALSE == bf__cluster_is_loopback_host(acLanHost)))
-  {
-    bHaveLan = DM_TRUE;
-  }
-  if (DM_FALSE == bHaveLan)
-  {
+  if ((DM_FALSE == bf__cluster_split_host_port(pstOnlineNode->acAddrLan, acLanHost,
+                                               sizeof(acLanHost), &u16P)) ||
+      (DM_TRUE == bf__cluster_is_loopback_host(acLanHost)))
     return;
-  }
 
   for (u32I = 0u; u32I < BF_CLUSTER_NODE_MAX; u32I++)
   {
     const bf_cluster_node_st *pstC = &g_stCluster.astNodes[u32I].stNode;
     char acCandHost[64];
-    bool_t bMatch = DM_FALSE;
-
     if ((DM_TRUE != g_stCluster.astNodes[u32I].bUsed) || (DM_TRUE == pstC->bOnline) ||
         (0 == strcmp(pstC->acDeviceID, pstOnlineNode->acDeviceID)) ||
-        (0 == strcmp(pstC->acDeviceID, g_stCluster.stStatus.acLocalDeviceID)))
-    {
+        (0 == strcmp(pstC->acDeviceID, g_stCluster.stStatus.acLocalDeviceID)) ||
+        (DM_FALSE == bf__cluster_os_compatible(pstOnlineNode->acOs, pstC->acOs)))
       continue;
-    }
-    if (DM_FALSE == bf__cluster_os_compatible(pstOnlineNode->acOs, pstC->acOs))
-    {
-      continue;
-    }
     if ((DM_TRUE ==
          bf__cluster_split_host_port(pstC->acAddrLan, acCandHost, sizeof(acCandHost), &u16P)) &&
         (0 == strcmp(acCandHost, acLanHost)))
-    {
-      bMatch = DM_TRUE;
-    }
-    if (DM_TRUE == bMatch)
     {
       BF_DFX_INFO_RL(&g_stGhostDedupRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u,
                      (&(bf_dfx_ctx_st){.pcOp = "CLUSTER_GHOST_DEDUP"}),
@@ -1302,43 +1316,32 @@ int bf__cluster_prune_ghosts_db(dm_in dm_db_st *pstDb, dm_in const char *pcLocal
                                 dm_in uint32 u32Cap, dm_out uint32 *pu32Cnt)
 {
   dm_stmt_st *pstSel = NULL;
-  uint32 u32I = 0u;
-  int iRc = DM_OK;
-
   if (NULL != pu32Cnt)
-  {
     *pu32Cnt = 0u;
-  }
   if ((NULL == pstDb) || (NULL == pcLocalDev) || (i64CutoffMs <= 0) || (NULL == paacPruned) ||
       (0u == u32Cap) || (NULL == pu32Cnt))
-  {
     return DM_OK;
-  }
-  iRc = dm_db_prep(
-      pstDb,
-      "SELECT device_id FROM dev_node "
-      "WHERE device_id != ?1 AND online = 0 AND last_seen_ms > 0 AND last_seen_ms < ?2 "
-      "AND NOT EXISTS (SELECT 1 FROM chat_bot WHERE exec_device_id = dev_node.device_id);",
-      &pstSel);
-  if (DM_OK != iRc)
-  {
+  if (DM_OK !=
+      dm_db_prep(
+          pstDb,
+          "SELECT device_id FROM dev_node "
+          "WHERE device_id != ?1 AND online = 0 AND last_seen_ms > 0 AND last_seen_ms < ?2 "
+          "AND NOT EXISTS (SELECT 1 FROM chat_bot WHERE exec_device_id = dev_node.device_id);",
+          &pstSel))
     return DM_OK;
-  }
   (void)dm_db_bind_text(pstSel, 1, pcLocalDev, -1);
   (void)dm_db_bind_int64(pstSel, 2, i64CutoffMs);
   while ((DM_DB_ROW == dm_db_step(pstSel)) && (*pu32Cnt < u32Cap))
   {
     const char *pcId = dm_db_col_text(pstSel, 0);
     if ((NULL != pcId) && ('\0' != pcId[0]))
-    {
       bf_str_copy(paacPruned[(*pu32Cnt)++], BF_CLUSTER_DEV_ID_CAP, pcId);
-    }
   }
   dm_db_finalize(pstSel);
-  for (u32I = 0u; u32I < *pu32Cnt; u32I++)
-  {
-    bf__cluster_exec_del_dev_db(pstDb, paacPruned[u32I]);
-  }
+  if ((*pu32Cnt > 0u) &&
+      (DM_OK != bf__cluster_del_batch_tx_db(
+                    pstDb, (const char (*)[BF_CLUSTER_DEV_ID_CAP])paacPruned, *pu32Cnt)))
+    *pu32Cnt = 0u;
   return DM_OK;
 }
 
@@ -1359,27 +1362,18 @@ int bf_cluster_node_remove(dm_in const char *pcDeviceID)
 {
   bf__cluster_node_slot_st *pstSlot = NULL;
   char acCopy[BF_CLUSTER_DEV_ID_CAP];
-
   if ((DM_TRUE != g_stCluster.bInited) || (NULL == pcDeviceID) || ('\0' == pcDeviceID[0]))
-  {
     return DM_INVALID;
-  }
   if (0 == strcmp(pcDeviceID, g_stCluster.stStatus.acLocalDeviceID))
-  {
     return DM_PERM;
-  }
   pstSlot = bf__cluster_find_node(pcDeviceID);
   if (NULL == pstSlot)
-  {
     return DM_NOT_FOUND;
-  }
   if (DM_TRUE == pstSlot->stNode.bOnline)
-  {
     return DM_BUSY;
-  }
   bf_str_copy(acCopy, sizeof(acCopy), pcDeviceID);
-  bf__cluster_evict_one_mem(acCopy, DM_TRUE);
-  bf__cluster_submit_del_node(acCopy, DM_FALSE, DM_FALSE);
+  bf__cluster_evict_one_mem(acCopy, DM_FALSE);
+  bf__cluster_submit_del_node(acCopy, DM_FALSE, DM_TRUE);
   return DM_OK;
 }
 
@@ -1388,43 +1382,24 @@ int bf_cluster_node_prune_offline(dm_in int64 i64NowWallMs, dm_in int64 i64MaxAg
 {
   uint32 u32I = 0u;
   uint32 u32Submitted = 0u;
-
   if (NULL != pu32RemovedOut)
-  {
     *pu32RemovedOut = 0u;
-  }
   if (DM_TRUE != g_stCluster.bInited)
-  {
     return DM_LINK_ERR_STATE;
-  }
   for (u32I = 0u; u32I < BF_CLUSTER_NODE_MAX; u32I++)
   {
     const bf_cluster_node_st *pstN = &g_stCluster.astNodes[u32I].stNode;
-    bool_t bExpired = DM_FALSE;
-
     if ((DM_TRUE != g_stCluster.astNodes[u32I].bUsed) || (DM_TRUE == pstN->bOnline) ||
         (0 == strcmp(pstN->acDeviceID, g_stCluster.stStatus.acLocalDeviceID)))
-    {
       continue;
-    }
-    if (i64MaxAgeMs <= 0)
-    {
-      bExpired = DM_TRUE;
-    }
-    else if ((i64NowWallMs > pstN->i64LastSeenMs) &&
-             ((i64NowWallMs - pstN->i64LastSeenMs) > i64MaxAgeMs))
-    {
-      bExpired = DM_TRUE;
-    }
-    if (DM_TRUE == bExpired)
+    if ((i64MaxAgeMs <= 0) || ((i64NowWallMs > pstN->i64LastSeenMs) &&
+                               ((i64NowWallMs - pstN->i64LastSeenMs) > i64MaxAgeMs)))
     {
       bf__cluster_submit_del_node(pstN->acDeviceID, DM_TRUE, DM_TRUE);
       u32Submitted++;
     }
   }
   if (NULL != pu32RemovedOut)
-  {
     *pu32RemovedOut = u32Submitted;
-  }
   return DM_OK;
 }

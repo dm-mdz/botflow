@@ -11,7 +11,7 @@
 #define DM_LOG_MOD "biz.chat.io"
 
 #include "bf_biz_chat_io_priv.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 
 #include <dm/json.h>
 #include <dm/log.h>

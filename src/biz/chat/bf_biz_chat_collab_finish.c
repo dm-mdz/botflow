@@ -8,12 +8,17 @@
 #define DM_LOG_MOD "biz.chat.collab"
 
 #include "bf_biz_chat_priv.h"
+#include "common/bf_dfx_log.h"
 
 #include <dm.h>
 #include <dm/log.h>
 
 #include <stdio.h>
 #include <string.h>
+
+#define BF_CHAT_CLAIM_REMOTE_QUEUED_MAX_AGE_MS 300000LL
+
+static bf_dfx_rl_bucket_st g_stClaimStaleRlBkt;
 
 /* ======================== BF-269: turn_finish 事务内自动唤醒与防乒乓 ======================== */
 
@@ -145,6 +150,33 @@ static int64 bf_chat__db_find_bot_dm_conv(dm_in dm_db_st *pstDb, dm_in int64 i64
   return i64ConvID;
 }
 
+static int bf_chat__build_subbot_reply_card(dm_in const char *pcSubbotName,
+                                            dm_in int64 i64SenderBotID, dm_in int64 i64TurnID,
+                                            dm_out bf_chat_strbuf_st *pstSbOut)
+{
+  char acTail[128];
+  int iRc = DM_OK;
+
+  bf_chat__sb_init(pstSbOut);
+  iRc = bf_chat__sb_append_cstr(pstSbOut, "{\"kind\":\"subbot_reply\",\"subbot_name\":\"");
+  if (DM_OK == iRc)
+  {
+    iRc = bf_chat__sb_append_json_escaped(
+        pstSbOut, ((NULL != pcSubbotName) && ('\0' != pcSubbotName[0])) ? pcSubbotName : "SubBot");
+  }
+  if (DM_OK == iRc)
+  {
+    (void)snprintf(acTail, sizeof(acTail), "\",\"source_bot_id\":%lld,\"source_turn_id\":%lld}",
+                   (long long)i64SenderBotID, (long long)i64TurnID);
+    iRc = bf_chat__sb_append_cstr(pstSbOut, acTail);
+  }
+  if (DM_OK != iRc)
+  {
+    bf_chat__sb_free(pstSbOut);
+  }
+  return iRc;
+}
+
 static int bf_chat__db_insert_mgr_relay_msg(dm_in dm_db_st *pstDb, dm_in int64 i64MgrConvID,
                                             dm_in int64 i64SenderBotID, dm_in int64 i64TurnID,
                                             dm_in const char *pcReply,
@@ -155,7 +187,8 @@ static int bf_chat__db_insert_mgr_relay_msg(dm_in dm_db_st *pstDb, dm_in int64 i
   char acName[BF_CHAT_NAME_CAP] = "SubBot";
   char acUid[BF_CHAT_UID_CAP];
   char acClientID[96];
-  char acBody[1024];
+  char acBody[801];
+  bf_chat_strbuf_st stCardSb;
   int64 i64Seq = 0;
   int iRc = DM_OK;
 
@@ -190,26 +223,35 @@ static int bf_chat__db_insert_mgr_relay_msg(dm_in dm_db_st *pstDb, dm_in int64 i
     (void)dm_db_bind_int64(pstStmt, 1, i64SenderBotID);
     if (DM_DB_ROW == dm_db_step(pstStmt))
     {
-      bf_chat__copy_str(acName, sizeof(acName), dm_db_col_text(pstStmt, 0));
+      const char *pcBotName = dm_db_col_text(pstStmt, 0);
+      if ((NULL != pcBotName) && ('\0' != pcBotName[0]))
+      {
+        bf_chat__copy_str(acName, sizeof(acName), pcBotName);
+      }
     }
     dm_db_finalize(pstStmt);
     pstStmt = NULL;
   }
-  iRc = bf_chat__db_alloc_conv_seq(pstDb, i64MgrConvID, &i64Seq);
+  iRc = bf_chat__build_subbot_reply_card(acName, i64SenderBotID, i64TurnID, &stCardSb);
   if (DM_OK != iRc)
   {
     return iRc;
   }
+  iRc = bf_chat__db_alloc_conv_seq(pstDb, i64MgrConvID, &i64Seq);
+  if (DM_OK != iRc)
+  {
+    bf_chat__sb_free(&stCardSb);
+    return iRc;
+  }
   bf_chat__gen_uuid(acUid, sizeof(acUid));
-  (void)snprintf(acBody, sizeof(acBody), "[子 Bot 回复 @%s] %.800s", acName,
-                 (NULL != pcReply) ? pcReply : "");
+  bf_chat__utf8_prefix((NULL != pcReply) ? pcReply : "", 800u, acBody, sizeof(acBody));
   iRc = dm_db_prep(pstDb,
                    "INSERT INTO chat_msg "
                    "(msg_uid, conv_id, conv_seq, client_msg_id, sender_type, sender_bot_id, "
                    " msg_kind, body_text, card_json, attachments_json, queue_state, "
                    " reply_to_msg_id, fed_turn_id, turn_id, status, origin_device_id, "
                    " created_ms, updated_ms) "
-                   "VALUES (?1, ?2, ?3, ?8, 'bot', ?4, 'text', ?5, '{}', '[]', 'SENT', "
+                   "VALUES (?1, ?2, ?3, ?8, 'bot', ?4, 'subbot_reply', ?5, ?9, '[]', 'SENT', "
                    "0, 0, 0, 'done', ?6, ?7, ?7);",
                    &pstStmt);
   if (DM_OK == iRc)
@@ -222,6 +264,7 @@ static int bf_chat__db_insert_mgr_relay_msg(dm_in dm_db_st *pstDb, dm_in int64 i
     (void)dm_db_bind_text(pstStmt, 6, (NULL != pcLocalDevID) ? pcLocalDevID : "local", -1);
     (void)dm_db_bind_int64(pstStmt, 7, i64Now);
     (void)dm_db_bind_text(pstStmt, 8, acClientID, -1);
+    (void)dm_db_bind_text(pstStmt, 9, (NULL != stCardSb.pcBuf) ? stCardSb.pcBuf : "{}", -1);
     iRc = dm_db_step(pstStmt);
     dm_db_finalize(pstStmt);
     pstStmt = NULL;
@@ -231,6 +274,7 @@ static int bf_chat__db_insert_mgr_relay_msg(dm_in dm_db_st *pstDb, dm_in int64 i
       *pi64SeqOut = i64Seq;
     }
   }
+  bf_chat__sb_free(&stCardSb);
   if (DM_OK == iRc)
   {
     iRc = dm_db_prep(pstDb,
@@ -681,6 +725,43 @@ static int bf_chat__db_claim_group_queued_rows(dm_in dm_db_st *pstDb, dm_in int6
   return iRc;
 }
 
+static void bf_chat__db_quarantine_stale_remote_queued(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                                       dm_in int64 i64BotID, dm_in int64 i64TurnID,
+                                                       dm_in int64 i64Now)
+{
+  dm_stmt_st *pstQ = NULL;
+  int iChanged = 0;
+
+  if ((NULL == pstDb) || (i64ConvID <= 0) || ('\0' == g_stBfChatMgr.acLocalDeviceID[0]))
+    return;
+  if (DM_OK != dm_db_prep(pstDb,
+                          "UPDATE chat_msg SET queue_state='SENT', updated_ms=?1 "
+                          "WHERE conv_id=?2 AND queue_state='QUEUED' "
+                          "AND origin_device_id!='' AND origin_device_id!=?3 "
+                          "AND (?1 - created_ms) > ?4;",
+                          &pstQ))
+    return;
+  (void)dm_db_bind_int64(pstQ, 1, i64Now);
+  (void)dm_db_bind_int64(pstQ, 2, i64ConvID);
+  (void)dm_db_bind_text(pstQ, 3, g_stBfChatMgr.acLocalDeviceID, -1);
+  (void)dm_db_bind_int64(pstQ, 4, BF_CHAT_CLAIM_REMOTE_QUEUED_MAX_AGE_MS);
+  if (DM_OK == dm_db_step(pstQ))
+    iChanged = dm_db_changes(pstDb);
+  dm_db_finalize(pstQ);
+  if (iChanged > 0)
+  {
+    bf_dfx_ctx_st stDfx;
+    memset(&stDfx, 0, sizeof(stDfx));
+    stDfx.pcOp = "CLAIM_STALE_QUEUED_QUARANTINED";
+    stDfx.i64ConvID = i64ConvID;
+    stDfx.i64BotID = i64BotID;
+    stDfx.i64TurnID = i64TurnID;
+    bf_dfx_log_emit_rl(DM_LOG_LEVEL_WARN, DM_LOG_MOD, __FILE__, __LINE__, &g_stClaimStaleRlBkt,
+                       BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx, "count=%d local=%s", iChanged,
+                       g_stBfChatMgr.acLocalDeviceID);
+  }
+}
+
 int bf_chat__db_claim_fed_rows(dm_in dm_db_st *pstDb, dm_in bool_t bUnreadWake,
                                dm_in int64 i64ConvID, dm_in int64 i64BotID, dm_in int64 i64TurnID,
                                dm_in int64 i64Now, dm_in const bf_chat_rt_snap_st *pstSnap,
@@ -697,6 +778,7 @@ int bf_chat__db_claim_fed_rows(dm_in dm_db_st *pstDb, dm_in bool_t bUnreadWake,
     bool_t bDummyDiss = DM_FALSE;
     char acKind[BF_CHAT_SHORT_CAP] = "";
 
+    bf_chat__db_quarantine_stale_remote_queued(pstDb, i64ConvID, i64BotID, i64TurnID, i64Now);
     (void)bf_chat__db_is_conv_dissolved(pstDb, i64ConvID, &bDummyDiss, NULL, acKind,
                                         sizeof(acKind));
     if (('\0' != acKind[0]) && (0 != strcmp(acKind, "dm_human")) && (0 != strcmp(acKind, "dm_bot")))

@@ -25,6 +25,14 @@ static bf_sync_stream_peer_lost_fn g_pfStreamOnPeerLost = NULL;
 static void *g_pvStreamLostUser = NULL;
 static bf_sync_stream_peer_authed_fn g_pfStreamOnPeerAuthed = NULL;
 static void *g_pvStreamAuthedUser = NULL;
+static bf_sync_stream_rx_fn g_pfAfarRelayRx = NULL;
+static void *g_pvAfarRelayUser = NULL;
+
+void bf_svc_sync_stream_set_afar_relay_cb(dm_in bf_sync_stream_rx_fn pfOnRx, dm_io void *pvUser)
+{
+  g_pfAfarRelayRx = pfOnRx;
+  g_pvAfarRelayUser = pvUser;
+}
 
 void bf_svc_sync_stream_set_rx_cb(dm_in bf_sync_stream_rx_fn pfOnRx, dm_io void *pvUser)
 {
@@ -102,6 +110,10 @@ int bf_svc_sync_stream_push_media(dm_in const char *pcDstPeerID, dm_in uint16 u1
   {
     return DM_OVERFLOW;
   }
+  if ((BF_BLOB_SUB_AFAR_RELAY == u16SubOp) && (u32Len < 4u))
+  {
+    return DM_INVALID;
+  }
   if (DM_FALSE == bf_svc_sync_is_direct_peer(pcDstPeerID))
   {
     return DM_NOT_FOUND;
@@ -141,6 +153,15 @@ void sync__stream_on_pty_frame(dm_in const char *pcSrcPeerID, dm_in uint16 u16To
 void bf_svc_sync_stream_on_media_frame(dm_in const char *pcSrcPeerID, dm_in uint16 u16SubOp,
                                        dm_in const uint8 *pu8Data, dm_in uint32 u32Len)
 {
+  if (BF_BLOB_SUB_AFAR_RELAY == u16SubOp)
+  {
+    if (NULL != g_pfAfarRelayRx)
+    {
+      g_pfAfarRelayRx(pcSrcPeerID, BF_CHAN_ID_BLOB_MEDIA, u16SubOp, pu8Data, u32Len,
+                      g_pvAfarRelayUser);
+    }
+    return;
+  }
   if (NULL != g_pfStreamOnRx)
   {
     g_pfStreamOnRx(pcSrcPeerID, BF_CHAN_ID_BLOB_MEDIA, u16SubOp, pu8Data, u32Len, g_pvStreamRxUser);

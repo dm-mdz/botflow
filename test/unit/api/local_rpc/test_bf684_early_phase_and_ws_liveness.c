@@ -28,7 +28,7 @@
 #include "biz/chat/bf_biz_chat_stream_msg.h"
 #include "biz/workspace/bf_biz_workspace.h"
 #include "common/bf_common_util.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sec/bf_svc_sec_ext.h"
@@ -153,7 +153,8 @@ static int test_tc_bf684_01_be1_early_phase_and_heartbeat(void)
     if ((NULL != strstr(g_stPush.astItems[u32I].acJson, "\"phase\":\"connecting\"")) &&
         (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"turn_id\":500")))
       bSawConnecting = DM_TRUE;
-    if ((NULL != strstr(g_stPush.astItems[u32I].acJson, "\"stream_heartbeat\"")) &&
+    if ((NULL != strstr(g_stPush.astItems[u32I].acJson, "\"event\":\"turn_snapshot\"")) &&
+        (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"reason\":\"heartbeat\"")) &&
         (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"turn_id\":500")))
       bSawHeartbeat = DM_TRUE;
   }

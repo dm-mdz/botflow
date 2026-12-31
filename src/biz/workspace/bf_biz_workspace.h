@@ -451,6 +451,67 @@ bool_t bf_ws_proj_get_uid_cached(dm_in int64 i64ProjID, dm_out char *pcUidOut, d
 int64 bf_ws_proj_find_id_by_uid_cached(dm_in const char *pcProjUID);
 bool_t bf_ws_is_proj_exec_dev_allowed_db(dm_in dm_db_st *pstDbOpt, dm_in int64 i64ProjID,
                                          dm_in const char *pcDeviceID);
+struct bf_jbuf;
+int bf_ws_append_projects_json_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjIDOpt,
+                                  dm_in bool_t bIncludeArchived, dm_io struct bf_jbuf *pstOut);
+
+#define BF_WS_UTIL_EXCL_ROLES_MAX 32u
+#define BF_WS_UTIL_EXCL_ROLE_CAP 64u
+#define BF_WS_UTIL_EXCL_BOTS_MAX 64u
+
+typedef struct bf_ws_util_whitelist
+{
+  char acProjUID[BF_WS_UID_CAP];
+  char aacExcludedRoles[BF_WS_UTIL_EXCL_ROLES_MAX][BF_WS_UTIL_EXCL_ROLE_CAP];
+  uint32 u32ExcludedRoleCount;
+  int64 ai64ExcludedBotIDs[BF_WS_UTIL_EXCL_BOTS_MAX];
+  uint32 u32ExcludedBotCount;
+  char aacExcludedBotUIDs[BF_WS_UTIL_EXCL_BOTS_MAX][BF_WS_UID_CAP];
+  uint32 u32ExcludedBotUIDCount;
+  bool_t bHasExcludedBotUIDs;
+  int64 i64UpdatedAtMs;
+} bf_ws_util_whitelist_st;
+
+typedef void (*bf_ws_util_whitelist_cb)(dm_in int iRc, dm_in int64 i64ProjID,
+                                        dm_in const bf_ws_util_whitelist_st *pstWl,
+                                        dm_io void *pvUser);
+
+int bf_ws_util_whitelist_read_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID,
+                                 dm_out bf_ws_util_whitelist_st *pstOut);
+int bf_ws_util_whitelist_set(dm_in int64 i64ProjID, dm_in const bf_ws_util_whitelist_st *pstIn,
+                             dm_in int64 i64ExpectedUpdatedAtMs,
+                             dm_in bf_ws_util_whitelist_cb pfDone, dm_io void *pvUser);
+int bf_ws_util_whitelist_set_ex(dm_in int64 i64ProjID, dm_in const char *pcProjUIDOpt,
+                                dm_in const bf_ws_util_whitelist_st *pstIn,
+                                dm_in int64 i64ExpectedUpdatedAtMs,
+                                dm_in bf_ws_util_whitelist_cb pfDone, dm_io void *pvUser);
+int bf_ws_util_whitelist_resolve_to_uids_async(dm_in int64 i64ProjID,
+                                               dm_in const char *pcProjUIDOpt,
+                                               dm_in const bf_ws_util_whitelist_st *pstIn,
+                                               dm_in bf_ws_util_whitelist_cb pfDone,
+                                               dm_io void *pvUser);
+int bf_ws_util_whitelist_remap_uids_async(dm_in int64 i64LocalProjID,
+                                          dm_in const char *pcProjUIDOpt,
+                                          dm_in const bf_ws_util_whitelist_st *pstUidsIn,
+                                          dm_in bf_ws_util_whitelist_cb pfDone, dm_io void *pvUser);
+int bf_ws_util_wl_export_json_db(dm_in dm_db_st *pstDb, dm_in const char *pcProjUID,
+                                 dm_in const char *pcStoredJson, dm_io struct bf_jbuf *pstOut);
+int bf_ws_util_wl_sync_apply_json_db(dm_in dm_db_st *pstDb, dm_in const char *pcProjUID,
+                                     dm_in const char *pcIncomingJson,
+                                     dm_io struct bf_jbuf *pstOut);
+int bf_ws_list_proj_ids_db(dm_in dm_db_st *pstDb, dm_in bool_t bIncludeArchived,
+                           dm_out int64 *pi64Out, dm_in uint32 u32Cap, dm_out uint32 *pu32CountOut);
+
+/* BF-1147: 跨设备项目分组同步文档（5942/5943 + Follower 代理改写/回填） */
+typedef void (*bf_ws_raw_json_cb)(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                                  dm_io void *pvUser);
+int bf_ws_proj_groups_get_json(dm_in bf_ws_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_ws_proj_groups_set_json(dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                               dm_in bf_ws_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_ws_proj_groups_rewrite_for_primary_async(dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                                dm_in bf_ws_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_ws_proj_groups_remap_resp_async(dm_in const char *pcRespJson, dm_in size_t uRespLen,
+                                       dm_in bf_ws_raw_json_cb pfDone, dm_io void *pvUser);
 
 #ifdef __cplusplus
 }

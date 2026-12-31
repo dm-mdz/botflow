@@ -860,7 +860,29 @@ typedef struct bf_mcp_dev_fwd_ctx
   int64 i64Expected;
   bf_bot_managed_item_st astItems[32];
   uint32 u32ItemCount;
+  bf_bot_exec_switch_resp_st stSwResp;
 } bf_mcp_dev_fwd_ctx_st;
+
+static void bf_mcp__on_sw_mirror_done(dm_in int iRc, dm_in int64 i64NewEpoch, dm_io void *pvUser)
+{
+  bf_mcp_dev_fwd_ctx_st *pstF = (bf_mcp_dev_fwd_ctx_st *)pvUser;
+  (void)i64NewEpoch;
+  if (NULL == pstF)
+    return;
+  if (DM_OK != iRc)
+  {
+    bf_mcp__reply_rpc_err(pstF->u64ConnID, bf_mcp__http_status_for_err(iRc), pstF->acRpcIDRaw, iRc,
+                          "follower mirror persist failed");
+    dm_free_tag(pstF);
+    return;
+  }
+  if (NULL != g_stMcpSrv.stOpt.pfOnExecSwitched)
+    (void)g_stMcpSrv.stOpt.pfOnExecSwitched(
+        pstF->stSwResp.i64BotID, pstF->stSwResp.acExecDeviceID, pstF->stSwResp.i64BindEpoch,
+        pstF->stSwResp.u32DispatchedQueued, g_stMcpSrv.stOpt.pvUser);
+  bf_mcp__reply_switch_resp(pstF->u64ConnID, pstF->acRpcIDRaw, &pstF->stSwResp);
+  dm_free_tag(pstF);
+}
 
 static int bf_mcp__build_dev_fwd_json(dm_in const bf_mcp_dev_fwd_ctx_st *pstF,
                                       dm_in const char *pcBotUid, dm_out char **ppcOut,
@@ -968,6 +990,20 @@ static void bf_mcp__on_dev_fwd_done(dm_in int iRc, dm_in const char *pcRespJson,
         bf_str_copy(stResp.acState, sizeof(stResp.acState), pcState);
       stResp.i64BindEpoch = dm_json_int(pstR, "/bind_epoch", 0);
       stResp.u32DispatchedQueued = (uint32)dm_json_u64(pstR, "/dispatched_queued", 0u);
+    }
+    if ((0 == strcmp(stResp.acState, "committed")) && (stResp.i64BotID > 0) &&
+        ('\0' != stResp.acExecDeviceID[0]) && (stResp.i64BindEpoch > 0))
+    {
+      int iMirRc = DM_OK;
+      pstF->stSwResp = stResp;
+      if (NULL != pstDoc)
+        dm_json_doc_free(pstDoc);
+      iMirRc =
+          bf_cluster_bot_apply_remote_commit(stResp.i64BotID, stResp.acExecDeviceID,
+                                             stResp.i64BindEpoch, bf_mcp__on_sw_mirror_done, pstF);
+      if (DM_OK != iMirRc)
+        bf_mcp__on_sw_mirror_done(iMirRc, 0, pstF);
+      return;
     }
     if (NULL != g_stMcpSrv.stOpt.pfOnExecSwitched)
       (void)g_stMcpSrv.stOpt.pfOnExecSwitched(stResp.i64BotID, stResp.acExecDeviceID,

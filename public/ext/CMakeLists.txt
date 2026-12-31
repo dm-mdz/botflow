@@ -33,6 +33,7 @@ if(DM_EXT_HTTP AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llhttp/src/ll
   if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/proto_http/src/http.c")
     add_library(dm_ext_http STATIC
       proto_http/src/http.c
+      proto_http/src/http_reply.c
       proto_http/src/ws.c)
     set_target_properties(dm_ext_http PROPERTIES
       C_STANDARD 11

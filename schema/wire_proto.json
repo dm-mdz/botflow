@@ -41,7 +41,8 @@
       "UPLOAD_CHUNK": 19,
       "UPLOAD_COMMIT": 20,
       "UPLOAD_ACK": 21,
-      "STREAM_PUSH_CUA": 32
+      "STREAM_PUSH_CUA": 32,
+      "AFAR_RELAY": 33
     },
     "bot_presence_state": {
       "IDLE": 0,

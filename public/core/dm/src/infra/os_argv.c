@@ -168,3 +168,16 @@ void dm_os_argv_free(dm_in int iArgc, dm_io char **ppcArgv)
   dm_free_tag((void *)ppcArgv);
   return;
 }
+
+const char *dm_os_platform_tag(void)
+{
+#if defined(_WIN32)
+  return "windows";
+#elif defined(__APPLE__)
+  return "macos";
+#elif defined(__linux__)
+  return "linux";
+#else
+  return "unknown";
+#endif
+}

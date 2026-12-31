@@ -23,7 +23,7 @@
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/cluster/bf_biz_cluster_priv.h"
 #include "common/bf_dfx_log.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sync/bf_svc_sync.h"

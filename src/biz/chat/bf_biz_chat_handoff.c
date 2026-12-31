@@ -14,6 +14,7 @@
 #define DM_LOG_MOD "biz.chat.handoff"
 
 #include "bf_biz_chat_priv.h"
+#include "common/bf_common_util.h"
 
 #include <dm.h>
 #include <dm/fs_util.h>
@@ -26,10 +27,10 @@
 
 static uint64 bf_handoff__mode_b_abs_tokens(void)
 {
-  const char *pcEnv = getenv("BF_HANDOFF_MODE_B_TOKENS");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
+  char acEnv[64];
+  if (DM_TRUE == bf_env_get("BF_HANDOFF_MODE_B_TOKENS", acEnv, sizeof(acEnv)))
   {
-    unsigned long long ullVal = strtoull(pcEnv, NULL, 10);
+    unsigned long long ullVal = strtoull(acEnv, NULL, 10);
     if ((ullVal >= BF_CHAT_HANDOFF_MODE_B_MIN_TOKENS) &&
         (ullVal <= BF_CHAT_HANDOFF_MODE_B_MAX_TOKENS))
     {
@@ -203,10 +204,9 @@ void bf_chat__handoff_reset_state(void)
 {
   uint32 u32I = 0u;
   for (u32I = 0u; u32I < BF_CHAT_HANDOFF_SLOTS; u32I++)
-  {
     bf_handoff__deferred_free(g_astHandoffSlots[u32I].pstDeferred);
-  }
   memset(g_astHandoffSlots, 0, sizeof(g_astHandoffSlots));
+  bf_chat__wake_replay_reset_mem();
 }
 
 /* ======================== 双表水位判定 + G1-G5 护栏评估 ======================== */
@@ -430,6 +430,12 @@ int bf_chat_handoff_evaluate(dm_in const bf_chat_handoff_eval_in_st *pstIn,
     bWant = DM_TRUE;
     bf_chat__copy_str(pstOut->acReason, sizeof(pstOut->acReason), "compact_yellow_boundary");
   }
+  else if ((DM_TRUE == bWindowKnown) && (u32EffPct >= 80u) && (DM_TRUE == pstIn->bTaskBoundary) &&
+           (DM_TRUE == pstIn->bIsIdleBoundary))
+  {
+    bWant = DM_TRUE;
+    bf_chat__copy_str(pstOut->acReason, sizeof(pstOut->acReason), "context_80_yellow_boundary");
+  }
 
   if (DM_FALSE == bWant)
   {
@@ -461,15 +467,8 @@ void bf_chat__handoff_on_usage_pct(dm_in int64 i64BotID, dm_in int64 i64ConvID, 
 {
   bf_handoff_slot_st *pstS = NULL;
 
-  if (i64BotID <= 0)
-  {
+  if ((i64BotID <= 0) || (NULL == (pstS = bf_handoff__slot_find(i64BotID, i64ConvID, DM_TRUE))))
     return;
-  }
-  pstS = bf_handoff__slot_find(i64BotID, i64ConvID, DM_TRUE);
-  if (NULL == pstS)
-  {
-    return;
-  }
   pstS->u32LastContextPct = u32Pct;
   if ((u32Pct >= BF_CHAT_HANDOFF_PRE_SYNC_PCT) && (DM_FALSE == pstS->bPreSyncEmitted))
   {
@@ -482,9 +481,7 @@ void bf_chat__handoff_on_usage_pct(dm_in int64 i64BotID, dm_in int64 i64ConvID, 
     bf_chat__emit_push(BF_CHAT_TOPIC_BOT, "PRE_COMPACT_SYNC_ADVISED", acJson);
   }
   else if (u32Pct < 60u)
-  {
     pstS->bPreSyncEmitted = DM_FALSE;
-  }
 }
 
 void bf_chat__handoff_on_compaction_done_db(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
@@ -582,25 +579,16 @@ void bf_chat__handoff_on_turn_finished(dm_in int64 i64BotID, dm_in int64 i64Conv
 {
   bf_handoff_slot_st *pstS = NULL;
 
-  if (i64BotID <= 0)
-  {
+  if ((i64BotID <= 0) || (NULL == (pstS = bf_handoff__slot_find(i64BotID, i64ConvID, DM_TRUE))))
     return;
-  }
-  pstS = bf_handoff__slot_find(i64BotID, i64ConvID, DM_TRUE);
-  if (NULL == pstS)
-  {
-    return;
-  }
   pstS->u32TurnsSinceHandoff++;
   if (u64ContextWindow > 0ULL)
   {
     uint64 u64Raw = (u64UsedTokens * 100ULL) / u64ContextWindow;
     pstS->u32LastContextPct = (u64Raw > 100ULL) ? 100u : (uint32)u64Raw;
   }
-  if (NULL != pstS->pstDeferred)
-  {
+  if ((NULL != pstS->pstDeferred) || (DM_TRUE == pstS->bPendingAfterTurn))
     (void)bf_chat_handoff_on_turn_idle(i64BotID, i64ConvID);
-  }
 }
 
 /* ======================== 5930 chat.handoff.status 异步查询 ======================== */
@@ -1312,7 +1300,7 @@ int bf_chat_handoff_trigger(dm_in const bf_chat_handoff_trigger_in_st *pstIn,
 int bf_chat_handoff_on_turn_idle(dm_in int64 i64BotID, dm_in int64 i64ConvID)
 {
   uint32 u32I = 0u;
-  (void)i64ConvID;
+  bool_t bRanDeferred = DM_FALSE;
   if (i64BotID <= 0)
     return DM_INVALID;
   if (bf_chat__cache_bot_has_active_turn(i64BotID, NULL) ||
@@ -1325,6 +1313,7 @@ int bf_chat_handoff_on_turn_idle(dm_in int64 i64BotID, dm_in int64 i64ConvID)
     bf_chat_handoff_trigger_in_st stIn;
     if ((!pstS->bUsed) || (pstS->i64BotID != i64BotID) || (NULL == pstS->pstDeferred))
       continue;
+    bRanDeferred = DM_TRUE;
     pstDef = pstS->pstDeferred;
     pstS->pstDeferred = NULL;
     pstS->bPendingAfterTurn = DM_FALSE;
@@ -1352,6 +1341,8 @@ int bf_chat_handoff_on_turn_idle(dm_in int64 i64BotID, dm_in int64 i64ConvID)
     (void)bf_chat_handoff_trigger(&stIn, NULL, NULL);
     bf_handoff__deferred_free(pstDef);
   }
+  if (DM_FALSE == bRanDeferred)
+    bf_chat__handoff_on_idle_settled(i64BotID, i64ConvID);
   return DM_OK;
 }
 

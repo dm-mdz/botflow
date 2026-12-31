@@ -13,6 +13,7 @@
 #include "biz/workspace/bf_biz_workspace.h"
 #include "common/bf_dfx_log.h"
 #include "svc/blob/bf_svc_blob.h"
+#include "svc/sync/bf_svc_sync.h"
 
 #include <ctype.h>
 #include <dm/db.h>
@@ -181,13 +182,9 @@ static void bf__on_git_stage_done(dm_in int iRc, dm_io void *pvUser)
   if (NULL == pstC)
     return;
   if (DM_OK == iRc)
-  {
     bf__rpc_emit_ok(pstC->pfDone, pstC->pvUser);
-  }
   else
-  {
     bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, iRc, NULL);
-  }
   bf__git_rpc_ctx_free(pstC);
 }
 
@@ -216,14 +213,10 @@ static int bf__git_rpc_dispatch_with_dir(dm_io bf__git_rpc_ctx_st *pstC, dm_in c
     break;
   case BF_RPC_TOOL_GIT_STAGE_HUNK:
     if (DM_TRUE == pstC->bStageFile)
-    {
       iRc = bf_biz_tool_git_stage_file_async(pcDir, pstC->acFilePath, bf__on_git_stage_done, pstC);
-    }
     else
-    {
       iRc = bf_biz_tool_git_stage_hunk_async(pcDir, pstC->pcPatch, pstC->uPatchLen,
                                              bf__on_git_stage_done, pstC);
-    }
     break;
   default:
     iRc = DM_INVALID;
@@ -245,16 +238,10 @@ static void bf__git_norm_slashes_inplace(dm_io char *pcOut)
   size_t uW = 0u;
 
   if ((NULL == pcOut) || ('\0' == pcOut[0]))
-  {
     return;
-  }
   for (uR = 0u; '\0' != pcOut[uR]; uR++)
-  {
     if ('\\' == pcOut[uR])
-    {
       pcOut[uR] = '/';
-    }
-  }
   uLen = uR;
   uR = 0u;
   if ((uLen >= 3u) && ('/' == pcOut[0]) && ('/' == pcOut[1]) && ('/' != pcOut[2]))
@@ -265,22 +252,16 @@ static void bf__git_norm_slashes_inplace(dm_io char *pcOut)
   for (; uR < uLen; uR++)
   {
     if (('/' == pcOut[uR]) && (uW > 0u) && ('/' == pcOut[uW - 1u]))
-    {
       continue;
-    }
     pcOut[uW++] = pcOut[uR];
   }
   pcOut[uW] = '\0';
   uLen = uW;
   if ((uLen >= 2u) && (0 != isalpha((unsigned char)pcOut[0])) && (':' == pcOut[1]))
-  {
     pcOut[0] = (char)tolower((unsigned char)pcOut[0]);
-  }
   while ((uLen > 1u) && ('/' == pcOut[uLen - 1u]) && !((3u == uLen) && (':' == pcOut[1])) &&
          !((2u == uLen) && ('/' == pcOut[0])))
-  {
     pcOut[--uLen] = '\0';
-  }
 }
 
 static void bf__git_norm_dir(dm_in const char *pcIn, dm_out char *pcOut, dm_in size_t uCap)
@@ -289,15 +270,11 @@ static void bf__git_norm_dir(dm_in const char *pcIn, dm_out char *pcOut, dm_in s
 
   pcOut[0] = '\0';
   if ((NULL == pcIn) || (uCap < 2u))
-  {
     return;
-  }
   bf_str_copy(pcOut, uCap, pcIn);
   bf__git_norm_slashes_inplace(pcOut);
   if ('\0' == pcOut[0])
-  {
     return;
-  }
   memset(&stReal, 0, sizeof(stReal));
   if ((0 == dm_fs_realpath(NULL, &stReal, pcOut, NULL)) && (NULL != stReal.ptr))
   {
@@ -343,30 +320,20 @@ static bool_t bf__git_patch_check_tok(dm_in const char *pcTok, dm_in size_t uTok
     }
   }
   if ((0u == uTokLen) || (' ' == pcTok[0]) || ('\t' == pcTok[0]))
-  {
     return DM_FALSE;
-  }
   if ((DM_TRUE == bAllowDevNull) && (9u == uTokLen) && (0 == memcmp(pcTok, "/dev/null", 9u)))
-  {
     return DM_TRUE;
-  }
   if ('"' == pcTok[0])
-  {
     return DM_FALSE;
-  }
   if (NULL != pcStrip2)
   {
     if ((uTokLen <= 2u) || (0 != memcmp(pcTok, pcStrip2, 2u)))
-    {
       return DM_FALSE;
-    }
     pcTok += 2u;
     uTokLen -= 2u;
   }
   if (DM_OK != bf_tool_git_validate_relpath_len(pcTok, uTokLen))
-  {
     return DM_FALSE;
-  }
   (*pu32ValidCnt)++;
   return DM_TRUE;
 }
@@ -380,27 +347,17 @@ static bool_t bf__git_patch_check_diff_line(dm_in const char *pcRest, dm_in size
   for (uI = 0u; uI < uRestLen; uI++)
   {
     if ('"' == pcRest[uI])
-    {
       return DM_FALSE;
-    }
     if ((NULL == pcSplit) && ((uI + 3u) <= uRestLen) && (0 == memcmp(pcRest + uI, " b/", 3u)))
-    {
       pcSplit = pcRest + uI;
-    }
   }
   if (NULL == pcSplit)
-  {
     pcSplit = (const char *)memchr(pcRest, ' ', uRestLen);
-  }
   if ((NULL == pcSplit) || (pcSplit == pcRest) || ((size_t)(pcSplit - pcRest) + 1u >= uRestLen))
-  {
     return DM_FALSE;
-  }
   if (DM_FALSE ==
       bf__git_patch_check_tok(pcRest, (size_t)(pcSplit - pcRest), "a/", DM_FALSE, pu32ValidCnt))
-  {
     return DM_FALSE;
-  }
   return bf__git_patch_check_tok(pcSplit + 1u, uRestLen - (size_t)(pcSplit - pcRest) - 1u, "b/",
                                  DM_FALSE, pu32ValidCnt);
 }
@@ -465,58 +422,42 @@ static bool_t bf__git_validate_patch_paths(dm_in const char *pcPatch, dm_in size
     {
       if (DM_FALSE ==
           bf__git_patch_check_tok(pcLine + 10u, uLineLen - 10u, NULL, DM_FALSE, &u32ValidCnt))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen > 10u) && (0 == memcmp(pcLine, "copy from ", 10u)))
     {
       if (DM_FALSE ==
           bf__git_patch_check_tok(pcLine + 10u, uLineLen - 10u, NULL, DM_FALSE, &u32ValidCnt))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen > 8u) && (0 == memcmp(pcLine, "copy to ", 8u)))
     {
       if (DM_FALSE ==
           bf__git_patch_check_tok(pcLine + 8u, uLineLen - 8u, NULL, DM_FALSE, &u32ValidCnt))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen >= 14u) && (0 == memcmp(pcLine, "new file mode ", 14u)))
     {
       if (DM_FALSE == bf__git_patch_mode_is_regular(pcLine + 14u, uLineLen - 14u))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen >= 18u) && (0 == memcmp(pcLine, "deleted file mode ", 18u)))
     {
       if (DM_FALSE == bf__git_patch_mode_is_regular(pcLine + 18u, uLineLen - 18u))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen >= 9u) && (0 == memcmp(pcLine, "new mode ", 9u)))
     {
       if (DM_FALSE == bf__git_patch_mode_is_regular(pcLine + 9u, uLineLen - 9u))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen >= 9u) && (0 == memcmp(pcLine, "old mode ", 9u)))
     {
       if (DM_FALSE == bf__git_patch_mode_is_regular(pcLine + 9u, uLineLen - 9u))
-      {
         return DM_FALSE;
-      }
     }
     else if ((uLineLen >= 16u) && (0 == memcmp(pcLine, "GIT binary patch", 16u)))
-    {
       return DM_FALSE;
-    }
   }
   return (u32ValidCnt >= 1u) ? DM_TRUE : DM_FALSE;
 }
@@ -570,9 +511,7 @@ int bf__rpc_handle_tool_git(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
     return DM_INVALID;
   }
   if ('\0' == pcDir[0])
-  {
     pcDir = dm_json_str(pstRoot, "/work_dir", "");
-  }
 
   pstC = (bf__git_rpc_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), BF_RPC_MEM_TAG);
   if (NULL == pstC)
@@ -610,9 +549,7 @@ int bf__rpc_handle_tool_git(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
     {
       const char *pcPatch = dm_json_str(pstRoot, "/patch", "");
       if ('\0' == pcPatch[0])
-      {
         pcPatch = dm_json_str(pstRoot, "/hunk_patch", "");
-      }
       if ('\0' == pcPatch[0])
       {
         bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "patch required for stage_hunk");
@@ -641,9 +578,7 @@ int bf__rpc_handle_tool_git(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
   }
 
   if ((DM_FALSE == bIsMobile) && ('\0' != pcDir[0]))
-  {
     return bf__git_rpc_dispatch_with_dir(pstC, pcDir);
-  }
   if (i64ProjID > 0)
   {
     iRc = bf_ws_proj_get(i64ProjID, NULL, g_stLocalRpc.acLocalDeviceID, bf__on_git_proj_resolved,
@@ -680,14 +615,16 @@ typedef struct bf__prev_tok_job
   int64 i64TtlMs;
   uint32 u32MaxUses;
   int64 i64SizeBytes;
-  char acFilePath[512];
+  char acFilePath[1024];
   char acSha256[65];
   char acTargetDev[64];
-  char acBlobFallbackPath[512];
+  char acBlobFallbackPath[1024];
   char acMimeHint[96];
   char acFileName[160];
   char acResolvedPath[1024];
+  char acProjUid[BF_WS_UID_CAP];
   char acBotUid[BF_CHAT_UID_CAP];
+  char acStageWorkDir[BF_WS_PATH_CAP];
   int64 ai64ScopeBots[BF_PREV_SCOPE_BOTS_MAX];
   char aacScopeBotUids[BF_PREV_SCOPE_BOTS_MAX][BF_CHAT_UID_CAP];
   uint32 u32ScopeBotCnt;
@@ -718,53 +655,6 @@ static const char *bf__prev_path_basename(dm_in const char *pcPath)
   if ((NULL != pcS2) && ((NULL == pcS1) || (pcS2 > pcS1)))
     pcS1 = pcS2;
   return (NULL != pcS1) ? (pcS1 + 1) : pcPath;
-}
-
-static const char *bf__prev_guess_mime(dm_in const char *pcPath)
-{
-  static const struct
-  {
-    const char *pcExt;
-    const char *pcMime;
-  } s_astM[] = {
-      {"png", "image/png"},
-      {"jpg", "image/jpeg"},
-      {"jpeg", "image/jpeg"},
-      {"gif", "image/gif"},
-      {"webp", "image/webp"},
-      {"svg", "image/svg+xml"},
-      {"pdf", "application/pdf"},
-      {"html", "text/html; charset=utf-8"},
-      {"htm", "text/html; charset=utf-8"},
-      {"css", "text/css; charset=utf-8"},
-      {"xml", "application/xml; charset=utf-8"},
-      {"mp4", "video/mp4"},
-      {"mov", "video/quicktime"},
-      {"webm", "video/webm"},
-      {"mp3", "audio/mpeg"},
-      {"m4a", "audio/mp4"},
-      {"ogg", "audio/ogg"},
-      {"wav", "audio/wav"},
-      {"json", "application/json; charset=utf-8"},
-      {"md", "text/plain; charset=utf-8"},
-      {"txt", "text/plain; charset=utf-8"},
-  };
-  const char *pcDot = (NULL != pcPath) ? strrchr(pcPath, '.') : NULL;
-  char acExt[16];
-  size_t uI = 0u;
-
-  if ((NULL == pcDot) || ('\0' == pcDot[1]))
-    return "application/octet-stream";
-  pcDot++;
-  for (uI = 0u; ('\0' != pcDot[uI]) && ((uI + 1u) < sizeof(acExt)); uI++)
-    acExt[uI] = (char)tolower((unsigned char)pcDot[uI]);
-  acExt[uI] = '\0';
-  for (uI = 0u; uI < ARRAY_SIZE(s_astM); uI++)
-  {
-    if (0 == strcmp(acExt, s_astM[uI].pcExt))
-      return s_astM[uI].pcMime;
-  }
-  return "application/octet-stream";
 }
 
 static int64 bf__prev_file_size(dm_in const char *pcPath)
@@ -830,17 +720,37 @@ static void bf__emit_preview_token_ex(dm_in const bf_tool_preview_token_st *pstT
                                       dm_in const bf__prev_tok_job_st *pstJ,
                                       dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
 {
+  bf_tool_media_meta_st stMeta;
   bf_jbuf_st stB;
-  bf__jbuf_init(&stB, 384u);
+  const char *pcNameOrPath = NULL;
+
+  if (NULL != pstJ)
+  {
+    pcNameOrPath = ('\0' != pstJ->acFileName[0]) ? pstJ->acFileName : pstJ->acResolvedPath;
+    bf_biz_tool_fill_media_meta(pcNameOrPath, pstJ->acMimeHint, pstTok->acToken,
+                                g_stLocalRpc.acLocalDeviceID, pstJ->acTargetDev, DM_TRUE, &stMeta);
+  }
+  else
+  {
+    bf_biz_tool_fill_media_meta("", "", pstTok->acToken, g_stLocalRpc.acLocalDeviceID, NULL,
+                                DM_TRUE, &stMeta);
+  }
+  bf__jbuf_init(&stB, 512u);
   bf__jbuf_append(&stB, "{");
-  bf__jbuf_kv_str(&stB, DM_FALSE, "token", pstTok->acToken);
+  bf__jbuf_kv_str(&stB, DM_FALSE, "mode", "file");
+  bf__jbuf_kv_str(&stB, DM_TRUE, "token", pstTok->acToken);
   bf__jbuf_kv_str(&stB, DM_TRUE, "url", pstTok->acUrl);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "preview_url", stMeta.acPreviewUrl);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "thumb_url", stMeta.acThumbUrl);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "is_local", stMeta.bIsLocal);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "can_inline_preview", stMeta.bCanInlinePreview);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "mime_type", stMeta.acMimeType);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "file_ext", stMeta.acFileExt);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "source_device_id", stMeta.acSourceDeviceID);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "ttl_ms", pstTok->i64TtlMs);
   bf__jbuf_kv_u64(&stB, DM_TRUE, "max_uses", (uint64)pstTok->u32MaxUses);
   if (NULL != pstJ)
   {
-    bf__jbuf_kv_str(&stB, DM_TRUE, "mime_type",
-                    ('\0' != pstJ->acMimeHint[0]) ? pstJ->acMimeHint : "application/octet-stream");
     bf__jbuf_kv_str(&stB, DM_TRUE, "file_name", pstJ->acFileName);
     bf__jbuf_kv_i64(&stB, DM_TRUE, "size_bytes", pstJ->i64SizeBytes);
     if ('\0' != pstJ->acSha256[0])
@@ -848,6 +758,70 @@ static void bf__emit_preview_token_ex(dm_in const bf_tool_preview_token_st *pstT
   }
   bf__jbuf_append(&stB, "}");
   bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+}
+
+static bool_t bf__prev_has_dotdot(dm_in const char *pcPath)
+{
+  const char *pcP = pcPath;
+  while ((NULL != pcP) && ('\0' != *pcP))
+  {
+    const char *pcSeg = pcP;
+    while (('\0' != *pcP) && ('/' != *pcP) && ('\\' != *pcP))
+      pcP++;
+    if ((2 == (pcP - pcSeg)) && ('.' == pcSeg[0]) && ('.' == pcSeg[1]))
+      return DM_TRUE;
+    if ('\0' != *pcP)
+      pcP++;
+  }
+  return DM_FALSE;
+}
+
+static bool_t bf__prev_is_sha64(dm_in const char *pcSha)
+{
+  size_t uI = 0u;
+  if (NULL == pcSha)
+    return DM_FALSE;
+  for (uI = 0u; uI < 64u; uI++)
+    if (0 == isxdigit((unsigned char)pcSha[uI]))
+      return DM_FALSE;
+  return ('\0' == pcSha[64u]) ? DM_TRUE : DM_FALSE;
+}
+
+static const char *bf__prev_resolve_local_path(dm_in const char *pcPath, dm_in const char *pcSha,
+                                               dm_out char *pcBuf, dm_in size_t uCap)
+{
+  bool_t bAbs = DM_FALSE;
+  int iN = 0;
+
+  if ((NULL == pcPath) || ('\0' == pcPath[0]) || ('\0' == g_stLocalRpc.acDataDir[0]))
+    return pcPath;
+  bAbs = (('/' == pcPath[0]) || ('\\' == pcPath[0]) ||
+          ((0 != isalpha((unsigned char)pcPath[0])) && (':' == pcPath[1])))
+             ? DM_TRUE
+             : DM_FALSE;
+  if (DM_TRUE == bAbs)
+    return pcPath;
+  if (DM_TRUE == bf__prev_has_dotdot(pcPath))
+    return NULL;
+  if (DM_TRUE == bf__prev_is_sha64(pcSha))
+  {
+    iN = snprintf(pcBuf, uCap, "%s/files/blobs/sha256/%.2s/%.2s/%s", g_stLocalRpc.acDataDir, pcSha,
+                  pcSha + 2u, pcSha);
+    if ((iN > 0) && ((size_t)iN < uCap))
+    {
+      dm_fs_st stFs;
+      bool_t bReg = DM_FALSE;
+      memset(&stFs, 0, sizeof(stFs));
+      if ((0 == dm_fs_stat(NULL, &stFs, pcBuf, NULL)) &&
+          (0100000u == ((uint64)dm_fs_get_statbuf(&stFs)->st_mode & 0170000u)))
+        bReg = DM_TRUE;
+      dm_fs_req_cleanup(&stFs);
+      if (DM_TRUE == bReg)
+        return pcBuf;
+    }
+  }
+  iN = snprintf(pcBuf, uCap, "%s/%s", g_stLocalRpc.acDataDir, pcPath);
+  return ((iN > 0) && ((size_t)iN < uCap)) ? pcBuf : NULL;
 }
 
 void bf__prev_mint_local_and_emit(dm_in int64 i64ProjID, dm_in const char *pcPath,
@@ -858,10 +832,19 @@ void bf__prev_mint_local_and_emit(dm_in int64 i64ProjID, dm_in const char *pcPat
 {
   bf_tool_preview_issue_opt_st stOpt = {0};
   bf_tool_preview_token_st stTok = {0};
+  char acAbs[1024];
+  const char *pcUsePath = NULL;
   bf_jbuf_st stB;
   int iRc = DM_OK;
+  pcUsePath = bf__prev_resolve_local_path(pcPath, pcSha, acAbs, sizeof(acAbs));
+  if ((NULL == pcUsePath) && (NULL != pcPath) && ('\0' != pcPath[0]))
+  {
+    if (NULL != pfDone)
+      bf__rpc_emit_err(pfDone, pvUser, BF_TOOL_E_PATH_ESCAPE, "failed to mint local preview token");
+    return;
+  }
   stOpt.i64ProjID = i64ProjID;
-  stOpt.pcFilePath = pcPath;
+  stOpt.pcFilePath = pcUsePath;
   stOpt.pcMimeHintOpt = pcMime;
   stOpt.pcFileNameOpt = pcName;
   stOpt.i64TtlMsOpt = i64TtlMs;
@@ -874,14 +857,24 @@ void bf__prev_mint_local_and_emit(dm_in int64 i64ProjID, dm_in const char *pcPat
       bf__rpc_emit_err(pfDone, pvUser, iRc, "failed to mint local preview token");
     return;
   }
-  bf__jbuf_init(&stB, 384u);
+  bf_tool_media_meta_st stMeta;
+  bf_biz_tool_fill_media_meta(((NULL != pcName) && ('\0' != pcName[0])) ? pcName : pcUsePath,
+                              pcMime, stTok.acToken, g_stLocalRpc.acLocalDeviceID, NULL, DM_TRUE,
+                              &stMeta);
+  bf__jbuf_init(&stB, 512u);
   bf__jbuf_append(&stB, "{");
-  bf__jbuf_kv_str(&stB, DM_FALSE, "token", stTok.acToken);
+  bf__jbuf_kv_str(&stB, DM_FALSE, "mode", "file");
+  bf__jbuf_kv_str(&stB, DM_TRUE, "token", stTok.acToken);
   bf__jbuf_kv_str(&stB, DM_TRUE, "url", stTok.acUrl);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "preview_url", stMeta.acPreviewUrl);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "thumb_url", stMeta.acThumbUrl);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "is_local", stMeta.bIsLocal);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "can_inline_preview", stMeta.bCanInlinePreview);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "mime_type", stMeta.acMimeType);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "file_ext", stMeta.acFileExt);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "source_device_id", stMeta.acSourceDeviceID);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "ttl_ms", stTok.i64TtlMs);
   bf__jbuf_kv_u64(&stB, DM_TRUE, "max_uses", (uint64)stTok.u32MaxUses);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "mime_type",
-                  ((NULL != pcMime) && ('\0' != pcMime[0])) ? pcMime : "application/octet-stream");
   bf__jbuf_kv_str(&stB, DM_TRUE, "file_name", (NULL != pcName) ? pcName : "");
   bf__jbuf_kv_i64(&stB, DM_TRUE, "size_bytes", i64Size);
   if ((NULL != pcSha) && ('\0' != pcSha[0]))
@@ -893,6 +886,79 @@ void bf__prev_mint_local_and_emit(dm_in int64 i64ProjID, dm_in const char *pcPat
     bf__jbuf_fini(&stB);
 }
 
+static void bf__prev_write_stage_json(dm_io bf_jbuf_st *pstB, dm_in int64 i64AttachID,
+                                      dm_in int64 i64ProjID, dm_in int64 i64BotID,
+                                      dm_in int64 i64ConvID, dm_in const char *pcProjUidOpt,
+                                      dm_in const char *pcBotUidOpt, dm_in const char *pcFilePath,
+                                      dm_in const char *pcSha256)
+{
+  char acPUid[BF_WS_UID_CAP] = {0}, acBUid[BF_CHAT_UID_CAP] = {0};
+  if ((NULL != pcProjUidOpt) && ('\0' != pcProjUidOpt[0]))
+    bf_str_copy(acPUid, sizeof(acPUid), pcProjUidOpt);
+  else if (i64ProjID > 0)
+    (void)bf_ws_proj_get_uid_cached(i64ProjID, acPUid, sizeof(acPUid));
+  if ((NULL != pcBotUidOpt) && ('\0' != pcBotUidOpt[0]))
+    bf_str_copy(acBUid, sizeof(acBUid), pcBotUidOpt);
+  else if (i64BotID > 0)
+    (void)bf_chat_bot_get_uid_cached(i64BotID, acBUid, sizeof(acBUid));
+  bf__jbuf_init(pstB, 512u);
+  bf__jbuf_append(pstB, "{\"_stage_blob\":true");
+  if (i64AttachID > 0)
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "attach_id", i64AttachID);
+  if (i64ProjID > 0)
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "proj_id", i64ProjID);
+  if (i64BotID > 0)
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "bot_id", i64BotID);
+  if (i64ConvID > 0)
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "conv_id", i64ConvID);
+  if ('\0' != acPUid[0])
+    bf__jbuf_kv_str(pstB, DM_TRUE, "proj_uid", acPUid);
+  if ('\0' != acBUid[0])
+    bf__jbuf_kv_str(pstB, DM_TRUE, "bot_uid", acBUid);
+  if ((NULL != pcFilePath) && ('\0' != pcFilePath[0]))
+    bf__jbuf_kv_str(pstB, DM_TRUE, "file_path", pcFilePath);
+  if ((NULL != pcSha256) && ('\0' != pcSha256[0]))
+    bf__jbuf_kv_str(pstB, DM_TRUE, "sha256", pcSha256);
+  bf__jbuf_append(pstB, "}");
+}
+
+static char *bf__prev_build_stage_req_json(dm_in const bf__prev_tok_job_st *pstJ,
+                                           dm_out size_t *puLenOut)
+{
+  bf_jbuf_st stB;
+  char *pcOut = NULL;
+  bf__prev_write_stage_json(&stB, pstJ->i64AttachID, pstJ->i64ProjID, pstJ->i64BotID,
+                            pstJ->i64ConvID, pstJ->acProjUid, pstJ->acBotUid, pstJ->acFilePath,
+                            pstJ->acSha256);
+  if ((NULL != stB.pcBuf) && (stB.uLen > 0u) &&
+      (NULL != (pcOut = (char *)dm_malloc_tag(stB.uLen + 1u, BF_RPC_MEM_TAG))))
+  {
+    memcpy(pcOut, stB.pcBuf, stB.uLen + 1u);
+    *puLenOut = stB.uLen;
+  }
+  bf__jbuf_fini(&stB);
+  return pcOut;
+}
+
+static bool_t bf__prev_try_fallback_proxy(dm_io bf__prev_tok_job_st *pstJ, dm_in int64 i64Proj)
+{
+  int iProxyRc = DM_OK;
+  char *pcReb = NULL;
+  size_t uRebLen = 0u;
+  if ((DM_FALSE != pstJ->bStageBlob) || (0u != (pstJ->u32Role & DM_ROLE_PEER)) ||
+      (NULL == pstJ->pcRawReqJson))
+    return DM_FALSE;
+  if (NULL != (pcReb = bf__prev_build_stage_req_json(pstJ, &uRebLen)))
+  {
+    dm_free_tag(pstJ->pcRawReqJson);
+    pstJ->pcRawReqJson = pcReb;
+    pstJ->uRawReqLen = uRebLen;
+  }
+  return bf__rpc_proxy_tool_preview_fallback(
+      pstJ->acTargetDev, pstJ->pcRawReqJson, pstJ->uRawReqLen, i64Proj, pstJ->i64TtlMs,
+      pstJ->u32MaxUses, pstJ->pfDone, pstJ->pvUser, &iProxyRc);
+}
+
 bool_t bf__rpc_try_proxy_tool_preview_token(dm_in uint32 u32Role, dm_in const char *pcReqJson,
                                             dm_in size_t uReqLen,
                                             dm_in const dm_json_val_t *pstRoot,
@@ -900,6 +966,7 @@ bool_t bf__rpc_try_proxy_tool_preview_token(dm_in uint32 u32Role, dm_in const ch
                                             dm_out int *piRcOut)
 {
   const char *pcDev = NULL;
+  int64 i64ProjID = 0;
   bf_jbuf_st stB;
   bool_t bOk = DM_FALSE;
   (void)pcReqJson;
@@ -912,38 +979,40 @@ bool_t bf__rpc_try_proxy_tool_preview_token(dm_in uint32 u32Role, dm_in const ch
   if (('\0' == pcDev[0]) || (0 == strcmp(pcDev, "local")) ||
       (0 == strcmp(pcDev, g_stLocalRpc.acLocalDeviceID)))
     return DM_FALSE;
-  bf__jbuf_init(&stB, 512u);
-  bf__jbuf_append(&stB, "{\"_stage_blob\":true");
-  if (dm_json_int(pstRoot, "/attach_id", 0) > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "attach_id", dm_json_int(pstRoot, "/attach_id", 0));
-  if (dm_json_int(pstRoot, "/proj_id", 0) > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "proj_id", dm_json_int(pstRoot, "/proj_id", 0));
-  if (dm_json_int(pstRoot, "/bot_id", 0) > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", dm_json_int(pstRoot, "/bot_id", 0));
-  if (dm_json_int(pstRoot, "/conv_id", 0) > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "conv_id", dm_json_int(pstRoot, "/conv_id", 0));
-  if ('\0' != dm_json_str(pstRoot, "/file_path", "")[0])
-    bf__jbuf_kv_str(&stB, DM_TRUE, "file_path", dm_json_str(pstRoot, "/file_path", ""));
-  if ('\0' != dm_json_str(pstRoot, "/sha256", "")[0])
-    bf__jbuf_kv_str(&stB, DM_TRUE, "sha256", dm_json_str(pstRoot, "/sha256", ""));
-  bf__jbuf_append(&stB, "}");
+  i64ProjID = dm_json_int(pstRoot, "/proj_id", 0);
+  {
+    int64 i64Bot = dm_json_int(pstRoot, "/bot_id", 0),
+          i64Conv = dm_json_int(pstRoot, "/conv_id", 0);
+    const char *pcPU = dm_json_str(pstRoot, "/proj_uid", ""),
+               *pcBU = dm_json_str(pstRoot, "/bot_uid", "");
+    const char *pcFP = bf__rpc_preview_extract_file_path(pstRoot);
+    char acNormFP[1024];
+    if ((i64ProjID <= 0) && ('\0' == pcPU[0]) && (i64Bot <= 0) && ('\0' == pcBU[0]) &&
+        (i64Conv > 0))
+      return DM_FALSE;
+    if ('\0' != pcFP[0])
+    {
+      int iNormRc = bf_biz_tool_normalize_file_uri(pcFP, acNormFP, sizeof(acNormFP));
+      if (DM_OK != iNormRc)
+      {
+        bf__rpc_emit_err(pfDone, pvUser, iNormRc, "invalid or rejected file URI");
+        *piRcOut = iNormRc;
+        return DM_TRUE;
+      }
+      pcFP = acNormFP;
+    }
+    bf__prev_write_stage_json(&stB, dm_json_int(pstRoot, "/attach_id", 0), i64ProjID, i64Bot,
+                              i64Conv, pcPU, pcBU, pcFP, dm_json_str(pstRoot, "/sha256", ""));
+  }
   bOk = bf__rpc_proxy_tool_preview_fallback(
-      pcDev, stB.pcBuf, stB.uLen, dm_json_int(pstRoot, "/proj_id", 0),
-      dm_json_int(pstRoot, "/ttl_ms", 0), (uint32)dm_json_u64(pstRoot, "/max_uses", 0u), pfDone,
-      pvUser, piRcOut);
+      pcDev, stB.pcBuf, stB.uLen, i64ProjID, dm_json_int(pstRoot, "/ttl_ms", 0),
+      (uint32)dm_json_u64(pstRoot, "/max_uses", 0u), pfDone, pvUser, piRcOut);
   bf__jbuf_fini(&stB);
   return bOk;
 }
 
-static int bf__prev_stage_blob_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
-{
-  bf__prev_tok_job_st *pstJ = (bf__prev_tok_job_st *)pvUser;
-  return blob_index_ensure_local_file_db(
-      pstDb, pstJ->acResolvedPath, ('\0' != pstJ->acSha256[0]) ? pstJ->acSha256 : NULL,
-      pstJ->acMimeHint, g_stLocalRpc.acLocalDeviceID, pstJ->acSha256, sizeof(pstJ->acSha256));
-}
-
-static void bf__prev_stage_blob_done(dm_in int iRc, dm_io void *pvUser)
+static void bf__prev_stage_blob_done(dm_in int iRc, dm_in const char *pcSha256Hex,
+                                     dm_io void *pvUser)
 {
   bf__prev_tok_job_st *pstJ = (bf__prev_tok_job_st *)pvUser;
   bf_jbuf_st stB;
@@ -955,6 +1024,8 @@ static void bf__prev_stage_blob_done(dm_in int iRc, dm_io void *pvUser)
     bf__prev_tok_job_free(pstJ);
     return;
   }
+  if ((NULL != pcSha256Hex) && ('\0' != pcSha256Hex[0]))
+    bf_str_copy(pstJ->acSha256, sizeof(pstJ->acSha256), pcSha256Hex);
   bf__jbuf_init(&stB, 320u);
   bf__jbuf_append(&stB, "{");
   bf__jbuf_kv_bool(&stB, DM_FALSE, "staged", DM_TRUE);
@@ -992,6 +1063,8 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
     bf_str_copy(acProjUid, sizeof(acProjUid), pcProjUidOpt);
   else if (i64EffProj > 0)
     (void)bf_ws_proj_get_uid_cached(i64EffProj, acProjUid, sizeof(acProjUid));
+  if (('\0' == pstJ->acProjUid[0]) && ('\0' != acProjUid[0]))
+    bf_str_copy(pstJ->acProjUid, sizeof(pstJ->acProjUid), acProjUid);
   if ('\0' != acProjUid[0])
   {
     memset(acProjDir, 0, sizeof(acProjDir));
@@ -1014,7 +1087,12 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
     bf_str_copy(pstJ->acFileName, sizeof(pstJ->acFileName),
                 bf__prev_path_basename(pstJ->acFilePath));
   if (('\0' == pstJ->acMimeHint[0]) && ('\0' != pstJ->acFileName[0]))
-    bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint), bf__prev_guess_mime(pstJ->acFileName));
+  {
+    bf_tool_media_meta_st stHint;
+    bf_biz_tool_fill_media_meta(pstJ->acFileName, NULL, NULL, g_stLocalRpc.acLocalDeviceID, NULL,
+                                DM_TRUE, &stHint);
+    bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint), stHint.acMimeType);
+  }
 
   memset(&stOpt, 0, sizeof(stOpt));
   memset(&stTok, 0, sizeof(stTok));
@@ -1054,24 +1132,23 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
 
   if (DM_OK != iRc)
   {
-    if (BF_TOOL_E_PATH_ESCAPE == iRc)
+    if (((DM_NOT_FOUND == iRc) ||
+         ((BF_TOOL_E_PATH_ESCAPE == iRc) && (DM_FALSE == pstJ->bStageBlob) &&
+          ('\0' != pstJ->acTargetDev[0]) && (0 != strcmp(pstJ->acTargetDev, "local")) &&
+          (0 != strcmp(pstJ->acTargetDev, g_stLocalRpc.acLocalDeviceID)) &&
+          (DM_TRUE == bf_svc_sync_has_authed_peer(pstJ->acTargetDev)))) &&
+        (DM_TRUE == bf__prev_try_fallback_proxy(pstJ, i64EffProj)))
     {
+      bf__prev_tok_job_free(pstJ);
+      return;
+    }
+    if (BF_TOOL_E_PATH_ESCAPE == iRc)
       BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "PREVIEW_PATH_DENY", .i32Rc = iRc}),
                   "proj=%lld path=%s", (long long)i64EffProj, pstJ->acFilePath);
-    }
-    else if ((DM_NOT_FOUND == iRc) && (DM_FALSE == pstJ->bStageBlob) &&
-             (0u == (pstJ->u32Role & DM_ROLE_PEER)) && (NULL != pstJ->pcRawReqJson))
-    {
-      int iProxyRc = DM_OK;
-      if (DM_TRUE == bf__rpc_proxy_tool_preview_fallback(
-                         pstJ->acTargetDev, pstJ->pcRawReqJson, pstJ->uRawReqLen, i64EffProj,
-                         pstJ->i64TtlMs, pstJ->u32MaxUses, pstJ->pfDone, pstJ->pvUser, &iProxyRc))
-      {
-        bf__prev_tok_job_free(pstJ);
-        return;
-      }
-    }
-    bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iRc, NULL);
+    bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iRc,
+                     (BF_TOOL_E_PATH_ESCAPE == iRc) ? "path outside authorized workspace roots"
+                     : (DM_NOT_FOUND == iRc)        ? "file not found"
+                                                    : NULL);
     bf__prev_tok_job_free(pstJ);
     return;
   }
@@ -1081,9 +1158,13 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
     bf_str_copy(pstJ->acFileName, sizeof(pstJ->acFileName),
                 bf__prev_path_basename(pstJ->acResolvedPath));
   if (('\0' == pstJ->acMimeHint[0]) || (0 == strcmp(pstJ->acMimeHint, "application/octet-stream")))
-    bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint),
-                bf__prev_guess_mime(('\0' != pstJ->acFileName[0]) ? pstJ->acFileName
-                                                                  : pstJ->acResolvedPath));
+  {
+    bf_tool_media_meta_st stHint;
+    bf_biz_tool_fill_media_meta(('\0' != pstJ->acFileName[0]) ? pstJ->acFileName
+                                                              : pstJ->acResolvedPath,
+                                NULL, NULL, g_stLocalRpc.acLocalDeviceID, NULL, DM_TRUE, &stHint);
+    bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint), stHint.acMimeType);
+  }
 
   if (DM_TRUE == pstJ->bStageBlob)
   {
@@ -1093,7 +1174,9 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
       bf__prev_tok_job_free(pstJ);
       return;
     }
-    iRc = dm_db_submit(bf__prev_stage_blob_db_job, bf__prev_stage_blob_done, pstJ);
+    iRc = bf_biz_tool_preview_stage_blob_async(
+        pstJ->acResolvedPath, ('\0' != pstJ->acSha256[0]) ? pstJ->acSha256 : NULL, pstJ->acMimeHint,
+        g_stLocalRpc.acLocalDeviceID, bf__prev_stage_blob_done, pstJ);
     if (DM_OK != iRc)
     {
       bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iRc, "failed to schedule blob stage");
@@ -1104,70 +1187,6 @@ static void bf__prev_finalize_with_roots(dm_io bf__prev_tok_job_st *pstJ,
 
   bf__emit_preview_token_ex(&stTok, pstJ, pstJ->pfDone, pstJ->pvUser);
   bf__prev_tok_job_free(pstJ);
-}
-
-static int bf__prev_tok_attach_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
-{
-  bf__prev_tok_job_st *pstJ = (bf__prev_tok_job_st *)pvUser;
-  int iAttachRc = DM_OK;
-
-  if (pstJ->i64AttachID > 0)
-  {
-    iAttachRc = bf_biz_tool_attach_get_by_id_db(pstDb, pstJ->i64AttachID, &pstJ->stAttach);
-    if (DM_OK == iAttachRc)
-    {
-      if ((pstJ->i64ProjID > 0) && (pstJ->stAttach.i64ProjID > 0) &&
-          (pstJ->stAttach.i64ProjID != pstJ->i64ProjID))
-        return DM_PERM;
-      if ('\0' == pstJ->acFilePath[0])
-        bf_str_copy(pstJ->acFilePath, sizeof(pstJ->acFilePath), pstJ->stAttach.acFilePath);
-      if (pstJ->i64ProjID <= 0)
-        pstJ->i64ProjID = pstJ->stAttach.i64ProjID;
-      if (('\0' == pstJ->acSha256[0]) && ('\0' != pstJ->stAttach.acSha256[0]))
-        bf_str_copy(pstJ->acSha256, sizeof(pstJ->acSha256), pstJ->stAttach.acSha256);
-      if (('\0' == pstJ->acMimeHint[0]) && ('\0' != pstJ->stAttach.acMimeType[0]))
-        bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint), pstJ->stAttach.acMimeType);
-      if (('\0' == pstJ->acFileName[0]) && ('\0' != pstJ->stAttach.acFilePath[0]))
-        bf_str_copy(pstJ->acFileName, sizeof(pstJ->acFileName),
-                    bf__prev_path_basename(pstJ->stAttach.acFilePath));
-    }
-  }
-  if ((pstJ->i64ProjID <= 0) && (pstJ->i64ConvID > 0))
-  {
-    int64 i64ConvProj = bf_chat_conv_get_proj_id_db(pstDb, pstJ->i64ConvID);
-    if (i64ConvProj > 0)
-      pstJ->i64ProjID = i64ConvProj;
-  }
-  if (pstJ->i64BotID > 0)
-    (void)bf_chat_bot_get_uid_db(pstDb, pstJ->i64BotID, pstJ->acBotUid, sizeof(pstJ->acBotUid));
-  if ((pstJ->i64ProjID > 0) && (pstJ->i64BotID <= 0))
-  {
-    (void)bf_chat_list_scope_bots_db(pstDb, pstJ->i64ProjID, pstJ->i64ConvID, pstJ->ai64ScopeBots,
-                                     pstJ->aacScopeBotUids, BF_PREV_SCOPE_BOTS_MAX,
-                                     &pstJ->u32ScopeBotCnt);
-  }
-  if (('\0' == pstJ->acSha256[0]) && ('\0' != pstJ->acFilePath[0]))
-  {
-    (void)bf_biz_tool_attach_find_sha_by_path_db(pstDb, pstJ->acFilePath, pstJ->acSha256,
-                                                 sizeof(pstJ->acSha256));
-  }
-  if ('\0' != pstJ->acSha256[0])
-  {
-    char acBlobMime[96];
-    memset(acBlobMime, 0, sizeof(acBlobMime));
-    (void)blob_index_resolve_local_path_db(pstDb, pstJ->acSha256, pstJ->acBlobFallbackPath,
-                                           sizeof(pstJ->acBlobFallbackPath), acBlobMime,
-                                           sizeof(acBlobMime));
-    if ((('\0' == pstJ->acMimeHint[0]) ||
-         (0 == strcmp(pstJ->acMimeHint, "application/octet-stream"))) &&
-        ('\0' != acBlobMime[0]) && (0 != strcmp(acBlobMime, "application/octet-stream")))
-    {
-      bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint), acBlobMime);
-    }
-  }
-  if (('\0' != pstJ->acFilePath[0]) || ('\0' != pstJ->acBlobFallbackPath[0]))
-    return DM_OK;
-  return (DM_OK != iAttachRc) ? iAttachRc : DM_NOT_FOUND;
 }
 
 static void bf__prev_tok_attach_proj_resolved(dm_in int iRc, dm_in const bf_proj_st *pstProj,
@@ -1186,26 +1205,46 @@ static void bf__prev_tok_attach_proj_resolved(dm_in int iRc, dm_in const bf_proj
   bf__prev_finalize_with_roots(pstJ, pcWork, pcUid);
 }
 
-static void bf__prev_tok_attach_done(dm_in int iRc, dm_io void *pvUser)
+static void bf__prev_tok_attach_done(dm_in int iRc,
+                                     dm_in const bf_tool_preview_resolve_res_st *pstRes,
+                                     dm_io void *pvUser)
 {
   bf__prev_tok_job_st *pstJ = (bf__prev_tok_job_st *)pvUser;
   char acProjUid[BF_WS_UID_CAP];
   int64 i64EffProj = 0;
+  uint32 u32I = 0u;
   if (NULL == pstJ)
     return;
+  if (NULL != pstRes)
+  {
+    pstJ->i64ProjID = pstRes->i64ProjID;
+    pstJ->i64BotID = pstRes->i64BotID;
+    bf_str_copy(pstJ->acFilePath, sizeof(pstJ->acFilePath), pstRes->acFilePath);
+    bf_str_copy(pstJ->acSha256, sizeof(pstJ->acSha256), pstRes->acSha256);
+    bf_str_copy(pstJ->acBlobFallbackPath, sizeof(pstJ->acBlobFallbackPath),
+                pstRes->acBlobFallbackPath);
+    bf_str_copy(pstJ->acMimeHint, sizeof(pstJ->acMimeHint), pstRes->acMimeHint);
+    bf_str_copy(pstJ->acFileName, sizeof(pstJ->acFileName), pstRes->acFileName);
+    bf_str_copy(pstJ->acBotUid, sizeof(pstJ->acBotUid), pstRes->acBotUid);
+    pstJ->u32ScopeBotCnt = (pstRes->u32ScopeBotCnt <= BF_PREV_SCOPE_BOTS_MAX)
+                               ? pstRes->u32ScopeBotCnt
+                               : BF_PREV_SCOPE_BOTS_MAX;
+    for (u32I = 0u; u32I < pstJ->u32ScopeBotCnt; u32I++)
+    {
+      pstJ->ai64ScopeBots[u32I] = pstRes->ai64ScopeBots[u32I];
+      bf_str_copy(pstJ->aacScopeBotUids[u32I], sizeof(pstJ->aacScopeBotUids[u32I]),
+                  pstRes->aacScopeBotUids[u32I]);
+    }
+    pstJ->stAttach = pstRes->stAttach;
+  }
   if (DM_OK != iRc)
   {
-    if ((DM_NOT_FOUND == iRc) && (DM_FALSE == pstJ->bStageBlob) &&
-        (0u == (pstJ->u32Role & DM_ROLE_PEER)) && (NULL != pstJ->pcRawReqJson))
+    if ((pstJ->i64ProjID > 0) && ('\0' == pstJ->acProjUid[0]))
+      (void)bf_ws_proj_get_uid_cached(pstJ->i64ProjID, pstJ->acProjUid, sizeof(pstJ->acProjUid));
+    if ((DM_NOT_FOUND == iRc) && (DM_TRUE == bf__prev_try_fallback_proxy(pstJ, pstJ->i64ProjID)))
     {
-      int iProxyRc = DM_OK;
-      if (DM_TRUE == bf__rpc_proxy_tool_preview_fallback(
-                         pstJ->acTargetDev, pstJ->pcRawReqJson, pstJ->uRawReqLen, pstJ->i64ProjID,
-                         pstJ->i64TtlMs, pstJ->u32MaxUses, pstJ->pfDone, pstJ->pvUser, &iProxyRc))
-      {
-        bf__prev_tok_job_free(pstJ);
-        return;
-      }
+      bf__prev_tok_job_free(pstJ);
+      return;
     }
     bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iRc, "attachment not found");
     bf__prev_tok_job_free(pstJ);
@@ -1213,7 +1252,9 @@ static void bf__prev_tok_attach_done(dm_in int iRc, dm_io void *pvUser)
   }
   i64EffProj = (pstJ->i64ProjID > 0) ? pstJ->i64ProjID : pstJ->stAttach.i64ProjID;
   memset(acProjUid, 0, sizeof(acProjUid));
-  if ((i64EffProj > 0) &&
+  if ('\0' != pstJ->acProjUid[0])
+    bf_str_copy(acProjUid, sizeof(acProjUid), pstJ->acProjUid);
+  if ((i64EffProj > 0) && ('\0' == acProjUid[0]) &&
       (DM_FALSE == bf_ws_proj_get_uid_cached(i64EffProj, acProjUid, sizeof(acProjUid))))
   {
     if (DM_OK == bf_ws_proj_get(i64EffProj, NULL, g_stLocalRpc.acLocalDeviceID,
@@ -1222,41 +1263,50 @@ static void bf__prev_tok_attach_done(dm_in int iRc, dm_io void *pvUser)
       return;
     }
   }
-  bf__prev_finalize_with_roots(pstJ, NULL, acProjUid);
+  bf__prev_finalize_with_roots(
+      pstJ, ('\0' != pstJ->acStageWorkDir[0]) ? pstJ->acStageWorkDir : NULL, acProjUid);
 }
 
-static char *bf__prev_build_stage_req_json(dm_in const bf__prev_tok_job_st *pstJ,
-                                           dm_out size_t *puLenOut)
+static int bf__prev_submit_resolve_attach(dm_io bf__prev_tok_job_st *pstJ)
 {
-  bf_jbuf_st stB;
-  char *pcOut = NULL;
-  bf__jbuf_init(&stB, 512u);
-  bf__jbuf_append(&stB, "{");
-  bf__jbuf_kv_bool(&stB, DM_FALSE, "_stage_blob", DM_TRUE);
-  if (pstJ->i64AttachID > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "attach_id", pstJ->i64AttachID);
-  if (pstJ->i64ProjID > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "proj_id", pstJ->i64ProjID);
-  if (pstJ->i64BotID > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", pstJ->i64BotID);
-  if (pstJ->i64ConvID > 0)
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "conv_id", pstJ->i64ConvID);
-  if ('\0' != pstJ->acFilePath[0])
-    bf__jbuf_kv_str(&stB, DM_TRUE, "file_path", pstJ->acFilePath);
-  if ('\0' != pstJ->acSha256[0])
-    bf__jbuf_kv_str(&stB, DM_TRUE, "sha256", pstJ->acSha256);
-  bf__jbuf_append(&stB, "}");
-  if ((NULL != stB.pcBuf) && (stB.uLen > 0u))
+  bf_tool_preview_resolve_req_st stReq;
+  memset(&stReq, 0, sizeof(stReq));
+  stReq.bStageBlob = pstJ->bStageBlob;
+  stReq.i64AttachID = pstJ->i64AttachID;
+  stReq.i64ProjID = pstJ->i64ProjID;
+  stReq.i64BotID = pstJ->i64BotID;
+  stReq.i64ConvID = pstJ->i64ConvID;
+  bf_str_copy(stReq.acFilePath, sizeof(stReq.acFilePath), pstJ->acFilePath);
+  bf_str_copy(stReq.acSha256, sizeof(stReq.acSha256), pstJ->acSha256);
+  bf_str_copy(stReq.acMimeHint, sizeof(stReq.acMimeHint), pstJ->acMimeHint);
+  bf_str_copy(stReq.acFileName, sizeof(stReq.acFileName), pstJ->acFileName);
+  bf_str_copy(stReq.acProjUid, sizeof(stReq.acProjUid), pstJ->acProjUid);
+  bf_str_copy(stReq.acBotUid, sizeof(stReq.acBotUid), pstJ->acBotUid);
+  return bf_biz_tool_preview_resolve_attach_async(&stReq, bf__prev_tok_attach_done, pstJ);
+}
+
+static void bf__prev_stage_proj_resolved(dm_in int iRc, dm_in const bf_proj_st *pstProj,
+                                         dm_io void *pvUser)
+{
+  bf__prev_tok_job_st *pstJ = (bf__prev_tok_job_st *)pvUser;
+  if (NULL == pstJ)
+    return;
+  if ((DM_OK != iRc) || (NULL == pstProj) || (pstProj->i64ID <= 0))
   {
-    pcOut = (char *)dm_malloc_tag(stB.uLen + 1u, BF_RPC_MEM_TAG);
-    if (NULL != pcOut)
-    {
-      memcpy(pcOut, stB.pcBuf, stB.uLen + 1u);
-      *puLenOut = stB.uLen;
-    }
+    bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, DM_NOT_FOUND, "peer project uid not found");
+    bf__prev_tok_job_free(pstJ);
+    return;
   }
-  bf__jbuf_fini(&stB);
-  return pcOut;
+  pstJ->i64ProjID = pstProj->i64ID;
+  bf_str_copy(pstJ->acStageWorkDir, sizeof(pstJ->acStageWorkDir), pstProj->acLocalWorkDir);
+  if ('\0' == pstJ->acBotUid[0])
+    pstJ->i64BotID = 0;
+  iRc = bf__prev_submit_resolve_attach(pstJ);
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iRc, "failed to resolve preview token");
+    bf__prev_tok_job_free(pstJ);
+  }
 }
 
 int bf__rpc_handle_tool_preview_token(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
@@ -1264,11 +1314,18 @@ int bf__rpc_handle_tool_preview_token(dm_in uint32 u32Role, dm_in const dm_json_
 {
   bf__prev_tok_job_st *pstJ = NULL;
   int64 i64AttachID = dm_json_int(pstRoot, "/attach_id", 0);
-  const char *pcFilePath = dm_json_str(pstRoot, "/file_path", "");
+  const char *pcFilePath = NULL;
   const char *pcSha256 = dm_json_str(pstRoot, "/sha256", "");
   const char *pcDev = dm_json_str(pstRoot, "/device_id", "");
   bool_t bStageReq = dm_json_bool(pstRoot, "/_stage_blob", DM_FALSE);
+  char acNormPath[1024];
   int iRc = DM_OK;
+
+  if (DM_TRUE == dm_json_bool(pstRoot, "/_lb_proxy", DM_FALSE))
+    return bf__rpc_lb_proxy_handle_peer_rpc(u32Role, pstRoot, pfDone, pvUser);
+  if (DM_TRUE == bf__rpc_lb_proxy_is_loopback_req(pstRoot))
+    return bf__rpc_lb_proxy_mint_rpc(u32Role, pstRoot, pfDone, pvUser);
+  pcFilePath = bf__rpc_preview_extract_file_path(pstRoot);
 
   if (i64AttachID <= 0)
   {
@@ -1286,6 +1343,17 @@ int bf__rpc_handle_tool_preview_token(dm_in uint32 u32Role, dm_in const dm_json_
     bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "attach_id, file_path, or sha256 required");
     return DM_INVALID;
   }
+  memset(acNormPath, 0, sizeof(acNormPath));
+  if ('\0' != pcFilePath[0])
+  {
+    iRc = bf_biz_tool_normalize_file_uri(pcFilePath, acNormPath, sizeof(acNormPath));
+    if (DM_OK != iRc)
+    {
+      bf__rpc_emit_err(pfDone, pvUser, iRc, "invalid or rejected file URI");
+      return iRc;
+    }
+    pcFilePath = acNormPath;
+  }
 
   pstJ = (bf__prev_tok_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), BF_RPC_MEM_TAG);
   if (NULL == pstJ)
@@ -1298,7 +1366,9 @@ int bf__rpc_handle_tool_preview_token(dm_in uint32 u32Role, dm_in const dm_json_
   pstJ->i64AttachID = i64AttachID;
   pstJ->i64ProjID = dm_json_int(pstRoot, "/proj_id", 0);
   pstJ->i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
-  pstJ->i64ConvID = dm_json_int(pstRoot, "/conv_id", 0);
+  pstJ->i64ConvID = (DM_TRUE == bStageReq) ? 0 : dm_json_int(pstRoot, "/conv_id", 0);
+  bf_str_copy(pstJ->acProjUid, sizeof(pstJ->acProjUid), dm_json_str(pstRoot, "/proj_uid", ""));
+  bf_str_copy(pstJ->acBotUid, sizeof(pstJ->acBotUid), dm_json_str(pstRoot, "/bot_uid", ""));
   pstJ->i64TtlMs = dm_json_int(pstRoot, "/ttl_ms", 0);
   pstJ->u32MaxUses = (uint32)dm_json_u64(pstRoot, "/max_uses", 0u);
   bf_str_copy(pstJ->acFilePath, sizeof(pstJ->acFilePath), pcFilePath);
@@ -1313,7 +1383,10 @@ int bf__rpc_handle_tool_preview_token(dm_in uint32 u32Role, dm_in const dm_json_
   if ((DM_FALSE == bStageReq) && (0u == (u32Role & DM_ROLE_PEER)))
     pstJ->pcRawReqJson = bf__prev_build_stage_req_json(pstJ, &pstJ->uRawReqLen);
 
-  iRc = dm_db_submit(bf__prev_tok_attach_db_job, bf__prev_tok_attach_done, pstJ);
+  iRc = ((DM_TRUE == bStageReq) && ('\0' != pstJ->acProjUid[0]))
+            ? bf_ws_proj_get(0, pstJ->acProjUid, g_stLocalRpc.acLocalDeviceID,
+                             bf__prev_stage_proj_resolved, pstJ)
+            : bf__prev_submit_resolve_attach(pstJ);
   if (DM_OK != iRc)
   {
     bf__prev_tok_job_free(pstJ);
@@ -1345,4 +1418,27 @@ void bf__rpc_emit_term_open_err(dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvU
     return;
   }
   bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+}
+
+void bf__rpc_append_display_session_json(dm_io bf_jbuf_st *pstB)
+{
+  char acSession[64] = {0};
+  char acWayland[128] = {0};
+  char acDesktop[128] = {0};
+  size_t uLen = 0u;
+
+  if (NULL == pstB)
+    return;
+  uLen = sizeof(acSession);
+  if (DM_OK != dm_os_getenv("XDG_SESSION_TYPE", acSession, &uLen))
+    acSession[0] = '\0';
+  uLen = sizeof(acWayland);
+  if (DM_OK != dm_os_getenv("WAYLAND_DISPLAY", acWayland, &uLen))
+    acWayland[0] = '\0';
+  uLen = sizeof(acDesktop);
+  if (DM_OK != dm_os_getenv("XDG_CURRENT_DESKTOP", acDesktop, &uLen))
+    acDesktop[0] = '\0';
+  bf__jbuf_kv_str(pstB, DM_TRUE, "xdg_session_type", acSession);
+  bf__jbuf_kv_str(pstB, DM_TRUE, "wayland_display", acWayland);
+  bf__jbuf_kv_str(pstB, DM_TRUE, "xdg_current_desktop", acDesktop);
 }

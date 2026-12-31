@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "用于扫描电脑端配对二维码以安全加入 BotFlow 群组";
+"NSLocalNetworkUsageDescription" = "用于局域网自动发现并连接群组内的电脑主设备";
+"NSMicrophoneUsageDescription" = "用于实时语音输入并将您的语音通过主电脑转写为文字";
+"NSPhotoLibraryUsageDescription" = "用于从系统相册选择图片或文件并发送给 BotFlow 助手";
+"NSFaceIDUsageDescription" = "用于在密码箱代填授权或远程解锁主电脑前验证您的身份";

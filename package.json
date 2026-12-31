@@ -1,0 +1,22 @@
+{
+  "name": "botflow-workspace",
+  "version": "3.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "scripts": {
+    "fe:core:typecheck": "pnpm --filter @botflow/core run typecheck",
+    "fe:core:test": "pnpm --filter @botflow/core run test",
+    "fe:ui:typecheck": "pnpm --filter @botflow/ui run typecheck",
+    "fe:ui:build": "pnpm --filter @botflow/ui run build",
+    "fe:ui:test": "pnpm --filter @botflow/ui run test",
+    "fe:shell:typecheck": "pnpm --filter @botflow/desktop-shell run typecheck",
+    "fe:shell:build": "pnpm --filter @botflow/desktop-shell run build",
+    "fe:shell:test": "pnpm --filter @botflow/desktop-shell run test",
+    "fe:typecheck": "pnpm run fe:core:typecheck && pnpm run fe:ui:typecheck && pnpm run fe:shell:typecheck",
+    "fe:check": "node -e \"const {spawnSync}=require('child_process');const cands=(process.platform==='win32'?[process.env.BOTFLOW_PYTHON,'python','py','python3']:[process.env.BOTFLOW_PYTHON,'python3','python']).filter(Boolean);const args=['tools/check_arch.py','--check-desktop-ui','--strict-fe','--strict-parasite','--strict-skirting'];for(const c of cands){const r=spawnSync(c,args,{stdio:'inherit'});if(!r.error&&r.status!==9009)process.exit(r.status??1);}console.error('No python interpreter found');process.exit(1);\"",
+    "fe:lint": "pnpm run fe:typecheck && pnpm run fe:check",
+    "fe:build": "pnpm run fe:ui:build && pnpm run fe:shell:build",
+    "fe:test": "pnpm run fe:core:test && pnpm run fe:ui:test && pnpm run fe:shell:test"
+  }
+}

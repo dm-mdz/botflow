@@ -13,7 +13,7 @@
 #include "biz/task/bf_biz_task.h"
 #include "biz/voice/bf_biz_voice_asr.h"
 #include "biz/workspace/bf_biz_workspace.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 
 #include <dm/fs_util.h>
@@ -196,48 +196,80 @@ void bf_cluster_resolve_device_identity(dm_in const char *pcDataDir,
 static int bf__clw_bot_get(dm_in int64 i64BotID, dm_out bf_cluster_bot_info_st *pstOut,
                            dm_io void *pvUser)
 {
+  int iRc = DM_OK;
   (void)pvUser;
   memset(pstOut, 0, sizeof(*pstOut));
   pstOut->i64BotID = i64BotID;
-  return bf_chat_bot_get_exec_info(i64BotID, pstOut->acExecDeviceID, sizeof(pstOut->acExecDeviceID),
-                                   &pstOut->i64BindEpoch, pstOut->acVendor,
-                                   sizeof(pstOut->acVendor));
+  iRc =
+      bf_chat_bot_get_exec_info(i64BotID, pstOut->acExecDeviceID, sizeof(pstOut->acExecDeviceID),
+                                &pstOut->i64BindEpoch, pstOut->acVendor, sizeof(pstOut->acVendor));
+  if (DM_OK == iRc)
+    pstOut->bTurnRunning = ((DM_TRUE == bf_chat_bot_has_active_turn(i64BotID)) ||
+                            (bf_cluster_rturn_out_turn_for_bot(i64BotID, NULL) > 0))
+                               ? DM_TRUE
+                               : DM_FALSE;
+  return iRc;
 }
 
 static int bf__clw_bot_commit(dm_in int64 i64BotID, dm_in const char *pcTargetDevID,
                               dm_in bool_t bHasExp, dm_in int64 i64Exp, dm_out int64 *pi64NewEpoch,
                               dm_io void *pvUser)
 {
-  char acCur[BF_CLUSTER_DEV_ID_CAP];
-  char acVen[32];
+  char acCur[BF_CLUSTER_DEV_ID_CAP], acVen[32];
   int64 i64Cur = 0;
   int iRc =
       bf_chat_bot_get_exec_info(i64BotID, acCur, sizeof(acCur), &i64Cur, acVen, sizeof(acVen));
-
   (void)pvUser;
   if (DM_OK != iRc)
-  {
     return iRc;
-  }
   if ((DM_TRUE == bHasExp) && (i64Exp != i64Cur))
-  {
     return BF_CLUSTER_E_STALE_EPOCH;
-  }
   iRc = bf_chat_bot_commit_exec_switch(i64BotID, pcTargetDevID, i64Cur, NULL, NULL);
   if ((DM_OK == iRc) && (NULL != pi64NewEpoch))
-  {
     *pi64NewEpoch = i64Cur + 1;
-  }
   return iRc;
+}
+
+static int bf__clw_bot_commit_async(dm_in int64 i64BotID, dm_in const char *pcTargetDevID,
+                                    dm_in bool_t bHasExp, dm_in int64 i64Exp,
+                                    dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                    dm_io void *pvDoneUser, dm_io void *pvUser)
+{
+  char acCur[BF_CLUSTER_DEV_ID_CAP], acVen[32];
+  int64 i64Cur = 0;
+  int iRc =
+      bf_chat_bot_get_exec_info(i64BotID, acCur, sizeof(acCur), &i64Cur, acVen, sizeof(acVen));
+  (void)pvUser;
+  if (DM_OK != iRc)
+    return iRc;
+  if ((DM_TRUE == bHasExp) && (i64Exp != i64Cur))
+    return BF_CLUSTER_E_STALE_EPOCH;
+  return bf_chat_bot_commit_exec_switch(i64BotID, pcTargetDevID, i64Cur, pfDone, pvDoneUser);
+}
+
+static int bf__clw_bot_mirror_commit(dm_in int64 i64BotID, dm_in const char *pcTargetDevID,
+                                     dm_in int64 i64BindEpoch,
+                                     dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                     dm_io void *pvDoneUser, dm_io void *pvUser)
+{
+  (void)pvUser;
+  if (i64BindEpoch <= 0)
+    return DM_INVALID;
+  return bf_chat_bot_commit_exec_switch(i64BotID, pcTargetDevID, -i64BindEpoch, pfDone, pvDoneUser);
+}
+
+static int bf__clw_flush_sync_all(dm_in bf_cluster_sync_flush_done_fn pfDone,
+                                  dm_io void *pvDoneUser, dm_io void *pvUser)
+{
+  (void)pvUser;
+  return sync_flush_async(NULL, pfDone, pvDoneUser);
 }
 
 static int bf__clw_bot_wake(dm_in int64 i64BotID, dm_out uint32 *pu32Disp, dm_io void *pvUser)
 {
   (void)pvUser;
   if (NULL != pu32Disp)
-  {
     *pu32Disp = 0u;
-  }
   return bf_chat_wake_dispatch_queued(0, i64BotID, NULL, NULL);
 }
 
@@ -322,9 +354,7 @@ static int bf__clw_forward_handover(dm_in const char *pcPrimaryDevID,
   (void)pvUser;
   if ((NULL == pcPrimaryDevID) || ('\0' == pcPrimaryDevID[0]) || (NULL == pcTargetDevID) ||
       ('\0' == pcTargetDevID[0]))
-  {
     return DM_INVALID;
-  }
   if ((bf_svc_sync_transport_port() > 0u) &&
       (DM_FALSE == bf_svc_sync_has_authed_peer(pcPrimaryDevID)))
   {
@@ -334,9 +364,7 @@ static int bf__clw_forward_handover(dm_in const char *pcPrimaryDevID,
   }
   pstDoc = dm_json_mut_new(DM_FALSE);
   if (NULL == pstDoc)
-  {
     return DM_ALLOC;
-  }
   pstObj = dm_json_mut_obj(pstDoc);
   dm_json_mut_set_root(pstDoc, pstObj);
   (void)dm_json_mut_obj_add_str(pstDoc, pstObj, "target_device_id", pcTargetDevID);
@@ -344,9 +372,7 @@ static int bf__clw_forward_handover(dm_in const char *pcPrimaryDevID,
   pcJson = dm_json_write(pstDoc, &uLen);
   dm_json_mut_free(pstDoc);
   if (NULL == pcJson)
-  {
     return DM_ALLOC;
-  }
   iRc = bf_svc_sync_rpc_call_peer_checked(pcPrimaryDevID, BF_CL_RPC_DEV_PRIMARY_HANDOVER, 0u,
                                           pcJson, uLen, BF_CLUSTER_HANDOVER_TMO_MS,
                                           bf__clw_fwd_handover_done, NULL);
@@ -362,9 +388,7 @@ static void bf__clw_on_accept_promote_done(dm_in int iRc, dm_in const char *pcRe
   uint64 u64NewEpoch = 0u;
 
   if (NULL == pstC)
-  {
     return;
-  }
   if ((DM_TRUE != g_stCluster.bInited) ||
       (BF_CROLE_HANDOVER_FREEZING != g_stCluster.stStatus.eRole) ||
       (pstC->u64Gen != g_stCluster.u64HandoverGen))
@@ -499,38 +523,28 @@ static void bf__clw_on_probe_updated(dm_io void *pvUser)
 void bf_cluster_wire_default_opt(dm_io bf_biz_cluster_opt_st *pstOpt)
 {
   if (NULL == pstOpt)
-  {
     return;
-  }
   catalog_probe_set_on_updated_hook(bf__clw_on_probe_updated, NULL);
   if (NULL == pstOpt->pfBotGetInfo)
-  {
     pstOpt->pfBotGetInfo = bf__clw_bot_get;
-  }
   if (NULL == pstOpt->pfBotCommitSwitch)
-  {
     pstOpt->pfBotCommitSwitch = bf__clw_bot_commit;
-  }
+  if (NULL == pstOpt->pfBotCommitSwitchAsync)
+    pstOpt->pfBotCommitSwitchAsync = bf__clw_bot_commit_async;
+  if (NULL == pstOpt->pfBotMirrorCommit)
+    pstOpt->pfBotMirrorCommit = bf__clw_bot_mirror_commit;
+  if (NULL == pstOpt->pfFlushSyncAll)
+    pstOpt->pfFlushSyncAll = bf__clw_flush_sync_all;
   if (NULL == pstOpt->pfBotWakeQueued)
-  {
     pstOpt->pfBotWakeQueued = bf__clw_bot_wake;
-  }
   if (NULL == pstOpt->pfCheckWorkspacePath)
-  {
     pstOpt->pfCheckWorkspacePath = bf__clw_check_ws_path;
-  }
   if (NULL == pstOpt->pfOnPrimaryPromoted)
-  {
     pstOpt->pfOnPrimaryPromoted = bf__clw_on_primary_promoted;
-  }
   if (NULL == pstOpt->pfForwardHandover)
-  {
     pstOpt->pfForwardHandover = bf__clw_forward_handover;
-  }
   if (NULL == pstOpt->pfFlushSync)
-  {
     pstOpt->pfFlushSync = bf__cluster_default_flush_sync;
-  }
 }
 
 /* ==================== 本机算力探针回写至本节点 ==================== */
@@ -539,13 +553,9 @@ static void bf__clw_buf_append(dm_io char *pcBuf, dm_in size_t uCap, dm_io size_
                                dm_in const char *pcStr, dm_in size_t uLen)
 {
   if ((NULL == pcBuf) || (NULL == puPos) || (NULL == pcStr) || (*puPos + 1u >= uCap))
-  {
     return;
-  }
   if (uLen > (uCap - 1u - *puPos))
-  {
     uLen = uCap - 1u - *puPos;
-  }
   if (uLen > 0u)
   {
     memcpy(pcBuf + *puPos, pcStr, uLen);
@@ -562,11 +572,8 @@ static void bf__clw_append_harness_obj(dm_io char *pcBuf, dm_in size_t uCap, dm_
   dm_json_mut_val_t *pstObj = NULL;
   char *pcItem = NULL;
   size_t uItemLen = 0u;
-
   if (NULL == pstDoc)
-  {
     return;
-  }
   pstObj = dm_json_mut_obj(pstDoc);
   dm_json_mut_set_root(pstDoc, pstObj);
   (void)dm_json_mut_obj_add_str(pstDoc, pstObj, "vendor", (NULL != pcVendor) ? pcVendor : "");
@@ -577,13 +584,9 @@ static void bf__clw_append_harness_obj(dm_io char *pcBuf, dm_in size_t uCap, dm_
   pcItem = dm_json_write(pstDoc, &uItemLen);
   dm_json_mut_free(pstDoc);
   if (NULL == pcItem)
-  {
     return;
-  }
   if (*pu32Out > 0u)
-  {
     bf__clw_buf_append(pcBuf, uCap, puPos, ",", 1u);
-  }
   bf__clw_buf_append(pcBuf, uCap, puPos, pcItem, uItemLen);
   dm_json_free(pcItem);
   (*pu32Out)++;
@@ -600,6 +603,13 @@ void bf_cluster_sync_local_harnesses(void)
   uint32 u32I = 0u;
   uint32 u32V = 0u;
 
+  if (0u == u32Cnt)
+  {
+    bf_cluster_node_st stCur;
+    if ((DM_OK == bf_cluster_node_get(g_stCluster.stStatus.acLocalDeviceID, &stCur)) &&
+        ('\0' != stCur.acHarnessesJson[0]) && (0 != strcmp(stCur.acHarnessesJson, "[]")))
+      return;
+  }
   memset(abEmitted, 0, sizeof(abEmitted));
   acBuf[0] = '\0';
   bf__clw_buf_append(acBuf, sizeof(acBuf), &uPos, "[", 1u);
@@ -607,31 +617,19 @@ void bf_cluster_sync_local_harnesses(void)
   {
     if ((DM_TRUE != astItems[u32I].bAvailable) || (DM_TRUE == astItems[u32I].bTimedOut) ||
         (0 != astItems[u32I].iExitCode))
-    {
       continue;
-    }
     bf__clw_append_harness_obj(acBuf, sizeof(acBuf), &uPos, &u32Out, astItems[u32I].acVendorID,
                                astItems[u32I].acVersion, astItems[u32I].acResolvedPath);
     for (u32V = 0u; u32V < BF_VENDOR_COUNT; u32V++)
-    {
       if (0 == strcmp(g_astBfVendors[u32V].pcID, astItems[u32I].acVendorID))
-      {
         abEmitted[u32V] = DM_TRUE;
-      }
-    }
   }
   for (u32V = 0u; u32V < BF_VENDOR_COUNT; u32V++)
   {
-    if (DM_TRUE == abEmitted[u32V])
-    {
-      continue;
-    }
-    if ((0u == g_astBfVendors[u32V].u32ProbeBinCount) ||
-        (0 == strcmp(g_astBfVendors[u32V].pcID, "deepseek")))
-    {
+    if ((DM_TRUE != abEmitted[u32V]) && ((0u == g_astBfVendors[u32V].u32ProbeBinCount) ||
+                                         (0 == strcmp(g_astBfVendors[u32V].pcID, "deepseek"))))
       bf__clw_append_harness_obj(acBuf, sizeof(acBuf), &uPos, &u32Out, g_astBfVendors[u32V].pcID,
                                  "api_key", "");
-    }
   }
   bf__clw_buf_append(acBuf, sizeof(acBuf), &uPos, "]", 1u);
   (void)bf_cluster_local_harnesses_update(acBuf);
@@ -830,6 +828,7 @@ void bf__cluster_demote_to_follower(dm_in uint64 u64NewEpoch, dm_in const char *
   (void)pcReason;
   (void)bf_svc_sync_request_catchup(pcNewPrimary);
   (void)bf__cluster_submit_save_state();
+  bf_cluster_force_push_local_node("demote_to_follower", DM_TRUE);
 
   bf__cluster_emit_role_changed("FOLLOWER_SYNCED", u64NewEpoch, pcNewPrimary);
 }

@@ -88,19 +88,29 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
     {BF_RPC_SEC_VAULT_SUBMIT, "sec.vault.submit", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_MB,
      F_MUT | F_SENS, DM_FALSE, 16384u},
     {BF_RPC_SEC_VAULT_UPSERT, "sec.vault.upsert", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_MB,
-     F_MUT | F_SENS, DM_FALSE, 16384u},
+     F_MUT | F_SENS, DM_FALSE, 65536u},
     {BF_RPC_SEC_VAULT_DELETE, "sec.vault.delete", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_MB, F_MUT,
      DM_FALSE, 4096u},
     {BF_RPC_SEC_DELEGATE_SET, "sec.delegate.set", BF_MOD_ID_SVC_GATE, R_UI | R_CL, F_MUT, DM_TRUE,
      4096u},
     {BF_RPC_SEC_GRANT_LIST, "sec.grant.list", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_DG | R_MB, F_NONE,
      DM_FALSE, 4096u},
-    {BF_RPC_SEC_GRANT_REVOKE, "sec.grant.revoke", BF_MOD_ID_SVC_GATE, R_UI | R_CL, F_MUT, DM_TRUE,
-     4096u},
+    {BF_RPC_SEC_GRANT_REVOKE, "sec.grant.revoke", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_MB, F_MUT,
+     DM_TRUE, 4096u},
     {BF_RPC_SEC_VAULT_REQUEST_TICKET, "sec.vault.request_ticket", BF_MOD_ID_SVC_GATE, R_CL | R_PR,
      F_MUT, DM_FALSE, 8192u},
     {BF_RPC_SEC_INTERACTION_REQUEST, "sec.interaction.request", BF_MOD_ID_SVC_GATE,
      R_UI | R_SH | R_CL | R_PR | R_MB, F_MUT, DM_FALSE, 16384u},
+    {BF_RPC_SEC_VAULT_GRANT_LIST, "sec.vault.grant.list", BF_MOD_ID_SVC_GATE,
+     R_UI | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_SEC_VAULT_GRANT_SET, "sec.vault.grant.set", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_MB,
+     F_MUT, DM_TRUE, 4096u},
+    {BF_RPC_SEC_VAULT_GRANT_REVOKE, "sec.vault.grant.revoke", BF_MOD_ID_SVC_GATE,
+     R_UI | R_CL | R_MB, F_MUT, DM_TRUE, 4096u},
+    {BF_RPC_SEC_VAULT_RUN, "sec.vault.run", BF_MOD_ID_SVC_GATE, R_UI | R_CL | R_PR, F_MUT, DM_FALSE,
+     65536u},
+    {BF_RPC_SEC_VAULT_UNLOCK, "sec.vault.unlock", BF_MOD_ID_SVC_GATE, R_UI | R_SH | R_CL,
+     F_MUT | F_SENS, DM_FALSE, 4096u},
     /* 19: svc_catalog */
     {BF_RPC_ACCT_PROVIDER_LIST, "acct.provider.list", BF_MOD_ID_SVC_CATALOG,
      R_UI | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
@@ -154,6 +164,8 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      F_NONE, DM_FALSE, 4096u},
     {BF_RPC_AGENT_RULES_SET, "agent.rules.set", BF_MOD_ID_API_AGENT, R_UI | R_CL, F_MUT, DM_TRUE,
      409600u},
+    {BF_RPC_AGENT_SEMANTIC_JUDGE, "agent.semantic.judge", BF_MOD_ID_API_AGENT, R_UI | R_CL | R_DG,
+     F_NONE, DM_FALSE, 131072u},
     /* 22: biz_tool */
     {BF_RPC_TOOL_TERM_OPEN, "tool.term.open", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL | R_MB, F_MUT,
      DM_FALSE, 8192u},
@@ -167,12 +179,12 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      F_NONE, DM_FALSE, 4096u},
     {BF_RPC_TOOL_BROWSER_ACL_SET, "tool.browser.acl.set", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL, F_MUT,
      DM_TRUE, 4096u},
-    {BF_RPC_TOOL_BROWSER_ACL_LIST, "tool.browser.acl.list", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL | R_DG,
-     F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_TOOL_BROWSER_ACL_LIST, "tool.browser.acl.list", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
     {BF_RPC_TOOL_BROWSER_ACL_DELETE, "tool.browser.acl.delete", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL,
      F_MUT, DM_TRUE, 4096u},
-    {BF_RPC_TOOL_BROWSER_CDP, "tool.browser.cdp", BF_MOD_ID_BIZ_TOOL, R_UI | R_SH | R_CL, F_MUT,
-     DM_FALSE, 65536u},
+    {BF_RPC_TOOL_BROWSER_CDP, "tool.browser.cdp", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_SH | R_CL | R_PR | R_MB, F_MUT, DM_FALSE, 524288u},
     {BF_RPC_TOOL_BROWSER_EXTRACT, "tool.browser.extract", BF_MOD_ID_BIZ_TOOL, R_CL, F_NONE,
      DM_FALSE, 4096u},
     {BF_RPC_TOOL_BROWSER_AUTOFILL, "tool.browser.autofill", BF_MOD_ID_BIZ_TOOL, R_UI | R_SH | R_CL,
@@ -181,6 +193,10 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      DM_FALSE, 4096u},
     {BF_RPC_TOOL_TAKEOVER_REQUEST, "tool.takeover.request", BF_MOD_ID_BIZ_TOOL, R_CL, F_MUT,
      DM_FALSE, 8192u},
+    {BF_RPC_TOOL_BROWSER_ACT, "tool.browser.act", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_SH | R_CL | R_PR | R_MB, F_MUT, DM_FALSE, 524288u},
+    {BF_RPC_TOOL_BROWSER_TAKEOVER_RESOLVE, "tool.browser.takeover.resolve", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_SH | R_CL | R_MB, F_MUT, DM_FALSE, 8192u},
     {BF_RPC_TOOL_CU_ACTION, "tool.cu.action", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL | R_MB, F_MUT,
      DM_FALSE, 16384u},
     {BF_RPC_TOOL_CU_LEASE_RELEASE, "tool.cu.lease.release", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL, F_MUT,
@@ -221,6 +237,10 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      F_DIAG, DM_FALSE, 4096u},
     {BF_RPC_TOOL_DIAG_SNAPSHOT, "tool.diag.snapshot", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL | R_DG,
      F_DIAG, DM_FALSE, 4096u},
+    {BF_RPC_TOOL_CUA_STATUS, "tool.cua.status", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_SH | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_TOOL_CUA_UPGRADE, "tool.cua.upgrade", BF_MOD_ID_BIZ_TOOL, R_UI | R_CL, F_MUT, DM_FALSE,
+     8192u},
     {BF_RPC_VOICE_ASR_CONFIG_GET, "voice.asr.config.get", BF_MOD_ID_BIZ_TOOL,
      R_UI | R_SH | R_CL | R_PR | R_MB, F_NONE, DM_FALSE, 4096u},
     {BF_RPC_VOICE_ASR_CONFIG_SET, "voice.asr.config.set", BF_MOD_ID_BIZ_TOOL,
@@ -229,6 +249,16 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      F_NONE, DM_FALSE, 8192u},
     {BF_RPC_VOICE_ASR_TRANSCRIBE, "voice.asr.transcribe", BF_MOD_ID_BIZ_TOOL,
      R_UI | R_SH | R_CL | R_PR | R_MB, F_NONE, DM_FALSE, 8388608u},
+    {BF_RPC_VOICE_SESSION_START, "voice.session.start", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_SH | R_CL | R_MB, F_MUT, DM_FALSE, 4096u},
+    {BF_RPC_VOICE_SESSION_STOP, "voice.session.stop", BF_MOD_ID_BIZ_TOOL, R_UI | R_SH | R_CL | R_MB,
+     F_MUT, DM_FALSE, 2048u},
+    {BF_RPC_VOICE_SESSION_CANCEL, "voice.session.cancel", BF_MOD_ID_BIZ_TOOL,
+     R_UI | R_SH | R_CL | R_MB, F_MUT, DM_FALSE, 2048u},
+    {BF_RPC_VOICE_DEVICES_LIST, "voice.devices.list", BF_MOD_ID_BIZ_TOOL, R_UI | R_SH | R_CL,
+     F_NONE, DM_FALSE, 2048u},
+    {BF_RPC_VOICE_SESSION_PCM, "voice.session.pcm", BF_MOD_ID_BIZ_TOOL, R_MB | R_UI | R_CL, F_MUT,
+     DM_FALSE, 65536u},
     {BF_RPC_TOOL_PLUGIN_LIST, "tool.plugin.list", BF_MOD_ID_BIZ_TOOL,
      R_UI | R_SH | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
     {BF_RPC_TOOL_PLUGIN_ENABLE, "tool.plugin.enable", BF_MOD_ID_BIZ_TOOL, R_UI | R_SH | R_CL | R_MB,
@@ -330,13 +360,25 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      R_UI | R_SH | R_CL | R_MB, F_MUT, DM_TRUE, 4096u},
     {BF_RPC_CHAT_MSG_PROMOTE, "chat.msg.promote", BF_MOD_ID_BIZ_CHAT, R_UI | R_SH | R_CL | R_MB,
      F_MUT, DM_TRUE, 4096u},
+    {BF_RPC_CHAT_BOT_TIMELINE_LIST, "chat.bot_timeline.list", BF_MOD_ID_BIZ_CHAT,
+     R_UI | R_SH | R_CL | R_MB, F_NONE, DM_TRUE, 4096u},
+    {BF_RPC_WORKSPACE_BOOTSTRAP_SNAPSHOT, "workspace.bootstrap_snapshot", BF_MOD_ID_BIZ_CHAT,
+     R_UI | R_SH | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_BOT_DYNAMIC_LIST, "bot.dynamic.list", BF_MOD_ID_BIZ_CHAT, R_UI | R_CL | R_DG | R_MB,
+     F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_BOT_LIBRARY_LIST, "bot.library.list", BF_MOD_ID_BIZ_CHAT, R_UI | R_CL | R_DG | R_MB,
+     F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_WORKSPACE_PROJ_GROUPS_GET, "workspace.proj_groups.get", BF_MOD_ID_BIZ_CHAT,
+     R_UI | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_WORKSPACE_PROJ_GROUPS_SET, "workspace.proj_groups.set", BF_MOD_ID_BIZ_CHAT,
+     R_UI | R_CL | R_MB | R_PR, F_MUT, DM_TRUE, 65536u},
     /* 24: biz_task */
     {BF_RPC_TASK_LIST, "task.list", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_DG | R_MB, F_NONE, DM_FALSE,
      4096u},
     {BF_RPC_TASK_CREATE, "task.create", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_MB, F_MUT, DM_TRUE,
-     16384u},
+     32768u},
     {BF_RPC_TASK_SUBMIT, "task.submit", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_MB, F_MUT, DM_TRUE,
-     8192u},
+     32768u},
     {BF_RPC_TASK_ACCEPT, "task.accept", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_MB, F_MUT, DM_TRUE,
      4096u},
     {BF_RPC_TASK_REJECT, "task.reject", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_MB, F_MUT, DM_TRUE,
@@ -361,6 +403,10 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      F_MUT, DM_TRUE, 4096u},
     {BF_RPC_TASK_BATCH_CREATE, "task.batch.create", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_MB, F_MUT,
      DM_TRUE, 65536u},
+    {BF_RPC_TASK_UTILIZATION_WHITELIST_SET, "task.utilization.whitelist.set", BF_MOD_ID_BIZ_TASK,
+     R_UI | R_SH | R_CL | R_MB, F_MUT, DM_FALSE, 8192u},
+    {BF_RPC_TASK_CANCEL, "task.cancel", BF_MOD_ID_BIZ_TASK, R_UI | R_CL | R_MB, F_MUT, DM_FALSE,
+     8192u},
     /* 25: biz_cluster */
     {BF_RPC_DEV_NODE_LIST, "dev.node.list", BF_MOD_ID_BIZ_CLUSTER, R_ALL, F_NONE, DM_FALSE, 4096u},
     {BF_RPC_DEV_NODE_UPDATE, "dev.node.update", BF_MOD_ID_BIZ_CLUSTER, R_UI | R_CL | R_PR, F_MUT,
@@ -419,6 +465,28 @@ static const bf_rpc_meta_st g_astRpcMeta[] = {
      R_UI | R_CL | R_PR | R_MB, F_NONE, DM_FALSE, 4096u},
     {BF_RPC_DEV_BOT_WORK_DIR_SET, "dev.bot_work_dir.set", BF_MOD_ID_BIZ_CLUSTER, R_UI | R_CL | R_PR,
      F_MUT, DM_FALSE, 8192u},
+    {BF_RPC_DEV_TOOL_EXEC_AUDIT_LIST, "dev.tool.exec.audit.list", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_DEV_REMOTE_SESSION_OPEN, "dev.remote.session.open", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_CL | R_PR | R_MB, F_MUT | F_SENS, DM_FALSE, 4096u},
+    {BF_RPC_DEV_REMOTE_SESSION_CLOSE, "dev.remote.session.close", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_CL | R_PR | R_MB, F_MUT, DM_FALSE, 4096u},
+    {BF_RPC_DEV_REMOTE_DISPLAY_SET, "dev.remote.display.set", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_CL | R_PR | R_MB, F_MUT, DM_FALSE, 4096u},
+    {BF_RPC_DEV_REMOTE_INPUT_POLICY, "dev.remote.input.policy", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_CL | R_PR | R_MB, F_MUT, DM_FALSE, 4096u},
+    {BF_RPC_DEV_REMOTE_STATUS, "dev.remote.status", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_SH | R_CL | R_DG | R_PR | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_DEV_ACCOUNT_LIST, "dev.account.list", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_SH | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
+    {BF_RPC_DEV_ACCOUNT_ADD, "dev.account.add", BF_MOD_ID_BIZ_CLUSTER, R_UI | R_SH | R_CL,
+     F_MUT | F_SENS, DM_FALSE, 8192u},
+    {BF_RPC_DEV_ACCOUNT_SWITCH, "dev.account.switch", BF_MOD_ID_BIZ_CLUSTER, R_UI | R_SH | R_CL,
+     F_MUT | F_SENS, DM_FALSE, 4096u},
+    {BF_RPC_DEV_ACCOUNT_REMOVE, "dev.account.remove", BF_MOD_ID_BIZ_CLUSTER, R_UI | R_SH | R_CL,
+     F_MUT | F_SENS, DM_FALSE, 4096u},
+    {BF_RPC_APP_UPDATE_CHECK, "app.update.check", BF_MOD_ID_BIZ_CLUSTER,
+     R_UI | R_SH | R_CL | R_DG | R_MB, F_NONE, DM_FALSE, 4096u},
     /* 27: api_proxy */
     {BF_RPC_PROXY_STATUS, "proxy.status", BF_MOD_ID_API_PROXY, R_UI | R_CL | R_DG, F_NONE, DM_FALSE,
      4096u},
@@ -760,6 +828,8 @@ static int bf__rpc_init_http_listener(dm_in const bf_api_local_rpc_opt_st *pstOp
   (void)dm_http_stream_route("/file/upload", &stStreamOpt);
   (void)dm_http_route("/file/", bf__on_http_file_preview, NULL);
   (void)dm_http_route("/plugin/", bf__on_http_plugin_proxy, NULL);
+  (void)dm_http_route("/preview/", bf__on_http_preview_proxy, NULL);
+  (void)dm_http_route("/api/v1/ai/eval", bf__on_http_ai_eval, NULL);
   (void)dm_ws_route("/ws", bf__on_ws_msg, bf__on_ws_close, NULL);
   if ((DM_TRUE == bf__rpc_env_is_loopback_forced()) &&
       (DM_FALSE == bf__rpc_host_is_loopback(pcHost)))
@@ -782,6 +852,7 @@ int bf_api_local_rpc_init(dm_in const bf_api_local_rpc_opt_st *pstOpt)
   uint32 u32I = 0u;
 
   memset(&g_stLocalRpc, 0, sizeof(g_stLocalRpc));
+  bf__rpc_session_iso_init();
   if (NULL != pstOpt)
   {
     g_stLocalRpc.stOpt = *pstOpt;
@@ -793,6 +864,10 @@ int bf_api_local_rpc_init(dm_in const bf_api_local_rpc_opt_st *pstOpt)
     if ((NULL != pstOpt->pcDataDir) && ('\0' != pstOpt->pcDataDir[0]))
     {
       bf_str_copy(g_stLocalRpc.acDataDir, sizeof(g_stLocalRpc.acDataDir), pstOpt->pcDataDir);
+    }
+    if ((NULL != pstOpt->pcRootDataDir) && ('\0' != pstOpt->pcRootDataDir[0]))
+    {
+      bf_rpc_session_set_root_dir(pstOpt->pcRootDataDir);
     }
   }
   bf_str_copy(g_stLocalRpc.acLocalDeviceID, sizeof(g_stLocalRpc.acLocalDeviceID),
@@ -1064,6 +1139,37 @@ int bf_api_local_rpc_register_ext(dm_in uint32 u32ModID, dm_in bf_api_rpc_ext_fn
   return DM_INVALID;
 }
 
+static int bf__rpc_route_tool_cluster(dm_in uint32 u32Role, dm_in uint8 u8Flags,
+                                      dm_in uint32 u32LinkID, dm_in const char *pcReqJson,
+                                      dm_in size_t uReqLen, dm_in bf_api_rpc_done_cb pfDone,
+                                      dm_io void *pvUser)
+{
+  if ((BF_RPC_TOOL_PLUGIN_LIST == u32LinkID) || (BF_RPC_TOOL_PLUGIN_ENABLE == u32LinkID) ||
+      (BF_RPC_TOOL_PLUGIN_LAUNCH == u32LinkID))
+    return bf__rpc_dispatch_plugin(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone, pvUser);
+  if ((BF_RPC_TOOL_CUA_STATUS == u32LinkID) || (BF_RPC_TOOL_CUA_UPGRADE == u32LinkID))
+    return bf__rpc_dispatch_cua_mgr(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                    pvUser);
+  if (BF_RPC_TOOL_HOST_ASSETS_SCAN == u32LinkID)
+    return bf__rpc_dispatch_host_scan(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                      pvUser);
+  if ((BF_RPC_VOICE_ASR_CONFIG_GET == u32LinkID) || (BF_RPC_VOICE_ASR_TEST == u32LinkID) ||
+      (BF_RPC_VOICE_ASR_TRANSCRIBE == u32LinkID) ||
+      ((u32LinkID >= BF_RPC_VOICE_SESSION_START) && (u32LinkID <= BF_RPC_VOICE_SESSION_PCM)))
+    return bf__rpc_dispatch_voice(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone, pvUser);
+  if ((BF_RPC_DEV_WORKSPACE_GET == u32LinkID) || (BF_RPC_DEV_WORKSPACE_SET == u32LinkID) ||
+      (BF_RPC_DEV_BOT_WORK_DIR_GET == u32LinkID) || (BF_RPC_DEV_BOT_WORK_DIR_SET == u32LinkID))
+    return bf__rpc_dispatch_biz(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone, pvUser);
+  if (BF_RPC_APP_UPDATE_CHECK == u32LinkID)
+    return bf__rpc_dispatch_bootstrap(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                      pvUser);
+  if ((u32LinkID >= BF_RPC_DEV_REMOTE_SESSION_CLOSE) && (u32LinkID <= BF_RPC_DEV_REMOTE_STATUS))
+    return bf__rpc_dispatch_remote_desk(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                        pvUser);
+  return bf__rpc_dispatch_tool_cluster(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                       pvUser);
+}
+
 /* ======================== 集中路由分发（权限 + 0x04 敏感帧硬守卫） ======================== */
 
 int bf_api_local_rpc_dispatch_async(dm_in uint32 u32Role, dm_in uint8 u8Flags,
@@ -1071,18 +1177,37 @@ int bf_api_local_rpc_dispatch_async(dm_in uint32 u32Role, dm_in uint8 u8Flags,
                                     dm_in size_t uReqLen, dm_in bf_api_rpc_done_cb pfDone,
                                     dm_io void *pvUser)
 {
-  const bf_rpc_meta_st *pstMeta = bf_api_local_rpc_find(u32LinkID);
+  const bf_rpc_meta_st *pstMeta = NULL;
+  if (DM_FALSE == g_stLocalRpc.bInited)
+  {
+    bool_t bSw = bf__rpc_session_is_switching();
+    int iStErr = bSw ? BF_SEC_E_ACCOUNT_SWITCHING : DM_LINK_ERR_STATE;
+    bf__rpc_emit_err(pfDone, pvUser, iStErr,
+                     bSw ? "account switch in progress" : "rpc server not initialized");
+    return iStErr;
+  }
+  pstMeta = bf_api_local_rpc_find(u32LinkID);
   if (NULL == pstMeta)
   {
     bf__rpc_emit_err(pfDone, pvUser, DM_LINK_ERR_NOT_FOUND, "rpc not registered");
     return DM_LINK_ERR_NOT_FOUND;
   }
-  if ((uReqLen > (size_t)pstMeta->u32MaxReqBytes) ||
-      ((0u != (u32Role & DM_ROLE_PEER)) && (BF_RPC_VOICE_ASR_TRANSCRIBE == u32LinkID) &&
-       (uReqLen > 1048576u)))
+  if ((DM_TRUE == bf__rpc_session_is_switching()) && (BF_RPC_DM_PING != u32LinkID) &&
+      (BF_RPC_DEV_ACCOUNT_LIST != u32LinkID) && (BF_RPC_DEV_CLUSTER_STATUS != u32LinkID))
   {
-    bf__rpc_emit_err(pfDone, pvUser, DM_OVERFLOW, "request exceeds max_req_bytes");
-    return DM_OVERFLOW;
+    bf__rpc_emit_err(pfDone, pvUser, BF_SEC_E_ACCOUNT_SWITCHING, "account switch in progress");
+    return BF_SEC_E_ACCOUNT_SWITCHING;
+  }
+  {
+    size_t uMaxReq = (size_t)pstMeta->u32MaxReqBytes;
+    if ((0u != (u32Role & DM_ROLE_PEER)) && (BF_RPC_TOOL_FILE_PREVIEW_TOKEN == u32LinkID))
+      uMaxReq = 786432u;
+    if ((uReqLen > uMaxReq) || ((0u != (u32Role & DM_ROLE_PEER)) &&
+                                (BF_RPC_VOICE_ASR_TRANSCRIBE == u32LinkID) && (uReqLen > 1048576u)))
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_OVERFLOW, "request exceeds max_req_bytes");
+      return DM_OVERFLOW;
+    }
   }
 
   /* 角色单比特与位图强校验 + AUD-15 / 附加目录 / 全局规则写入 MOBILE 硬拦截 */
@@ -1117,6 +1242,16 @@ int bf_api_local_rpc_dispatch_async(dm_in uint32 u32Role, dm_in uint8 u8Flags,
     {
       return bf__rpc_dispatch_voice(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
                                     pvUser);
+    }
+    if (BF_RPC_DEV_REMOTE_SESSION_OPEN == u32LinkID)
+    {
+      return bf__rpc_dispatch_remote_desk(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                          pvUser);
+    }
+    if ((u32LinkID >= BF_RPC_DEV_ACCOUNT_ADD) && (u32LinkID <= BF_RPC_DEV_ACCOUNT_REMOVE))
+    {
+      return bf__rpc_dispatch_account_sens(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                           pvUser);
     }
     return bf__rpc_dispatch_sensitive(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
                                       pvUser);
@@ -1159,34 +1294,20 @@ int bf_api_local_rpc_dispatch_async(dm_in uint32 u32Role, dm_in uint8 u8Flags,
       return bf__rpc_dispatch_chat_stream(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
                                           pvUser);
     }
+    if ((BF_RPC_WORKSPACE_BOOTSTRAP_SNAPSHOT == u32LinkID) ||
+        (BF_RPC_BOT_DYNAMIC_LIST == u32LinkID) || (BF_RPC_BOT_LIBRARY_LIST == u32LinkID) ||
+        (BF_RPC_WORKSPACE_PROJ_GROUPS_GET == u32LinkID) ||
+        (BF_RPC_WORKSPACE_PROJ_GROUPS_SET == u32LinkID))
+    {
+      return bf__rpc_dispatch_bootstrap(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                        pvUser);
+    }
     return bf__rpc_dispatch_biz(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone, pvUser);
 
   case BF_MOD_ID_BIZ_TOOL:
   case BF_MOD_ID_BIZ_CLUSTER:
-    if ((BF_RPC_TOOL_PLUGIN_LIST == u32LinkID) || (BF_RPC_TOOL_PLUGIN_ENABLE == u32LinkID) ||
-        (BF_RPC_TOOL_PLUGIN_LAUNCH == u32LinkID))
-    {
-      return bf__rpc_dispatch_plugin(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
-                                     pvUser);
-    }
-    if (BF_RPC_TOOL_HOST_ASSETS_SCAN == u32LinkID)
-    {
-      return bf__rpc_dispatch_host_scan(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
-                                        pvUser);
-    }
-    if ((BF_RPC_VOICE_ASR_CONFIG_GET == u32LinkID) || (BF_RPC_VOICE_ASR_TEST == u32LinkID) ||
-        (BF_RPC_VOICE_ASR_TRANSCRIBE == u32LinkID))
-    {
-      return bf__rpc_dispatch_voice(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
-                                    pvUser);
-    }
-    if ((BF_RPC_DEV_WORKSPACE_GET == u32LinkID) || (BF_RPC_DEV_WORKSPACE_SET == u32LinkID) ||
-        (BF_RPC_DEV_BOT_WORK_DIR_GET == u32LinkID) || (BF_RPC_DEV_BOT_WORK_DIR_SET == u32LinkID))
-    {
-      return bf__rpc_dispatch_biz(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone, pvUser);
-    }
-    return bf__rpc_dispatch_tool_cluster(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
-                                         pvUser);
+    return bf__rpc_route_tool_cluster(u32Role, u8Flags, u32LinkID, pcReqJson, uReqLen, pfDone,
+                                      pvUser);
 
   default:
     bf__rpc_emit_err(pfDone, pvUser, DM_UNSUPPORTED, "module dispatcher unsupported");

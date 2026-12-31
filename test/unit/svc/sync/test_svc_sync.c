@@ -7,9 +7,11 @@
  */
 
 #include "svc/sync/bf_svc_sync.h"
-#include "../../common/bf_test_seams.h"
 #include "common/bf_common_util.h"
 #include "svc/sync/bf_svc_sync_priv.h"
+
+extern void sync_set_clock_offset_ms(dm_in int64 i64OffsetMs);
+extern void sync_get_stats(dm_out bf_sync_stats_st *pstOut);
 
 #include <dm.h>
 #include <dm/crypto.h>
@@ -3445,6 +3447,457 @@ static int tc_rc3_pace_no_self_yield(void)
   return 0;
 }
 
+typedef struct bf904_sched_ctx
+{
+  uint32 u32ApplyCnt;
+  uint32 u32DeleteCnt;
+  char acLastDeletedUid[64];
+} bf904_sched_ctx_st;
+
+static int bf904__sched_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                               dm_out char **ppcJsonOut, dm_io void *pvCtx)
+{
+  dm_stmt_st *pstS = NULL;
+  char acBuf[256];
+  int iRc = DM_OK;
+  (void)pvCtx;
+
+  iRc = dm_db_prep(pstDb, "SELECT proj_uid, expr FROM test_bf904_sched WHERE sched_uid=?1;", &pstS);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+  if (DM_DB_ROW != (iRc = dm_db_step(pstS)))
+  {
+    dm_db_finalize(pstS);
+    return (DM_OK == iRc) ? DM_NOT_FOUND : iRc;
+  }
+  (void)snprintf(acBuf, sizeof(acBuf), "{\"sched_uid\":\"%s\",\"proj_uid\":\"%s\",\"expr\":\"%s\"}",
+                 pcUid, dm_db_col_text(pstS, 0), dm_db_col_text(pstS, 1));
+  dm_db_finalize(pstS);
+  *ppcJsonOut = sync__dup_str(acBuf);
+  return (NULL != *ppcJsonOut) ? DM_OK : DM_ALLOC;
+}
+
+static int bf904__sched_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                 dm_in const char *pcJson, dm_io void *pvCtx)
+{
+  bf904_sched_ctx_st *pstC = (bf904_sched_ctx_st *)pvCtx;
+  dm_stmt_st *pstS = NULL;
+  int iRc = DM_OK;
+  (void)pcJson;
+
+  iRc = dm_db_prep(pstDb,
+                   "INSERT OR REPLACE INTO test_bf904_sched(sched_uid, proj_uid, expr) "
+                   "VALUES(?1, 'proj_bf904_en', '*/10 * * * *');",
+                   &pstS);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+  iRc = dm_db_step(pstS);
+  dm_db_finalize(pstS);
+  if ((DM_OK == iRc) && (NULL != pstC))
+  {
+    pstC->u32ApplyCnt++;
+  }
+  return iRc;
+}
+
+static int bf904__sched_del_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_io void *pvCtx)
+{
+  bf904_sched_ctx_st *pstC = (bf904_sched_ctx_st *)pvCtx;
+  dm_stmt_st *pstS = NULL;
+  int iRc = dm_db_prep(pstDb, "DELETE FROM test_bf904_sched WHERE sched_uid=?1;", &pstS);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+  iRc = dm_db_step(pstS);
+  dm_db_finalize(pstS);
+  if ((DM_OK == iRc) && (NULL != pstC))
+  {
+    pstC->u32DeleteCnt++;
+    snprintf(pstC->acLastDeletedUid, sizeof(pstC->acLastDeletedUid), "%s", pcUid);
+  }
+  return iRc;
+}
+
+static int bf904__sched_dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *pstOut,
+                               dm_io void *pvCtx)
+{
+  dm_stmt_st *pstS = NULL;
+  char aacUids[8][64];
+  const char *apcPtrs[8];
+  uint32 u32Cnt = 0u;
+  int iRc = DM_OK;
+  (void)pvCtx;
+
+  iRc = dm_db_prep(pstDb, "SELECT sched_uid FROM test_bf904_sched ORDER BY sched_uid;", &pstS);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  while ((DM_DB_ROW == (iRc = dm_db_step(pstS))) && (u32Cnt < 8u))
+  {
+    snprintf(aacUids[u32Cnt], sizeof(aacUids[u32Cnt]), "%s", dm_db_col_text(pstS, 0));
+    apcPtrs[u32Cnt] = aacUids[u32Cnt];
+    u32Cnt++;
+  }
+  dm_db_finalize(pstS);
+  return test__compute_digest_uids("task_schedule", apcPtrs, u32Cnt, pstOut);
+}
+
+static bool_t bf904__sched_resolve_proj_uid(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                            dm_in const char *pcJsonOpt, dm_out char *pcOut,
+                                            dm_in size_t uCap, dm_io void *pvCtx)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bFound = DM_FALSE;
+  (void)pcJsonOpt;
+  (void)pvCtx;
+
+  if (DM_OK !=
+      dm_db_prep(pstDb, "SELECT proj_uid FROM test_bf904_sched WHERE sched_uid=?1;", &pstS))
+  {
+    return DM_FALSE;
+  }
+  (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+  if (DM_DB_ROW == dm_db_step(pstS))
+  {
+    snprintf(pcOut, uCap, "%s", dm_db_col_text(pstS, 0));
+    bFound = ('\0' != pcOut[0]) ? DM_TRUE : DM_FALSE;
+  }
+  dm_db_finalize(pstS);
+  return bFound;
+}
+
+static int job__bf904_seed_and_atomic_delete(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bool_t bTomb = DM_FALSE;
+  bool_t bHash = DM_FALSE;
+  char acHex[DM_SHA256_HEX_SIZE];
+  int iRc = DM_OK;
+  (void)pvUser;
+
+  iRc = dm_db_exec(pstDb, "CREATE TABLE IF NOT EXISTS test_bf904_sched("
+                          "sched_uid TEXT PRIMARY KEY, proj_uid TEXT NOT NULL, expr TEXT NOT NULL);"
+                          "CREATE TABLE IF NOT EXISTS dev_proj_sync_policy("
+                          "proj_uid TEXT PRIMARY KEY, sync_enabled INTEGER NOT NULL);"
+                          "INSERT OR REPLACE INTO dev_proj_sync_policy VALUES('proj_bf904_en', 1);"
+                          "INSERT OR REPLACE INTO test_bf904_sched VALUES"
+                          "('sched_bf904_del', 'proj_bf904_en', '*/10 * * * *'),"
+                          "('sched_bf904_live', 'proj_bf904_en', '*/15 * * * *');");
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  iRc = sync__hash_upsert_db(pstDb, "task_schedule", "sched_bf904_del",
+                             "1111111111111111111111111111111111111111111111111111111111111111",
+                             sync__now_ms());
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+
+  /* 1. 验证 rollback 安全：无嵌套 BEGIN/COMMIT */
+  if (DM_OK != dm_db_begin(pstDb))
+  {
+    return DM_FAILD;
+  }
+  if (DM_OK != sync_record_delete_tombstone_db(pstDb, "task_schedule", "sched_bf904_rb"))
+  {
+    dm_db_rollback(pstDb);
+    return DM_FAILD;
+  }
+  dm_db_rollback(pstDb);
+  (void)sync__tombstone_exists_db(pstDb, "task_schedule", "sched_bf904_rb", &bTomb);
+  if (DM_FALSE != bTomb)
+  {
+    return DM_FAILD;
+  }
+
+  /* 2. 在调用方活跃事务内删行 + 原子写 sync_tombstone + 删 sync_entity_hash */
+  if (DM_OK != dm_db_begin(pstDb))
+  {
+    return DM_FAILD;
+  }
+  iRc = dm_db_exec(pstDb, "DELETE FROM test_bf904_sched WHERE sched_uid='sched_bf904_del';");
+  if (DM_OK == iRc)
+  {
+    iRc = sync_record_delete_tombstone_db(pstDb, "task_schedule", "sched_bf904_del");
+  }
+  if (DM_OK != iRc)
+  {
+    dm_db_rollback(pstDb);
+    return iRc;
+  }
+  iRc = dm_db_commit(pstDb);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)sync__tombstone_exists_db(pstDb, "task_schedule", "sched_bf904_del", &bTomb);
+  (void)sync__hash_get_db(pstDb, "task_schedule", "sched_bf904_del", acHex, &bHash);
+  return ((DM_TRUE == bTomb) && (DM_FALSE == bHash)) ? DM_OK : DM_FAILD;
+}
+
+static int job__bf904_verify_primary_state(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bool_t bTomb = DM_FALSE;
+  dm_stmt_st *pstS = NULL;
+  int iCnt = -1;
+  int iRc = DM_OK;
+  (void)pvUser;
+
+  (void)sync__tombstone_exists_db(pstDb, "task_schedule", "sched_bf904_del", &bTomb);
+  iRc = dm_db_prep(
+      pstDb, "SELECT COUNT(*) FROM test_bf904_sched WHERE sched_uid='sched_bf904_del';", &pstS);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  if (DM_DB_ROW == dm_db_step(pstS))
+  {
+    iCnt = dm_db_col_int(pstS, 0);
+  }
+  dm_db_finalize(pstS);
+  return ((DM_TRUE == bTomb) && (0 == iCnt)) ? DM_OK : DM_FAILD;
+}
+
+static int job__bf904_seed_primary_live(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  (void)pvUser;
+  return dm_db_exec(pstDb,
+                    "CREATE TABLE IF NOT EXISTS test_bf904_sched("
+                    "sched_uid TEXT PRIMARY KEY, proj_uid TEXT NOT NULL, expr TEXT NOT NULL);"
+                    "INSERT OR REPLACE INTO test_bf904_sched VALUES"
+                    "('sched_bf904_del', 'proj_bf904_en', '*/10 * * * *');");
+}
+
+static int job__bf904_no_table_noop(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  (void)pvUser;
+  return sync_record_delete_tombstone_db(pstDb, "task_schedule", "sched_no_tbl");
+}
+
+static int tc_bf904_durable_tombstone_and_tombstones_only_reconnect(void)
+{
+  bf_sync_entity_reg_st stSchedReg;
+  bf904_sched_ctx_st stCtx;
+  oplog_arg_st stPull;
+  apply_arg_st stApply;
+  char acTombDelta[8192];
+  uint32 u32Guard = 0u;
+  static const char s_acTombReq[] =
+      "{\"since_ms\":0,\"need_snapshot\":false,\"tombstones_only\":true}";
+  static const char s_acNoSnapReq[] = "{\"since_ms\":0,\"need_snapshot\":false}";
+  static const char s_acStalePut[] =
+      "{\"type\":\"delta\",\"epoch\":40,\"seq\":99,\"items\":["
+      "{\"entity_type\":\"task_schedule\",\"uid\":\"sched_bf904_del\",\"op\":\"put\","
+      "\"payload\":{\"sched_uid\":\"sched_bf904_del\",\"proj_uid\":\"proj_bf904_en\","
+      "\"expr\":\"*/10 * * * *\"}}]}";
+
+  /* 0. 独立未建 sync_tombstone 表库：优雅返回 DM_OK；非法参数返回 DM_INVALID */
+  dm_set_loop_thread();
+  dm_set_init_phase(DM_TRUE);
+  CHECK(DM_OK == dm_db_open(":memory:"));
+  dm_set_init_phase(DM_FALSE);
+  CHECK(DM_INVALID == sync_record_delete_tombstone_db(NULL, "task_schedule", "u1"));
+  CHECK(DM_OK == test__run_on_db(job__bf904_no_table_noop, NULL));
+  dm_db_close();
+
+  /* 1. Follower 离线删定时任务并原子落库 sync_tombstone */
+  memset(&stCtx, 0, sizeof(stCtx));
+  test__setup("dev-bf904-follower");
+  bf_svc_sync_set_epoch(40u, DM_FALSE);
+  bf_svc_sync_set_primary("dev-bf904-primary");
+  CHECK(DM_OK ==
+        sync_peer_register("dev-bf904-primary", NULL, DM_TRUE, test__peer_tx, &g_stEnv.stWire));
+  sync_peer_set_authed("dev-bf904-primary", DM_TRUE);
+
+  memset(&stSchedReg, 0, sizeof(stSchedReg));
+  stSchedReg.pcEntityType = "task_schedule";
+  stSchedReg.u32SchemaVer = 1u;
+  stSchedReg.bProjectScoped = DM_TRUE;
+  stSchedReg.pfSerialize = bf904__sched_ser_db;
+  stSchedReg.pfApply = bf904__sched_apply_db;
+  stSchedReg.pfDelete = bf904__sched_del_db;
+  stSchedReg.pfDigest = bf904__sched_dig_db;
+  stSchedReg.pfResolveProjUid = bf904__sched_resolve_proj_uid;
+  stSchedReg.pvCtx = &stCtx;
+  CHECK(DM_OK == sync_register_entity(&stSchedReg));
+
+  CHECK(DM_OK == test__run_on_db(job__bf904_seed_and_atomic_delete, NULL));
+
+  /* 2. 验证 sync_oplog_pull_db 与 proj_gate 在本地行已删后绝不丢弃启用项目的 task_schedule 墓碑 */
+  memset(&stPull, 0, sizeof(stPull));
+  stPull.pcPeer = "dev-bf904-primary";
+  stPull.i64Since = 0;
+  stPull.i64Now = sync__now_ms();
+  CHECK(DM_OK == test__run_on_db(job__oplog_pull, &stPull));
+  CHECK(NULL != stPull.pcResp);
+  CHECK(NULL != strstr(stPull.pcResp, "sched_bf904_del"));
+  dm_free_tag(stPull.pcResp);
+
+  /* 3. Primary 重连发 tombstones_only=true 请求 -> Follower 仅发 del 帧，绝不发 live put */
+  sync__tr_submit_oplog_req("dev-bf904-primary", s_acTombReq, (uint32)strlen(s_acTombReq));
+  while ((0u == g_stEnv.stWire.u32DeltaCnt) && (u32Guard++ < 200u))
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
+    sync_drain_main_pending();
+  }
+  CHECK(1u == g_stEnv.stWire.u32DeltaCnt);
+  snprintf(acTombDelta, sizeof(acTombDelta), "%s", g_stEnv.stWire.acLastDelta);
+  CHECK(NULL != strstr(acTombDelta, "\"entity_type\":\"task_schedule\""));
+  CHECK(NULL != strstr(acTombDelta, "\"uid\":\"sched_bf904_del\""));
+  CHECK(NULL != strstr(acTombDelta, "\"op\":\"del\""));
+  CHECK(NULL == strstr(acTombDelta, "\"op\":\"put\""));
+  CHECK(NULL == strstr(acTombDelta, "sched_bf904_live"));
+
+  /* 3b. need_snapshot=false 同样仅下发墓碑、跳过活行快照 */
+  u32Guard = 0u;
+  sync__tr_submit_oplog_req("dev-bf904-primary", s_acNoSnapReq, (uint32)strlen(s_acNoSnapReq));
+  while ((g_stEnv.stWire.u32DeltaCnt < 2u) && (u32Guard++ < 200u))
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
+    sync_drain_main_pending();
+  }
+  CHECK(2u == g_stEnv.stWire.u32DeltaCnt);
+  CHECK(NULL == strstr(g_stEnv.stWire.acLastDelta, "\"op\":\"put\""));
+  CHECK(NULL == strstr(g_stEnv.stWire.acLastDelta, "sched_bf904_live"));
+  test__teardown();
+
+  /* 4. Primary 收到 Follower 墓碑 delta -> 调用 pfDelete、写入墓碑、且永不复活 deleted sched_uid */
+  memset(&stCtx, 0, sizeof(stCtx));
+  test__setup("dev-bf904-primary");
+  bf_svc_sync_set_epoch(40u, DM_TRUE);
+  bf_svc_sync_set_primary("dev-bf904-primary");
+  CHECK(DM_OK ==
+        sync_peer_register("dev-bf904-follower", NULL, DM_TRUE, test__peer_tx, &g_stEnv.stWire));
+  sync_peer_set_authed("dev-bf904-follower", DM_TRUE);
+  CHECK(DM_OK == sync_register_entity(&stSchedReg));
+  CHECK(DM_OK == test__run_on_db(job__bf904_seed_primary_live, NULL));
+
+  stApply.pcPeer = "dev-bf904-follower";
+  stApply.pcJson = acTombDelta;
+  CHECK(DM_OK == test__run_on_db(job__apply_delta, &stApply));
+  CHECK(1u == stCtx.u32DeleteCnt);
+  CHECK(0 == strcmp(stCtx.acLastDeletedUid, "sched_bf904_del"));
+  CHECK(DM_OK == test__run_on_db(job__bf904_verify_primary_state, NULL));
+
+  /* 重放滞后 put 帧：命中 Primary 墓碑，pfApply=0，绝不复活 sched_bf904_del */
+  stApply.pcPeer = "dev-bf904-follower";
+  stApply.pcJson = s_acStalePut;
+  CHECK(DM_OK == test__run_on_db(job__apply_delta, &stApply));
+  CHECK(0u == stCtx.u32ApplyCnt);
+  CHECK(DM_OK == test__run_on_db(job__bf904_verify_primary_state, NULL));
+
+  test__teardown();
+  printf("[PASS] TC-BF904 durable_tombstone & tombstones_only_reconnect_reconcile\n");
+  return 0;
+}
+
+static int bf880__voice_dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *pstOut,
+                               dm_io void *pvCtx)
+{
+  (void)pstDb;
+  (void)pvCtx;
+  memset(pstOut, 0, sizeof(*pstOut));
+  bf_str_copy(pstOut->acEntityType, sizeof(pstOut->acEntityType), "voice_asr_cfg");
+  bf_str_copy(pstOut->acSha256Hex, sizeof(pstOut->acSha256Hex),
+              "1111111111111111111111111111111111111111111111111111111111111111");
+  pstOut->u32LiveCount = 1u;
+  pstOut->pcLiveUidsJson = sync__dup_str("[\"default\"]");
+  return (NULL != pstOut->pcLiveUidsJson) ? DM_OK : DM_ALLOC;
+}
+
+static int bf880__voice_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid, dm_out char **ppcOut,
+                               dm_io void *pvCtx)
+{
+  (void)pstDb;
+  (void)pcUid;
+  (void)pvCtx;
+  *ppcOut = sync__dup_str("{\"enabled\":true,\"proxy_device_id\":\"dev-bf880-fol\"}");
+  return (NULL != *ppcOut) ? DM_OK : DM_ALLOC;
+}
+
+typedef struct bf880_rec_arg
+{
+  uint32 u32Missing;
+  uint32 u32Deleted;
+  uint32 u32Protected;
+  bool_t bHashFoundAfter;
+} bf880_rec_arg_st;
+
+static int job__bf880_reconcile_empty_primary(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bf880_rec_arg_st *pstA = (bf880_rec_arg_st *)pvUser;
+  bf_sync_digest_st stEmptyPrim;
+  char acSha[DM_SHA256_HEX_SIZE];
+  int iRc = DM_OK;
+
+  /* Seed pre-existing sync_entity_hash row to verify backfill clears hash so flush won't skip */
+  iRc = sync__hash_upsert_db(pstDb, "voice_asr_cfg", "default",
+                             "1111111111111111111111111111111111111111111111111111111111111111",
+                             1796800000000LL);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  memset(&stEmptyPrim, 0, sizeof(stEmptyPrim));
+  bf_str_copy(stEmptyPrim.acEntityType, sizeof(stEmptyPrim.acEntityType), "voice_asr_cfg");
+  bf_str_copy(stEmptyPrim.acSha256Hex, sizeof(stEmptyPrim.acSha256Hex),
+              "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  stEmptyPrim.u64Epoch = 7u;
+  stEmptyPrim.u32LiveCount = 0u;
+  stEmptyPrim.pcLiveUidsJson = "[]";
+  iRc = sync_reconcile_apply_digest_db(pstDb, "dev-bf880-pri", &stEmptyPrim, &pstA->u32Missing,
+                                       &pstA->u32Deleted, &pstA->u32Protected);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)sync__hash_get_db(pstDb, "voice_asr_cfg", "default", acSha, &pstA->bHashFoundAfter);
+  return DM_OK;
+}
+
+static int tc_bf880_empty_primary_singleton_backfill(void)
+{
+  bf_sync_entity_reg_st stReg;
+  bf880_rec_arg_st stArg;
+
+  test__setup("dev-bf880-fol");
+  bf_svc_sync_set_epoch(7u, DM_FALSE);
+  bf_svc_sync_set_primary("dev-bf880-pri");
+
+  memset(&stReg, 0, sizeof(stReg));
+  stReg.pcEntityType = "voice_asr_cfg";
+  stReg.u32SchemaVer = 1u;
+  stReg.bPrimaryAuthoritative = DM_FALSE;
+  stReg.pfSerialize = bf880__voice_ser_db;
+  stReg.pfDelete = NULL;
+  stReg.pfDigest = bf880__voice_dig_db;
+  stReg.bProjectScoped = DM_FALSE;
+  CHECK(DM_OK == sync_register_entity(&stReg));
+
+  memset(&stArg, 0, sizeof(stArg));
+  CHECK(DM_OK == test__run_on_db(job__bf880_reconcile_empty_primary, &stArg));
+  CHECK(0u == stArg.u32Missing);
+  CHECK(0u == stArg.u32Deleted);
+  CHECK(1u == stArg.u32Protected);
+  CHECK(0u == g_stSync.stStats.u64EmptyDigestBlocked);
+  CHECK(DM_FALSE == stArg.bHashFoundAfter);
+  CHECK(sync_dirty_count() >= 1u);
+
+  test__teardown();
+  printf("[PASS] TC-BF880 empty_primary_singleton_backfill (0 empty_del_blocked, dirty>=1)\n");
+  return 0;
+}
+
 int main(int argc, char **argv)
 {
   const char *pcCase = NULL;
@@ -3541,6 +3994,14 @@ int main(int argc, char **argv)
   if ((NULL == pcCase) || (0 == strcmp(pcCase, "rc3_pace_no_self_yield")))
   {
     iRc |= tc_rc3_pace_no_self_yield();
+  }
+  if ((NULL == pcCase) || (0 == strcmp(pcCase, "bf904_tombstone_reconnect")))
+  {
+    iRc |= tc_bf904_durable_tombstone_and_tombstones_only_reconnect();
+  }
+  if ((NULL == pcCase) || (0 == strcmp(pcCase, "bf880_singleton_backfill")))
+  {
+    iRc |= tc_bf880_empty_primary_singleton_backfill();
   }
 
   (void)dm_loop_close(dm_default_loop());

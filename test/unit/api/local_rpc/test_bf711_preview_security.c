@@ -36,17 +36,30 @@
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/frame.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 #include <dm/sha256.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
+
+static int test__bf711_create_symlink(const char *pcTarget, const char *pcLink)
+{
+#ifdef _WIN32
+  return CreateSymbolicLinkA(pcLink, pcTarget, 0x2u) ? 0 : -1;
+#else
+  return symlink(pcTarget, pcLink);
+#endif
+}
 
 #define ASSERT_TRUE(cond)                                                                          \
   do                                                                                               \
@@ -240,8 +253,19 @@ typedef struct http_cli
   char acReq[1024];
   char acResp[16384];
   size_t uRespLen;
+  bool_t bHead;
   bool_t bDone;
 } http_cli_st;
+
+static void fmt_file_uri(dm_out char *pcOut, dm_in size_t uCap, dm_in const char *pcHost,
+                         dm_in const char *pcPath, dm_in const char *pcSuffixOpt)
+{
+  const char *pcH = (NULL != pcHost) ? pcHost : "";
+  const char *pcP = (NULL != pcPath) ? pcPath : "";
+  const char *pcS = (NULL != pcSuffixOpt) ? pcSuffixOpt : "";
+  const char *pcSlash = ('/' == pcP[0]) ? "" : "/";
+  (void)snprintf(pcOut, uCap, "file://%s%s%s%s", pcH, pcSlash, pcP, pcS);
+}
 
 static void hcli_alloc(dm_io dm_handle_st *pstH, dm_in size_t uS, dm_out dm_buf_st *pstB)
 {
@@ -254,13 +278,15 @@ static void hcli_close(dm_io dm_handle_st *pstH)
 {
   ((http_cli_st *)pstH->data)->bDone = DM_TRUE;
 }
-static bool_t hcli_resp_complete(dm_in const char *pcBuf, dm_in size_t uLen)
+static bool_t hcli_resp_complete(dm_in const char *pcBuf, dm_in size_t uLen, dm_in bool_t bHead)
 {
   const char *pcEnd = strstr(pcBuf, "\r\n\r\n");
   const char *pcCl = NULL;
   size_t uHdrLen = 0u, uNeed = 0u;
   if (NULL == pcEnd)
     return DM_FALSE;
+  if (DM_TRUE == bHead)
+    return DM_TRUE;
   uHdrLen = (size_t)(pcEnd - pcBuf) + 4u;
   pcCl = strstr(pcBuf, "Content-Length:");
   if (NULL == pcCl)
@@ -281,7 +307,7 @@ static void hcli_read(dm_io dm_stream_st *pstS, dm_in ssize_t nRead, dm_in const
     memcpy(pstC->acResp + pstC->uRespLen, pstB->base, uAdd);
     pstC->uRespLen += uAdd;
     pstC->acResp[pstC->uRespLen] = '\0';
-    if (DM_TRUE == hcli_resp_complete(pstC->acResp, pstC->uRespLen))
+    if (DM_TRUE == hcli_resp_complete(pstC->acResp, pstC->uRespLen, pstC->bHead))
     {
       (void)dm_read_stop(pstS);
       if (!dm_is_closing((dm_handle_st *)&pstC->stTcp))
@@ -316,17 +342,19 @@ static void hcli_conn_cb(dm_io dm_connect_st *pstReq, dm_in int iSt)
   }
 }
 
-static int http_get_local(dm_in uint16 u16Port, dm_in const char *pcPathAndQuery,
-                          dm_out int *piStatusOut, dm_out char *pcRawOut, dm_in size_t uCap)
+static int http_req_local(dm_in uint16 u16Port, dm_in const char *pcMethod,
+                          dm_in const char *pcPathAndQuery, dm_out int *piStatusOut,
+                          dm_out char *pcRawOut, dm_in size_t uCap)
 {
   http_cli_st stC;
   struct sockaddr_in stAddr;
   uint64 u64End = 0u;
   memset(&stC, 0, sizeof(stC));
+  stC.bHead = (0 == strcmp(pcMethod, "HEAD")) ? DM_TRUE : DM_FALSE;
   (void)snprintf(stC.acReq, sizeof(stC.acReq),
-                 "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: botflow://app\r\n"
+                 "%s %s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\nOrigin: botflow://app\r\n"
                  "Connection: close\r\n\r\n",
-                 pcPathAndQuery, (unsigned)u16Port);
+                 pcMethod, pcPathAndQuery, (unsigned)u16Port);
   if (0 != dm_tcp_init(dm_default_loop(), &stC.stTcp))
     return DM_IO;
   stC.stTcp.data = &stC;
@@ -347,6 +375,12 @@ static int http_get_local(dm_in uint16 u16Port, dm_in const char *pcPathAndQuery
   }
   bf_str_copy(pcRawOut, uCap, stC.acResp);
   return (stC.uRespLen > 0u) ? DM_OK : DM_TIMEOUT;
+}
+
+static int http_get_local(dm_in uint16 u16Port, dm_in const char *pcPathAndQuery,
+                          dm_out int *piStatusOut, dm_out char *pcRawOut, dm_in size_t uCap)
+{
+  return http_req_local(u16Port, "GET", pcPathAndQuery, piStatusOut, pcRawOut, uCap);
 }
 
 static void extract_token(dm_in const char *pcJson, dm_out char *pcTok, dm_in size_t uCap)
@@ -395,7 +429,10 @@ static int run_tests(dm_in const char *pcBaseDir, dm_in uint16 u16HttpPort)
   ASSERT_EQ(dm_fs_write_atomic(acFSvg, "<svg></svg>", 11u, 0600), DM_OK);
   ASSERT_EQ(dm_fs_write_atomic(acFPng, s_au8Png, sizeof(s_au8Png), 0600), DM_OK);
   ASSERT_EQ(dm_fs_write_atomic(acFOut, "top-secret", 10u, 0600), DM_OK);
-  ASSERT_EQ(symlink(acFOut, acFSym), 0);
+  bool_t bHaveSym = (0 == test__bf711_create_symlink(acFOut, acFSym)) ? DM_TRUE : DM_FALSE;
+#ifndef _WIN32
+  ASSERT_TRUE(DM_TRUE == bHaveSym);
+#endif
 
   /* Register authoritative workspace roots (proj, bot work_dir, bot extra_dirs) */
   {
@@ -432,9 +469,12 @@ static int run_tests(dm_in const char *pcBaseDir, dm_in uint16 u16HttpPort)
   ASSERT_EQ(call_5696(DM_ROLE_UI, acReq, &stC), BF_TOOL_E_PATH_ESCAPE);
 
   /* (2) Symlink inside workspace escaping to outside dir MUST be blocked */
-  (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"bot_id\":71,\"file_path\":\"%s\"}",
-                 acFSym);
-  ASSERT_EQ(call_5696(DM_ROLE_UI, acReq, &stC), BF_TOOL_E_PATH_ESCAPE);
+  if (DM_TRUE == bHaveSym)
+  {
+    (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"bot_id\":71,\"file_path\":\"%s\"}",
+                   acFSym);
+    ASSERT_EQ(call_5696(DM_ROLE_UI, acReq, &stC), BF_TOOL_E_PATH_ESCAPE);
+  }
 
   /* (3) Authoritative project workdir, bot workdir, and bot extra_dirs ALL succeed -> 200 OK */
   (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"file_path\":\"%s\"}", acFProj);
@@ -569,12 +609,283 @@ static int run_tests(dm_in const char *pcBaseDir, dm_in uint16 u16HttpPort)
                      "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}");
     ASSERT_EQ(stC2.iCalls, 1);
   }
+
+  /* (9) BF-870: 5696 jailed file:/// & file://localhost/ URIs + authoritative media fields */
+  {
+    char acSubDir[384], acSpPng[448], acUri[512], acOutUri[512], acTravUri[512];
+    dm_json_doc_t *pstD = NULL;
+    const dm_json_val_t *pstR = NULL;
+    const char *pcPrevUrl = NULL;
+    const char *pcThumbUrl = NULL;
+
+    (void)snprintf(acSubDir, sizeof(acSubDir), "%s/sub dir", acProjDir);
+    (void)snprintf(acSpPng, sizeof(acSpPng), "%s/my photo.png", acSubDir);
+    ASSERT_EQ(dm_fs_mkdir_p(acSubDir, 0755u), DM_OK);
+    ASSERT_EQ(dm_fs_write_atomic(acSpPng, s_au8Png, sizeof(s_au8Png), 0600), DM_OK);
+
+    /* 9a. file:/// with percent-encoded spaces inside workspace jail -> DM_OK + full media meta */
+    fmt_file_uri(acUri, sizeof(acUri), "", acProjDir, "/sub%20dir/my%20photo.png");
+    (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"file_path\":\"%s\"}", acUri);
+    ASSERT_EQ(call_5696(DM_ROLE_MOBILE, acReq, &stC), DM_OK);
+    pstD = dm_json_read(stC.acJson, strlen(stC.acJson), 16384u, NULL);
+    ASSERT_TRUE(NULL != pstD);
+    pstR = dm_json_doc_root(pstD);
+    pcPrevUrl = dm_json_str(pstR, "/preview_url", "");
+    pcThumbUrl = dm_json_str(pstR, "/thumb_url", "");
+    ASSERT_EQ(strncmp(pcPrevUrl, "/file/", 6u), 0);
+    ASSERT_EQ(strlen(pcPrevUrl), 54u);
+    ASSERT_TRUE(NULL != strstr(pcThumbUrl, "?thumb=1"));
+    ASSERT_TRUE(DM_TRUE == dm_json_bool(pstR, "/is_local", DM_FALSE));
+    ASSERT_TRUE(DM_TRUE == dm_json_bool(pstR, "/can_inline_preview", DM_FALSE));
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/mime_type", ""), "image/png"), 0);
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/file_ext", ""), "png"), 0);
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/source_device_id", ""), "dev-follower"), 0);
+    ASSERT_EQ(http_get_local(u16HttpPort, pcPrevUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    dm_json_doc_free(pstD);
+
+    /* 9b. file://localhost/ non-image inside jail -> empty thumb_url + txt inline preview */
+    fmt_file_uri(acUri, sizeof(acUri), "localhost", acFProj, NULL);
+    (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"file_path\":\"%s\"}", acUri);
+    ASSERT_EQ(call_5696(DM_ROLE_MOBILE, acReq, &stC), DM_OK);
+    pstD = dm_json_read(stC.acJson, strlen(stC.acJson), 16384u, NULL);
+    ASSERT_TRUE(NULL != pstD);
+    pstR = dm_json_doc_root(pstD);
+    ASSERT_EQ(strncmp(dm_json_str(pstR, "/preview_url", ""), "/file/", 6u), 0);
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/thumb_url", "x"), ""), 0);
+    ASSERT_TRUE(DM_TRUE == dm_json_bool(pstR, "/is_local", DM_FALSE));
+    ASSERT_TRUE(DM_TRUE == dm_json_bool(pstR, "/can_inline_preview", DM_FALSE));
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/file_ext", ""), "txt"), 0);
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/source_device_id", ""), "dev-follower"), 0);
+    dm_json_doc_free(pstD);
+
+    /* 9c. Outside-jail file:///, dotdot traversal, remote host, %00 -> -206002 */
+    fmt_file_uri(acOutUri, sizeof(acOutUri), "", acFOut, NULL);
+    (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"file_path\":\"%s\"}", acOutUri);
+    ASSERT_EQ(call_5696(DM_ROLE_MOBILE, acReq, &stC), BF_TOOL_E_PATH_ESCAPE);
+
+    fmt_file_uri(acTravUri, sizeof(acTravUri), "", acProjDir, "/../outside_secret/passwd.txt");
+    (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"file_path\":\"%s\"}", acTravUri);
+    ASSERT_EQ(call_5696(DM_ROLE_MOBILE, acReq, &stC), BF_TOOL_E_PATH_ESCAPE);
+
+    ASSERT_EQ(call_5696(DM_ROLE_MOBILE,
+                        "{\"proj_id\":1,\"file_path\":\"file://evil.com/etc/passwd\"}", &stC),
+              BF_TOOL_E_PATH_ESCAPE);
+    fmt_file_uri(acUri, sizeof(acUri), "", acFProj, "%00.png");
+    (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":1,\"file_path\":\"%s\"}", acUri);
+    ASSERT_EQ(call_5696(DM_ROLE_MOBILE, acReq, &stC), BF_TOOL_E_PATH_ESCAPE);
+  }
+
+  /* (10) BF-870: 5698 tool.file.attach.list authoritative media fields */
+  {
+    rpc_cap_st stAdd, stList;
+    dm_json_doc_t *pstD = NULL;
+    const dm_json_val_t *pstR = NULL;
+    const char *pcPrevUrl = NULL;
+
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"proj_id\":1,\"bot_id\":71,\"work_dir\":\"%s\",\"file_path\":\"%s\","
+                   "\"mime_type\":\"image/png\",\"storage_mode\":\"ref\"}",
+                   acProjDir, acFPng);
+    memset(&stAdd, 0, sizeof(stAdd));
+    stAdd.iPending = 1;
+    ASSERT_EQ(bf_api_local_rpc_dispatch_async(DM_ROLE_UI, 0u, BF_RPC_TOOL_FILE_ATTACH_ADD, acReq,
+                                              strlen(acReq), on_rpc, &stAdd),
+              DM_OK);
+    while (stAdd.iPending > 0)
+      (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
+    ASSERT_EQ(stAdd.iRc, DM_OK);
+
+    memset(&stList, 0, sizeof(stList));
+    stList.iPending = 1;
+    ASSERT_EQ(bf_api_local_rpc_dispatch_async(DM_ROLE_MOBILE, 0u, BF_RPC_TOOL_FILE_ATTACH_LIST,
+                                              "{\"proj_id\":1}", 13u, on_rpc, &stList),
+              DM_OK);
+    while (stList.iPending > 0)
+      (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
+    ASSERT_EQ(stList.iRc, DM_OK);
+    pstD = dm_json_read(stList.acJson, strlen(stList.acJson), 16384u, NULL);
+    ASSERT_TRUE(NULL != pstD);
+    pstR = dm_json_doc_root(pstD);
+    pcPrevUrl = dm_json_str(pstR, "/items/0/preview_url", "");
+    ASSERT_EQ(strncmp(pcPrevUrl, "/file/", 6u), 0);
+    ASSERT_TRUE(NULL != strstr(dm_json_str(pstR, "/items/0/thumb_url", ""), "?thumb=1"));
+    ASSERT_TRUE(DM_TRUE == dm_json_bool(pstR, "/items/0/is_local", DM_FALSE));
+    ASSERT_TRUE(DM_TRUE == dm_json_bool(pstR, "/items/0/can_inline_preview", DM_FALSE));
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/items/0/mime_type", ""), "image/png"), 0);
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/items/0/file_ext", ""), "png"), 0);
+    ASSERT_EQ(strcmp(dm_json_str(pstR, "/items/0/source_device_id", ""), "dev-follower"), 0);
+    ASSERT_EQ(http_get_local(u16HttpPort, pcPrevUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    dm_json_doc_free(pstD);
+  }
+
+  /* (11) BF-1166: UTF-8 charset guard + SVG/HTML base-MIME CSP parity + CRLF neutralization */
+  {
+    char acOut[160], acFMd[384];
+    const char *pcMdUtf8 = "# 中文标题\n独立全屏预览绝不能乱码。";
+    bf_tool_attach_item_st stAtt;
+    bf_tool_preview_token_st stTok;
+
+    /* 11a. Direct unit matrix on bf__rpc_http_ensure_utf8_mime() */
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("text/markdown", acOut, sizeof(acOut)),
+                     "text/markdown; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("text/plain", acOut, sizeof(acOut)),
+                     "text/plain; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("text/csv", acOut, sizeof(acOut)),
+                     "text/csv; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/json", acOut, sizeof(acOut)),
+                     "application/json; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/xml", acOut, sizeof(acOut)),
+                     "application/xml; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/javascript", acOut, sizeof(acOut)),
+                     "application/javascript; charset=utf-8"),
+              0);
+    ASSERT_EQ(
+        strcmp(bf__rpc_http_ensure_utf8_mime("application/x-javascript", acOut, sizeof(acOut)),
+               "application/x-javascript; charset=utf-8"),
+        0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/yaml", acOut, sizeof(acOut)),
+                     "application/yaml; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/x-yaml", acOut, sizeof(acOut)),
+                     "application/x-yaml; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/toml", acOut, sizeof(acOut)),
+                     "application/toml; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/sql", acOut, sizeof(acOut)),
+                     "application/sql; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/csv", acOut, sizeof(acOut)),
+                     "application/csv; charset=utf-8"),
+              0);
+    ASSERT_EQ(
+        strcmp(bf__rpc_http_ensure_utf8_mime("application/problem+json", acOut, sizeof(acOut)),
+               "application/problem+json; charset=utf-8"),
+        0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/atom+xml", acOut, sizeof(acOut)),
+                     "application/atom+xml; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("image/svg+xml", acOut, sizeof(acOut)),
+                     "image/svg+xml; charset=utf-8"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("TEXT/HTML", acOut, sizeof(acOut)),
+                     "TEXT/HTML; charset=utf-8"),
+              0);
+
+    /* Existing charset parameter preserved untouched (no double charset) */
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("text/plain; charset=gbk", acOut, sizeof(acOut)),
+                     "text/plain; charset=gbk"),
+              0);
+    ASSERT_EQ(
+        strcmp(bf__rpc_http_ensure_utf8_mime("text/markdown; CHARSET=UTF-8", acOut, sizeof(acOut)),
+               "text/markdown; CHARSET=UTF-8"),
+        0);
+
+    /* Binary types MUST NOT get charset=utf-8 */
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("image/png", acOut, sizeof(acOut)), "image/png"),
+              0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("application/pdf", acOut, sizeof(acOut)),
+                     "application/pdf"),
+              0);
+    ASSERT_EQ(
+        strcmp(bf__rpc_http_ensure_utf8_mime("application/octet-stream", acOut, sizeof(acOut)),
+               "application/octet-stream"),
+        0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("video/mp4", acOut, sizeof(acOut)), "video/mp4"),
+              0);
+    ASSERT_EQ(
+        strcmp(bf__rpc_http_ensure_utf8_mime("audio/mpeg", acOut, sizeof(acOut)), "audio/mpeg"), 0);
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime(NULL, acOut, sizeof(acOut)),
+                     "application/octet-stream"),
+              0);
+    ASSERT_EQ(
+        strcmp(bf__rpc_http_ensure_utf8_mime("", acOut, sizeof(acOut)), "application/octet-stream"),
+        0);
+
+    /* CRLF header injection neutralized safely */
+    ASSERT_EQ(strcmp(bf__rpc_http_ensure_utf8_mime("text/markdown\r\nX-Injected: 1", acOut,
+                                                   sizeof(acOut)),
+                     "text/markdown; charset=utf-8"),
+              0);
+    ASSERT_TRUE(NULL == strchr(acOut, '\r'));
+    ASSERT_TRUE(NULL == strchr(acOut, '\n'));
+    ASSERT_TRUE(NULL == strstr(acOut, "X-Injected"));
+
+    /* 11b. Live HTTP GET + HEAD /file/<token> with acMimeHint="text/markdown" (no charset) */
+    (void)snprintf(acFMd, sizeof(acFMd), "%s/notes.md", acProjDir);
+    ASSERT_EQ(dm_fs_write_atomic(acFMd, pcMdUtf8, strlen(pcMdUtf8), 0600), DM_OK);
+    memset(&stAtt, 0, sizeof(stAtt));
+    stAtt.i64ID = 11661;
+    stAtt.i64ProjID = 1;
+    bf_str_copy(stAtt.acFilePath, sizeof(stAtt.acFilePath), acFMd);
+    bf_str_copy(stAtt.acMimeType, sizeof(stAtt.acMimeType), "text/markdown");
+    ASSERT_EQ(bf_biz_tool_file_preview_token_issue_registered(&stAtt, bf_now_utc_ms(), &stTok),
+              DM_OK);
+    (void)snprintf(acUrl, sizeof(acUrl), "/file/%s", stTok.acToken);
+    ASSERT_EQ(http_req_local(u16HttpPort, "HEAD", acUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    ASSERT_TRUE(NULL != strstr(acHttp, "Content-Type: text/markdown; charset=utf-8"));
+    ASSERT_EQ(http_get_local(u16HttpPort, acUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    ASSERT_TRUE(NULL != strstr(acHttp, "Content-Type: text/markdown; charset=utf-8"));
+    ASSERT_TRUE(NULL != strstr(acHttp, pcMdUtf8));
+
+    /* 11c. Live HTTP /file/<token> with acMimeHint="image/svg+xml" -> charset=utf-8 AND SVG CSP */
+    memset(&stAtt, 0, sizeof(stAtt));
+    stAtt.i64ID = 11662;
+    stAtt.i64ProjID = 1;
+    bf_str_copy(stAtt.acFilePath, sizeof(stAtt.acFilePath), acFSvg);
+    bf_str_copy(stAtt.acMimeType, sizeof(stAtt.acMimeType), "image/svg+xml");
+    ASSERT_EQ(bf_biz_tool_file_preview_token_issue_registered(&stAtt, bf_now_utc_ms(), &stTok),
+              DM_OK);
+    (void)snprintf(acUrl, sizeof(acUrl), "/file/%s", stTok.acToken);
+    ASSERT_EQ(http_get_local(u16HttpPort, acUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    ASSERT_TRUE(NULL != strstr(acHttp, "Content-Type: image/svg+xml; charset=utf-8"));
+    ASSERT_TRUE(NULL != strstr(acHttp, "Content-Security-Policy: sandbox; default-src 'none'"));
+    ASSERT_TRUE(NULL == strstr(acHttp, "allow-scripts"));
+
+    /* 11d. Live HTTP /file/<token> with mixed-case "TEXT/HTML" -> charset=utf-8 AND HTML CSP */
+    memset(&stAtt, 0, sizeof(stAtt));
+    stAtt.i64ID = 11663;
+    stAtt.i64ProjID = 1;
+    bf_str_copy(stAtt.acFilePath, sizeof(stAtt.acFilePath), acFHtml);
+    bf_str_copy(stAtt.acMimeType, sizeof(stAtt.acMimeType), "TEXT/HTML");
+    ASSERT_EQ(bf_biz_tool_file_preview_token_issue_registered(&stAtt, bf_now_utc_ms(), &stTok),
+              DM_OK);
+    (void)snprintf(acUrl, sizeof(acUrl), "/file/%s", stTok.acToken);
+    ASSERT_EQ(http_get_local(u16HttpPort, acUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    ASSERT_TRUE(NULL != strstr(acHttp, "Content-Type: TEXT/HTML; charset=utf-8"));
+    ASSERT_TRUE(NULL != strstr(acHttp, "sandbox allow-scripts"));
+
+    /* 11e. Live HTTP /file/<token> with binary "image/png" -> NO charset=utf-8 */
+    memset(&stAtt, 0, sizeof(stAtt));
+    stAtt.i64ID = 11664;
+    stAtt.i64ProjID = 1;
+    bf_str_copy(stAtt.acFilePath, sizeof(stAtt.acFilePath), acFPng);
+    bf_str_copy(stAtt.acMimeType, sizeof(stAtt.acMimeType), "image/png");
+    ASSERT_EQ(bf_biz_tool_file_preview_token_issue_registered(&stAtt, bf_now_utc_ms(), &stTok),
+              DM_OK);
+    (void)snprintf(acUrl, sizeof(acUrl), "/file/%s", stTok.acToken);
+    ASSERT_EQ(http_get_local(u16HttpPort, acUrl, &iSt, acHttp, sizeof(acHttp)), DM_OK);
+    ASSERT_EQ(iSt, 200);
+    ASSERT_TRUE(NULL != strstr(acHttp, "Content-Type: image/png\r\n"));
+    ASSERT_TRUE(NULL == strstr(acHttp, "charset="));
+  }
   return 0;
 }
 
 int main(void)
 {
-  char acDir[256], acDb[320];
+  char acDir[BF_TEST_DB_PATH_CAP], acDb[BF_TEST_DB_PATH_CAP + 64u];
   bf_svc_blob_opt_st stBlob;
   bf_svc_sync_opt_st stSync;
   bf_biz_cluster_opt_st stCl;
@@ -582,15 +893,21 @@ int main(void)
   bf_api_local_rpc_opt_st stRpc;
   uint16 u16Port = (uint16)(39100u + ((unsigned)dm_os_getpid() % 1000u));
   size_t uLeaked = 0u;
+  char *pcSlash = NULL;
 
   dm_set_loop_thread();
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
   ASSERT_EQ(dm_link_init(), DM_OK);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf711_prev_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf711_prev", acDir, sizeof(acDir)), DM_OK);
+  for (pcSlash = acDir; '\0' != *pcSlash; pcSlash++)
+  {
+    if ('\\' == *pcSlash)
+    {
+      *pcSlash = '/';
+    }
+  }
   (void)snprintf(acDb, sizeof(acDb), "%s/bf711.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);

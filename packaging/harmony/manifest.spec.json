@@ -1,13 +1,8 @@
 {
   "platform": "harmony-arm64",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "release_manifest": "resources/rawfile/release-manifest.json",
   "required_entries": [
-    {
-      "path": "libs/arm64-v8a/libapp.so",
-      "min_bytes": 100000,
-      "arch": "elf-arm64"
-    },
     {
       "path": "libs/arm64-v8a/libh264_ohos_napi.so",
       "min_bytes": 16384,
@@ -19,6 +14,14 @@
     },
     {
       "path": "ets/modules.abc",
+      "min_bytes": 1024
+    },
+    {
+      "path": "resources/rawfile/desktop_ui/index.html",
+      "min_bytes": 256
+    },
+    {
+      "path": "resources/rawfile/desktop_ui/bf_mobile_host_shim.js",
       "min_bytes": 1024
     }
   ]

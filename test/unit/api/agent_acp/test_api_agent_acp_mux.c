@@ -14,6 +14,7 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
@@ -796,21 +797,9 @@ static void mux_test_tmpdir(char *pcBuf, size_t uCap)
     return;
   }
   pcBuf[0] = '\0';
-  if ((0 != dm_os_getenv("TMPDIR", pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
+  if ((0 != dm_os_tmpdir(pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
   {
-    uEnvCap = uCap;
-    if ((0 != dm_os_getenv("TEMP", pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
-    {
-      uEnvCap = uCap;
-      if ((0 != dm_os_getenv("TMP", pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
-      {
-#ifdef _WIN32
-        (void)snprintf(pcBuf, uCap, ".");
-#else
-        (void)snprintf(pcBuf, uCap, "/tmp");
-#endif
-      }
-    }
+    (void)snprintf(pcBuf, uCap, ".");
   }
   uLen = strlen(pcBuf);
   while ((uLen > 1u) && (('/' == pcBuf[uLen - 1u]) || ('\\' == pcBuf[uLen - 1u])) &&
@@ -1628,7 +1617,12 @@ static int test_bf277_p1_regressions(const char *pcSelfExe)
   ASSERT_EQ(bf_chat_msg_history(stBotW.stOut.i64DmConvID, 0, 20u, on_hist_got, &stHistW), DM_OK);
   wait_flag(&stHistW.iPending);
   ASSERT_TRUE(NULL != strstr(stHistW.acLastBotText, "[SESSION_RECOVERY_CONTEXT]"));
-  ASSERT_TRUE(NULL != strstr(stHistW.acLastBotText, "ZEPHYR_277"));
+  /* BF-1106: 8A's 95% session/load usage legitimately commits a post-turn session_handoff anchor,
+   * so bf_chat__db_build_history_summary anchors recovery from that handoff forward. Verify both
+   * the handoff anchor and recent post-handoff turns survive the auto->turbo hard-boundary split.
+   */
+  ASSERT_TRUE(NULL != strstr(stHistW.acLastBotText, "BEFORE_TURBO_SWITCH"));
+  ASSERT_TRUE(NULL != strstr(stHistW.acLastBotText, "KEEP_ALIVE_3"));
   printf("  [PASS] BF-277 Test 8C (R-3): mid-conv auto->turbo switch preserves history context\n");
 
   /* 8D (Dead-pipe): svc/proc 已进入 STOPPING 但 pfExit 尚未到达前立即发消息，首包撞死管道触发
@@ -2574,13 +2568,17 @@ static int test_bf490_dual_watermark_and_idle_handoff_hook(void)
   ASSERT_STR_EQ(stRec.stLast.acReason, "compact_red");
   ASSERT_EQ(stRec.stLast.u32CompactCount, 5u);
 
-  /* 表 A 兜底爆窗: >=92% 连续 2 轮触发 context_92_2turns */
+  /* 表 A 兜底爆窗: BF-1106 首轮 >=80% 黄区触发 yellow_idle_boundary（由 biz 判定是否真闲），
+   * 连续第 2 轮 >=92% 升级为红区硬触发 context_92_2turns */
   bf_acp__watermark_reset_slot(pstSlot);
   bf_acp__watermark_on_usage(pstSlot, 93000u, 100000u, 93u);
   bf_acp__watermark_on_turn_done(pstSlot, 1000u, 100u);
-  ASSERT_EQ(stRec.u32TriggerCalls, 1u);
-  bf_acp__watermark_on_turn_done(pstSlot, 1000u, 100u);
   ASSERT_EQ(stRec.u32TriggerCalls, 2u);
+  ASSERT_EQ(stRec.stLast.u8Zone, 1u);
+  ASSERT_STR_EQ(stRec.stLast.acReason, "yellow_idle_boundary");
+  bf_acp__watermark_on_turn_done(pstSlot, 1000u, 100u);
+  ASSERT_EQ(stRec.u32TriggerCalls, 3u);
+  ASSERT_EQ(stRec.stLast.u8Zone, 2u);
   ASSERT_STR_EQ(stRec.stLast.acReason, "context_92_2turns");
 
   pstSlot->bUsed = DM_FALSE;
@@ -2761,7 +2759,8 @@ static int on_bf502_push_send(dm_in dm_conn_id_t u64ConnID, dm_in uint16 u16Topi
     size_t uCopy = (u32Len < (sizeof(acTmp) - 1u)) ? (size_t)u32Len : (sizeof(acTmp) - 1u);
     memcpy(acTmp, pvJson, uCopy);
     acTmp[uCopy] = '\0';
-    if (NULL != strstr(acTmp, "\"kind\":\"stream_heartbeat\""))
+    if ((NULL != strstr(acTmp, "\"event\":\"turn_snapshot\"")) &&
+        (NULL != strstr(acTmp, "\"reason\":\"heartbeat\"")))
     {
       pstC->u32HeartbeatCnt++;
       bf_str_copy(pstC->acLastHeartbeat, sizeof(pstC->acLastHeartbeat), acTmp);
@@ -2801,9 +2800,7 @@ static int test_bf502_cancel_busy_defer_errno_and_stream_heartbeat(const char *p
   ASSERT_STR_EQ(bf_errno_name(DM_LINK_ERR_STATE), "DM_LINK_ERR_STATE");
   ASSERT_STR_EQ(bf_errno_name(DM_UNSUPPORTED), "DM_UNSUPPORTED");
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf502_mux_%llu",
-                 (unsigned long long)(dm_hrtime() % 1000000ull));
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf502_mux", acDir, sizeof(acDir)), DM_OK);
   ASSERT_EQ(setup_path_env(&stEnv, acDir, pcSelfExe, "--tag agy", "--tag claude", "--tag codex",
                            "--tag gemini", "--tag dsh"),
             0);
@@ -2905,7 +2902,8 @@ static int test_bf502_cancel_busy_defer_errno_and_stream_heartbeat(const char *p
   stPushCap.u32HeartbeatCnt = 0u;
   bf_acp__presence_keepalive_tick();
   ASSERT_EQ(stPushCap.u32HeartbeatCnt, 1u);
-  ASSERT_TRUE(NULL != strstr(stPushCap.acLastHeartbeat, "\"event\":\"stream_heartbeat\""));
+  ASSERT_TRUE(NULL != strstr(stPushCap.acLastHeartbeat, "\"event\":\"turn_snapshot\""));
+  ASSERT_TRUE(NULL != strstr(stPushCap.acLastHeartbeat, "\"reason\":\"heartbeat\""));
   ASSERT_TRUE(NULL != strstr(stPushCap.acLastHeartbeat, "\"conv_id\":5021"));
   ASSERT_TRUE(NULL != strstr(stPushCap.acLastHeartbeat, "\"turn_id\":50201"));
   ASSERT_TRUE(NULL != strstr(stPushCap.acLastHeartbeat, "\"phase\":\"thinking\""));
@@ -3006,9 +3004,7 @@ static int test_bf508_dead_pipe_whitelist_shared_guard_and_zero_zombie(const cha
   ASSERT_EQ(bf_acp__is_dead_pipe_rc(DM_UNSUPPORTED), DM_FALSE);
   ASSERT_EQ(bf_acp__is_dead_pipe_rc(DM_EAGAIN), DM_FALSE);
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf508_mux_%llu",
-                 (unsigned long long)(dm_hrtime() % 1000000ull));
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf508_mux", acDir, sizeof(acDir)), DM_OK);
   ASSERT_EQ(setup_path_env(&stEnv, acDir, pcSelfExe, "--tag agy", "--tag claude", "--tag codex",
                            "--tag gemini", "--tag dsh"),
             0);
@@ -3231,7 +3227,9 @@ static int on_bf509_push_send(dm_in dm_conn_id_t u64ConnID, dm_in uint16 u16Topi
     size_t uCopy = (u32Len < (sizeof(acTmp) - 1u)) ? (size_t)u32Len : (sizeof(acTmp) - 1u);
     memcpy(acTmp, pvJson, uCopy);
     acTmp[uCopy] = '\0';
-    if (NULL != strstr(acTmp, "\"kind\":\"error\""))
+    if ((NULL != strstr(acTmp, "\"event\":\"turn_snapshot\"")) &&
+        (NULL != strstr(acTmp, "\"reason\":\"terminal\"")) &&
+        (NULL != strstr(acTmp, "\"phase\":\"error\"")))
     {
       pstC->u32ErrorCnt++;
       bf_str_copy(pstC->acLastError, sizeof(pstC->acLastError), acTmp);
@@ -3274,9 +3272,7 @@ test_bf509_busy_on_idle_no_deadlock_cancel_defer_and_oversized_frame(const char 
   ASSERT_EQ(bf_acp__is_dead_pipe_rc(DM_BUSY), DM_FALSE);
   ASSERT_EQ(bf_acp__is_dead_pipe_rc(DM_RANGE), DM_FALSE);
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf509_mux_%llu",
-                 (unsigned long long)(dm_hrtime() % 1000000ull));
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf509_mux", acDir, sizeof(acDir)), DM_OK);
   ASSERT_EQ(setup_path_env(&stEnv, acDir, pcSelfExe, "--tag agy", "--tag claude", "--tag codex",
                            "--tag gemini", "--tag dsh"),
             0);
@@ -3603,8 +3599,7 @@ static int test_w1b_bf533_silent_retire_and_timeout(void)
   bf_acp_proc_st *pstProc = NULL;
 
   printf("[TEST] W1-B (BF-533 S-17): Mode B silent retire success + timeout Mode C fallback\n");
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_w1b_retire_%lld", (long long)dm_hrtime());
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("w1b_retire", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDbPath, sizeof(acDbPath), "%s/botflow.db", acDir);
 
   dm_set_init_phase(DM_TRUE);

@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "svc.sync.tr"
 
 #include "bf_svc_sync_transport_priv.h"
+#include "common/bf_common_util.h"
 #include "common/bf_dfx_log.h"
 #include "svc/sched/bf_svc_sched.h"
 
@@ -338,6 +339,49 @@ bool_t sync__tr_is_running(void)
   return g_stTr.bRunning;
 }
 
+void sync__tr_rx_backpressure_set(dm_in const char *pcPeerIDOpt, dm_in bool_t bPause)
+{
+  uint32 u32I = 0u;
+  uint64 u64NowMono = 0u;
+
+  if (DM_FALSE == g_stTr.bRunning)
+  {
+    return;
+  }
+  if (DM_FALSE == bPause)
+  {
+    u64NowMono = (uint64)bf_now_mono_ms();
+  }
+  for (u32I = 0u; u32I < BF_SYNC_TR_CONN_MAX; u32I++)
+  {
+    bf__sync_conn_st *pstC = g_stTr.apstConns[u32I];
+    if ((NULL == pstC) || (DM_TRUE == pstC->bClosing) || (DM_FALSE == pstC->bConnected) ||
+        (DM_FALSE == pstC->bAuthed))
+    {
+      continue;
+    }
+    if ((NULL != pcPeerIDOpt) && ('\0' != pcPeerIDOpt[0]) &&
+        (0 != strcmp(pstC->acPeerID, pcPeerIDOpt)))
+    {
+      continue;
+    }
+    if ((DM_TRUE == bPause) && (DM_FALSE == pstC->bReadPaused))
+    {
+      (void)dm_read_stop((dm_stream_st *)&pstC->stTcp);
+      pstC->bReadPaused = DM_TRUE;
+    }
+    else if ((DM_FALSE == bPause) && (DM_TRUE == pstC->bReadPaused))
+    {
+      pstC->bReadPaused = DM_FALSE;
+      pstC->u64LastRxMonoMs = u64NowMono;
+      if (0 != dm_read_start((dm_stream_st *)&pstC->stTcp, sync__tr_alloc_cb, sync__tr_read_cb))
+      {
+        sync__tr_close_conn(pstC);
+      }
+    }
+  }
+}
+
 bool_t sync__tr_is_proj_enabled(dm_in const char *pcProjUID)
 {
   if (NULL != g_stTr.stHooks.pfIsProjSyncEnabled)
@@ -625,7 +669,8 @@ static void sync__tr_on_tick(dm_in const bf_sched_fire_ctx_st *pstCtx, dm_io voi
       sync__tr_close_conn(pstC);
       continue;
     }
-    if ((DM_TRUE == pstC->bAuthed) && (u64NowMono >= pstC->u64LastRxMonoMs) &&
+    if ((DM_TRUE == pstC->bAuthed) && (DM_FALSE == pstC->bReadPaused) &&
+        (u64NowMono >= pstC->u64LastRxMonoMs) &&
         ((u64NowMono - pstC->u64LastRxMonoMs) >= (uint64)BF_SYNC_TR_IDLE_TIMEOUT_MS))
     {
       sync__tr_dfx_conn_ev(BF_SYNC_DFX_KEEPALIVE_TIMEOUT, pstC->acPeerID, pstC->acRemoteIp,
@@ -810,7 +855,7 @@ int bf_svc_sync_transport_start(dm_in uint16 u16Port,
   struct sockaddr_storage stBound;
   int iAddrLen = (int)sizeof(stBound);
   uint16 u16EffPort = u16Port;
-  const char *pcEnv = getenv("BOTFLOW_SYNC_PORT");
+  char acEnv[32];
   bf_sched_job_req_st stReq;
 
   if (DM_TRUE != g_stSync.bInited)
@@ -835,9 +880,9 @@ int bf_svc_sync_transport_start(dm_in uint16 u16Port,
     g_stTr.stHooks = *pstHooks;
   }
   sync__rpc_init(g_stTr.stHooks.pfOnRpcReq, g_stTr.stHooks.pvUser);
-  if ((0u == u16EffPort) && (NULL != pcEnv) && ('\0' != pcEnv[0]))
+  if ((0u == u16EffPort) && (DM_TRUE == bf_env_get("BOTFLOW_SYNC_PORT", acEnv, sizeof(acEnv))))
   {
-    long lP = strtol(pcEnv, NULL, 10);
+    long lP = strtol(acEnv, NULL, 10);
     if ((lP >= 0L) && (lP <= 65535L))
     {
       u16EffPort = (uint16)lP;

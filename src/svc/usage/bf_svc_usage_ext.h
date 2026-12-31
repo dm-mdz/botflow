@@ -62,6 +62,10 @@ typedef struct bf_usage_summary
   int64 i64CacheReadTokens;
   int64 i64CacheCreateTokens;
   int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  int64 i64EffectiveBilledTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
   double dCostUsd;
 } bf_usage_summary_st;
 
@@ -80,8 +84,13 @@ typedef struct bf_cat_probe_item
 
 #define BF_USAGE_TURNS_QUERY_MAX 500u
 #define BF_USAGE_DAILY_BUCKET_MAX 400u
+#define BF_USAGE_HOURLY_BUCKET_MAX 24u
 #define BF_USAGE_VENDOR_BUCKET_MAX 64u
+#define BF_USAGE_MODEL_BUCKET_MAX 64u
+#define BF_USAGE_PROJ_BUCKET_MAX 64u
+#define BF_USAGE_BOT_BUCKET_MAX 64u
 #define BF_USAGE_TZ_OFFSET_MIN_LIMIT 840
+#define BF_QUOTA_PATROL_PERIOD_MS 600000u
 
 typedef struct bf_usage_daily_bucket
 {
@@ -92,8 +101,28 @@ typedef struct bf_usage_daily_bucket
   int64 i64CacheReadTokens;
   int64 i64CacheCreateTokens;
   int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
   double dCostUsd;
 } bf_usage_daily_bucket_st;
+
+typedef struct bf_usage_hourly_bucket
+{
+  uint32 u32Hour;
+  char acDate[16];
+  int64 i64Turns;
+  int64 i64InputTokens;
+  int64 i64OutputTokens;
+  int64 i64CacheReadTokens;
+  int64 i64CacheCreateTokens;
+  int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
+  uint32 u32Pct;
+  double dCostUsd;
+} bf_usage_hourly_bucket_st;
 
 typedef struct bf_usage_vendor_bucket
 {
@@ -104,8 +133,61 @@ typedef struct bf_usage_vendor_bucket
   int64 i64CacheReadTokens;
   int64 i64CacheCreateTokens;
   int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
+  uint32 u32Pct;
   double dCostUsd;
 } bf_usage_vendor_bucket_st;
+
+typedef struct bf_usage_model_bucket
+{
+  char acModel[96];
+  char acVendor[32];
+  int64 i64Turns;
+  int64 i64InputTokens;
+  int64 i64OutputTokens;
+  int64 i64CacheReadTokens;
+  int64 i64CacheCreateTokens;
+  int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
+  uint32 u32Pct;
+  double dCostUsd;
+} bf_usage_model_bucket_st;
+
+typedef struct bf_usage_proj_bucket
+{
+  int64 i64ProjID;
+  int64 i64Turns;
+  int64 i64InputTokens;
+  int64 i64OutputTokens;
+  int64 i64CacheReadTokens;
+  int64 i64CacheCreateTokens;
+  int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
+  uint32 u32Pct;
+  double dCostUsd;
+} bf_usage_proj_bucket_st;
+
+typedef struct bf_usage_bot_bucket
+{
+  int64 i64BotID;
+  int64 i64Turns;
+  int64 i64InputTokens;
+  int64 i64OutputTokens;
+  int64 i64CacheReadTokens;
+  int64 i64CacheCreateTokens;
+  int64 i64ReasoningTokens;
+  int64 i64TotalTokens;
+  double dCacheHitRatio;
+  double dCacheHitPct;
+  uint32 u32Pct;
+  double dCostUsd;
+} bf_usage_bot_bucket_st;
 
 typedef struct bf_usage_turn_row
 {
@@ -144,6 +226,9 @@ typedef struct bf_quota_info
   char acVendor[32];
   bool_t bValid;
   bool_t bStale;
+  bool_t bInFlight;
+  bool_t bThrottled;
+  uint32 u32RetryAfterMs;
   double dRemainingRatio;
   double dRemainingUsd;
   double dUsedUsd;
@@ -152,6 +237,7 @@ typedef struct bf_quota_info
   char acPlan[64];
   char acDataSource[24];
   int64 i64UpdatedMs;
+  int64 i64NextPatrolMs;
   uint32 u32BucketCount;
   bf_quota_bucket_st astBuckets[BF_QUOTA_BUCKET_MAX];
   int iLastErr;
@@ -171,8 +257,16 @@ typedef struct bf_usage_query_res
   uint32 u32Count;
   const bf_usage_daily_bucket_st *pastDaily;
   uint32 u32DailyCount;
+  const bf_usage_hourly_bucket_st *pastHourly;
+  uint32 u32HourlyCount;
   const bf_usage_vendor_bucket_st *pastVendors;
   uint32 u32VendorCount;
+  const bf_usage_model_bucket_st *pastModels;
+  uint32 u32ModelCount;
+  const bf_usage_proj_bucket_st *pastProjects;
+  uint32 u32ProjectCount;
+  const bf_usage_bot_bucket_st *pastBots;
+  uint32 u32BotCount;
 } bf_usage_query_res_st;
 
 typedef bool_t (*bf_usage_proxy_get_fn)(dm_out bf_usage_proxy_cfg_st *pstOut, dm_io void *pvUser);
@@ -342,9 +436,11 @@ int usage_query_turns(dm_in int64 i64ProjID, dm_in const char *pcVendorOpt, dm_i
                       dm_in bf_usage_turns_cb pfDone, dm_io void *pvUser);
 int usage_quota_get(dm_in const char *pcVendor, dm_in bool_t bForce, dm_in bf_usage_quota_cb pfDone,
                     dm_io void *pvUser);
-int usage_quota_peek_or_kick(dm_in const char *pcVendor, dm_out bf_quota_info_st *pstOut);
+int usage_quota_peek_cache(dm_in const char *pcVendor, dm_out bf_quota_info_st *pstOut);
 int usage_quota_prewarm_available(void);
-void usage_quota_mark_dirty(dm_in const char *pcVendor);
+void usage_quota_patrol_start(dm_in const char *pcDataDir, dm_in const char *pcDeviceID);
+int64 usage_quota_patrol_next_ms(void);
+void usage_quota_on_exhausted(dm_in const char *pcVendor);
 void usage_quota_set_proxy_provider(dm_in bf_usage_proxy_get_fn pfGetProxy, dm_io void *pvUser);
 int usage_quota_parse_agy_json(dm_in const char *pcJson, dm_in size_t uLen,
                                dm_out bf_quota_info_st *pstOut);
@@ -383,6 +479,9 @@ uint32 catalog_assets_for_bot(dm_in int64 i64ProjID, dm_in int64 i64BotID, dm_in
                               dm_out bf_acct_asset_item_st *pastOut, dm_in uint32 u32Cap);
 uint32 catalog_mcp_assets_for_bot(dm_in int64 i64ProjID, dm_in int64 i64BotID,
                                   dm_out bf_acct_asset_item_st *pastOut, dm_in uint32 u32Cap);
+bool_t catalog_mcp_asset_find_by_name(dm_in const char *pcName,
+                                      dm_out bf_acct_asset_item_st *pstOut);
+bool_t bf_mcp_spec_has_plaintext_secret(dm_in const char *pcSpecJson);
 int catalog_legacy_providers_snapshot_db(dm_in dm_db_st *pstDb,
                                          dm_out bf_acct_provider_item_st *pastOut,
                                          dm_in uint32 u32Cap, dm_out uint32 *pu32Cnt);

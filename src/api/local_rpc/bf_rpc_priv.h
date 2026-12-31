@@ -8,6 +8,7 @@
 #define BF_RPC_PRIV_H
 
 #include "api/local_rpc/bf_api_local_rpc.h"
+#include "biz/cluster/bf_biz_cluster.h"
 #include "common/bf_common_util.h"
 #include "common/bf_jbuf.h"
 
@@ -30,6 +31,18 @@
 #define BF_RPC_WS_CONN_CAP 64u
 #define BF_RPC_PEER_TERM_SUB_CONN_ID 0x7FFFF001ULL
 #define BF_RPC_PEER_PUSH_SUB_CONN_ID 0x7FFFF002ULL
+#ifndef BF_SEC_E_ACCOUNT_SWITCHING
+#define BF_SEC_E_ACCOUNT_SWITCHING (-202019)
+#endif
+
+typedef enum bf__rpc_acct_switch_state
+{
+  BF_RPC_ACCT_READY = 0,
+  BF_RPC_ACCT_SWITCHING = 1,
+  BF_RPC_ACCT_LOCKED = 2
+} bf__rpc_acct_switch_state_et;
+
+typedef void (*bf_rpc_acct_exit_cb)(dm_in int iExitCode, dm_io void *pvUser);
 
 typedef struct bf__rpc_log_ent
 {
@@ -64,6 +77,7 @@ typedef struct bf__rpc_conn_auth
   dm_conn_id_t u64ConnID;
   bool_t bAuthed;
   uint32 u32BoundRole;
+  uint64 u64AuthEpoch;
 } bf__rpc_conn_auth_st;
 
 /* 内部连接/HTTP/WS 请求回调原型 */
@@ -79,6 +93,8 @@ typedef struct bf__rpc_ws_conn
   bool_t bAuthed;
   bool_t bServerClosing;
   uint32 u32Role;
+  uint64 u64AuthEpoch;
+  char acMobileDevID[64];
   bf__rpc_ws_send_cb pfSend;
   void *pvSendUser;
 } bf__rpc_ws_conn_st;
@@ -108,6 +124,11 @@ typedef struct bf__rpc_ctx
   uint64 u64WsPushSendFail;
   uint64 u64WsAbnormalClose;
   uint64 u64WsKeepaliveDrops;
+  bf__rpc_acct_switch_state_et eAcctSwitchState;
+  uint64 u64AuthEpoch;
+  char acRootDataDir[512];
+  bf_rpc_acct_exit_cb pfAcctExitHook;
+  void *pvAcctExitUser;
 } bf__rpc_ctx_st;
 
 extern bf__rpc_ctx_st g_stLocalRpc;
@@ -247,6 +268,11 @@ bool_t bf__rpc_conn_bind(dm_in dm_conn_id_t u64ConnID, dm_in uint32 u32Role);
 uint32 bf__ws_parse_role(dm_in const char *pcRole);
 const char *bf__rpc_role_name(dm_in uint32 u32Role);
 bf__rpc_tok_kind_et bf__rpc_classify_auth_token(dm_in const char *pcCandidate);
+bf__rpc_tok_kind_et bf__rpc_classify_auth_token_dev(dm_in const char *pcCandidate,
+                                                    dm_out char *pcMobileDevOutOpt,
+                                                    dm_in size_t uDevCap);
+void bf__rpc_ws_mobile_track(dm_io bf__rpc_ws_conn_st *pstWs, dm_in const char *pcDevID);
+void bf__rpc_ws_mobile_untrack(dm_io bf__rpc_ws_conn_st *pstWs);
 bf__rpc_tok_kind_et bf__rpc_http_classify_req(dm_in const dm_http_req_st *pstReq,
                                               dm_out bool_t *pbHasAuthHdrOut);
 int bf__rpc_resolve_hello_role(dm_in const char *pcTransport, dm_in dm_conn_id_t u64ConnID,
@@ -272,8 +298,12 @@ int bf__rpc_ipc_listen_and_publish(dm_in const char *pcIpcPath);
 void bf__rpc_ipc_cleanup_files(void);
 bool_t bf__rpc_host_is_loopback(dm_in const char *pcHost);
 bool_t bf__rpc_http_origin_is_allowed(dm_in const char *pcOrigin);
-const char *bf__rpc_http_build_cors_ct(dm_in const char *pcBaseCt, dm_in const char *pcOrigin,
-                                       dm_out char *pcBuf, dm_in size_t uCap);
+#define BF_RPC_CORS_HDR_CAP 4u
+uint32 bf__rpc_http_append_cors_hdrs(dm_in const char *pcOrigin, dm_out dm_http_hdr_kv_st *pastHdrs,
+                                     dm_in uint32 u32Cap);
+int bf__rpc_http_reply_cors(dm_in dm_conn_id_t u64ConnID, dm_in const char *pcOrigin,
+                            dm_in int iStatus, dm_in const char *pcBaseCt, dm_in const void *pvBody,
+                            dm_in uint32 u32Len);
 int bf__json_extract_top_obj_key(dm_in const char *pcJson, dm_in size_t uLen,
                                  dm_in const char *pcKey, dm_out const char **ppcOut,
                                  dm_out size_t *puOutLen, dm_out bool_t *pbFound);
@@ -286,8 +316,9 @@ int bf__rpc_dispatch_core(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint3
                           dm_in const char *pcReqJson, dm_in size_t uReqLen,
                           dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
 int bf__rpc_handle_acct_env_check(dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
-int bf__rpc_handle_proc_sec(dm_in uint32 u32LinkID, dm_in const dm_json_val_t *pstRoot,
-                            dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+int bf__rpc_handle_proc_sec(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                            dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
+                            dm_io void *pvUser);
 typedef int (*bf__rpc_catalog_local_fn)(dm_in uint32 u32Role, dm_in uint8 u8Flags,
                                         dm_in uint32 u32LinkID, dm_in bf_api_rpc_done_cb pfDone,
                                         dm_io void *pvUser);
@@ -357,6 +388,7 @@ int bf__rpc_handle_tool_preview_token(dm_in uint32 u32Role, dm_in const dm_json_
                                       dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
 void bf__rpc_emit_term_open_err(dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser, dm_in int iRc,
                                 dm_in int64 i64ProjID, dm_in const char *pcCwd);
+void bf__rpc_append_display_session_json(dm_io bf_jbuf_st *pstB);
 void bf__on_http_file_preview(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser);
 int bf__json_extract_top_params(dm_in const char *pcJson, dm_in size_t uLen,
                                 dm_out const char **ppcOut, dm_out size_t *puOutLen);
@@ -404,6 +436,26 @@ int bf__rpc_handle_cua_action(dm_in uint32 u32Role, dm_in const dm_json_val_t *p
 int bf__rpc_handle_tool_browser_cdp(dm_in uint32 u32Role, dm_in const char *pcReqJson,
                                     dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
                                     dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+int bf__rpc_handle_tool_browser_act(dm_in uint32 u32Role, dm_in const char *pcReqJson,
+                                    dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
+                                    dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+int bf__rpc_handle_tool_browser_takeover_resolve(dm_in const dm_json_val_t *pstRoot,
+                                                 dm_in bf_api_rpc_done_cb pfDone,
+                                                 dm_io void *pvUser);
+void bf__rpc_browser_mobile_reset(void);
+bool_t bf__rpc_browser_cdp_method_allowed(dm_in const char *pcMethod);
+int bf__rpc_browser_act_validate(dm_in const char *pcAction, dm_in const char *pcUrlOpt,
+                                 dm_in const dm_json_val_t *pstRoot);
+int bf__rpc_browser_mobile_guard(dm_in int64 i64ProjID, dm_in const char *pcOp,
+                                 dm_in const char *pcUrlOpt, dm_in const dm_json_val_t *pstRoot,
+                                 dm_in size_t uReqLen);
+int bf__rpc_browser_mobile_reply_guard(dm_in bool_t bIsMobile, dm_in const dm_json_val_t *pstRoot,
+                                       dm_in const char *pcResRaw, dm_in size_t uResLen);
+bool_t bf__rpc_try_proxy_browser(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                 dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                 dm_in const dm_json_val_t *pstRoot,
+                                 dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                 dm_out int *piRcOut);
 int bf__rpc_browser_autofill_bridge_emit(dm_in int64 i64ProjID, dm_in const char *pcExpOrigin,
                                          dm_in const char *pcSelectorOpt,
                                          dm_in const char *pcSecret, dm_in bool_t bAwaitBridge,
@@ -463,6 +515,14 @@ bool_t bf__rpc_try_proxy_remote_policy(dm_in const char *pcReqJson, dm_in size_t
                                        dm_in const dm_json_val_t *pstRoot,
                                        dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
                                        dm_out int *piRcOut);
+bool_t bf__rpc_try_proxy_remote_desk(dm_in uint32 u32Role, dm_in uint8 u8FrameFlags,
+                                     dm_in uint32 u32LinkID, dm_in const char *pcReqJson,
+                                     dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
+                                     dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                     dm_out int *piRcOut);
+int bf__rpc_dispatch_remote_desk(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32 u32LinkID,
+                                 dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                 dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
 bool_t bf__rpc_try_proxy_cua_lease_release(dm_in uint32 u32Role, dm_in const char *pcReqJson,
                                            dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
                                            dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
@@ -525,8 +585,19 @@ int bf__rpc_handle_dev_workspace_rpc(dm_in uint32 u32LinkID, dm_in const char *p
                                      dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
                                      dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
 void bf__rpc_peer_proxy_fini(void);
+void bf__rpc_preview_proxy_reset_all(void);
 void bf__rpc_preview_proxy_fini(void);
 void bf__rpc_preview_proxy_on_peer_lost(dm_in const char *pcPeerID);
+const char *bf__rpc_preview_extract_file_path(dm_in const dm_json_val_t *pstRoot);
+bool_t bf__rpc_lb_proxy_is_loopback_req(dm_in const dm_json_val_t *pstRoot);
+int bf__rpc_lb_proxy_mint_rpc(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
+                              dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+int bf__rpc_lb_proxy_handle_peer_rpc(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
+                                     dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+void bf__on_http_preview_proxy(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser);
+void bf__rpc_lb_proxy_on_peer_lost(dm_in const char *pcPeerID);
+void bf__rpc_lb_proxy_reset_all(void);
+void bf__rpc_lb_proxy_fini(void);
 bool_t bf__rpc_try_proxy_tool_preview_token(dm_in uint32 u32Role, dm_in const char *pcReqJson,
                                             dm_in size_t uReqLen,
                                             dm_in const dm_json_val_t *pstRoot,
@@ -592,5 +663,75 @@ int bf__rpc_dispatch_host_scan(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in 
                                dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
 int bf__rpc_host_scan_build_json(dm_in const char *pcHomeDir, dm_in const char *pcKind,
                                  dm_io bf_jbuf_st *pstOut);
+int bf__rpc_dispatch_cua_mgr(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32 u32LinkID,
+                             dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                             dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+bool_t bf__rpc_try_proxy_cua_mgr(dm_in uint32 u32LinkID, dm_in const char *pcReqJson,
+                                 dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
+                                 dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                 dm_out int *piRcOut);
+
+/* BF-836 T3-B2b: 会话隔离屏障、4624/6441..6444 编排与切换期清理钩子 */
+void bf__rpc_session_iso_init(void);
+void bf_rpc_session_set_root_dir(dm_in const char *pcRoot);
+int bf__rpc_iso_mount_active_after_unlock(void);
+void bf__rpc_iso_on_logout(void);
+bool_t bf__rpc_session_is_switching(void);
+uint64 bf__rpc_session_auth_epoch(void);
+bool_t bf__rpc_session_stream_fenced(dm_in uint64 u64StartEpoch, dm_out int *piErrCodeOut,
+                                     dm_out const char **ppcMsgOut);
+void bf__rpc_conn_auth_clear_all(void);
+uint32 bf__rpc_browser_abort_all_pending(void);
+void bf__rpc_peer_browser_abort_all(void);
+void bf__rpc_plugin_reset_all(void);
+int bf__rpc_iso_account_list(dm_in uint32 u32Role, dm_in bf_api_rpc_done_cb pfDone,
+                             dm_io void *pvUser);
+int bf__rpc_iso_account_add(dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
+                            dm_io void *pvUser);
+int bf__rpc_iso_account_switch(dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
+                               dm_io void *pvUser);
+int bf__rpc_iso_account_remove(dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
+                               dm_io void *pvUser);
+int bf__rpc_dispatch_account_sens(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32 u32LinkID,
+                                  dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                  dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+void bf__rpc_append_acct_fields(dm_io bf_jbuf_st *pstB, dm_in bool_t bFull);
+
+/* Train-3 W0: BF-870 bootstrap/dynamic/library/update dispatcher & BF-868 HTTP eval route */
+int bf__rpc_dispatch_bootstrap(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32 u32LinkID,
+                               dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                               dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser);
+void bf__on_http_ai_eval(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser);
+void bf__rpc_on_simple_rc(dm_in int iRc, dm_io void *pvUser);
+
+/* BF-1166: 文本/标记语言/SVG 预览响应头 UTF-8 charset 兜底与 CRLF 防注入 */
+const char *bf__rpc_http_ensure_utf8_mime(dm_in const char *pcMime, dm_out char *pcOut,
+                                          dm_in size_t uCap);
+
+static inline void bf__rpc_local_dev_copy(dm_out char *pcOut, dm_in size_t uCap)
+{
+  bf_cluster_status_st stCl;
+
+  if ((NULL == pcOut) || (0u == uCap))
+  {
+    return;
+  }
+  pcOut[0] = '\0';
+  memset(&stCl, 0, sizeof(stCl));
+  if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
+  {
+    bf_str_copy(pcOut, uCap, stCl.acLocalDeviceID);
+    return;
+  }
+  bf_str_copy(pcOut, uCap, g_stLocalRpc.acLocalDeviceID);
+}
+
+static inline bool_t bf__rpc_is_remote_dev(dm_in const char *pcDev)
+{
+  return ((NULL != pcDev) && ('\0' != pcDev[0]) && (0 != strcmp(pcDev, "local")) &&
+          (0 != strcmp(pcDev, g_stLocalRpc.acLocalDeviceID)))
+             ? DM_TRUE
+             : DM_FALSE;
+}
 
 #endif /* BF_RPC_PRIV_H */

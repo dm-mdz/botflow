@@ -549,6 +549,7 @@ typedef struct sync__oplog_req_job
   int64 i64SinceMs;
   uint64 u64StartMonoMs;
   bool_t bHasPagedEntities;
+  bool_t bTombstonesOnly;
 } sync__oplog_req_job_st;
 
 int sync__tr_stage_chunk(dm_in const char *pcPeerID, dm_in const char *pcItems,
@@ -852,26 +853,14 @@ static void sync__tr_collect_entity_live_db(dm_in dm_db_st *pstDb, dm_in const c
   dm_free_tag(stDig.pcLiveUidsJson);
 }
 
-static int sync__tr_oplog_req_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+static void sync__tr_collect_all_live_db(dm_in dm_db_st *pstDb, dm_io sync__oplog_req_job_st *pstJ,
+                                         dm_io char **ppcItems, dm_io size_t *puItemsLen,
+                                         dm_io size_t *puItemsCap, dm_io uint32 *pu32ChunkItems,
+                                         dm_io bf__sync_tx_frame_st **ppstHead,
+                                         dm_io bf__sync_tx_frame_st **ppstTail)
 {
-  sync__oplog_req_job_st *pstJ = (sync__oplog_req_job_st *)pvUser;
-  char *pcItems = NULL;
-  size_t uItemsLen = 0u;
-  size_t uItemsCap = 1024u;
-  uint32 u32ChunkItems = 0u;
   uint32 u32E = 0u;
-  bf__sync_tx_frame_st *pstHead = NULL;
-  bf__sync_tx_frame_st *pstTail = NULL;
 
-  pcItems = (char *)dm_malloc_tag(uItemsCap, DM_MEM_TAG_SCENARIO);
-  if (NULL == pcItems)
-  {
-    return DM_ALLOC;
-  }
-  pcItems[0] = '\0';
-
-  sync__tr_collect_tombstones_db(pstDb, pstJ->acPeerID, pstJ->i64SinceMs, &pcItems, &uItemsLen,
-                                 &uItemsCap, &u32ChunkItems, &pstHead, &pstTail);
   for (uint32 u32Pass = 0u; u32Pass < 2u; u32Pass++)
   {
     for (u32E = 0u; u32E < BF_SYNC_ENTITY_MAX; u32E++)
@@ -896,9 +885,39 @@ static int sync__tr_oplog_req_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
         pstJ->bHasPagedEntities = DM_TRUE;
         continue;
       }
-      sync__tr_collect_entity_live_db(pstDb, pstJ->acPeerID, pstE, &pcItems, &uItemsLen, &uItemsCap,
-                                      &u32ChunkItems, &pstHead, &pstTail);
+      sync__tr_collect_entity_live_db(pstDb, pstJ->acPeerID, pstE, ppcItems, puItemsLen, puItemsCap,
+                                      pu32ChunkItems, ppstHead, ppstTail);
     }
+  }
+}
+
+static int sync__tr_oplog_req_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  sync__oplog_req_job_st *pstJ = (sync__oplog_req_job_st *)pvUser;
+  char *pcItems = NULL;
+  size_t uItemsLen = 0u;
+  size_t uItemsCap = 1024u;
+  uint32 u32ChunkItems = 0u;
+  bf__sync_tx_frame_st *pstHead = NULL;
+  bf__sync_tx_frame_st *pstTail = NULL;
+
+  pcItems = (char *)dm_malloc_tag(uItemsCap, DM_MEM_TAG_SCENARIO);
+  if (NULL == pcItems)
+  {
+    return DM_ALLOC;
+  }
+  pcItems[0] = '\0';
+
+  if ((pstJ->i64SinceMs > 0) && ((sync__now_ms() - pstJ->i64SinceMs) >= BF_SYNC_TOMBSTONE_KEEP_MS))
+  {
+    pstJ->i64SinceMs = 0;
+  }
+  sync__tr_collect_tombstones_db(pstDb, pstJ->acPeerID, pstJ->i64SinceMs, &pcItems, &uItemsLen,
+                                 &uItemsCap, &u32ChunkItems, &pstHead, &pstTail);
+  if (DM_FALSE == pstJ->bTombstonesOnly)
+  {
+    sync__tr_collect_all_live_db(pstDb, pstJ, &pcItems, &uItemsLen, &uItemsCap, &u32ChunkItems,
+                                 &pstHead, &pstTail);
   }
   if (u32ChunkItems > 0u)
     (void)sync__tr_stage_chunk(pstJ->acPeerID, pcItems, uItemsLen, &pstHead, &pstTail);
@@ -912,6 +931,7 @@ static void sync__tr_oplog_req_db_done(dm_in int iRc, dm_io void *pvUser)
 {
   sync__oplog_req_job_st *pstJ = (sync__oplog_req_job_st *)pvUser;
   bool_t bStartPaged = DM_FALSE;
+  int64 i64SinceMs = 0;
   char acPeer[BF_SYNC_DEV_CAP] = "";
 
   if (NULL != pstJ)
@@ -931,14 +951,17 @@ static void sync__tr_oplog_req_db_done(dm_in int iRc, dm_io void *pvUser)
     }
     bStartPaged = ((DM_OK == iRc) && (DM_TRUE == pstJ->bHasPagedEntities)) ? DM_TRUE : DM_FALSE;
     if (DM_TRUE == bStartPaged)
+    {
       bf_str_copy(acPeer, sizeof(acPeer), pstJ->acPeerID);
+      i64SinceMs = pstJ->i64SinceMs;
+    }
     dm_free_tag(pstJ);
   }
   if (DM_TRUE == g_stSync.bInited)
   {
     sync_drain_main_pending();
     if (DM_TRUE == bStartPaged)
-      sync__page_catchup_start(acPeer);
+      sync__page_catchup_start(acPeer, i64SinceMs);
   }
 }
 
@@ -957,7 +980,15 @@ void sync__tr_submit_oplog_req(dm_in const char *pcPeerID, dm_in const char *pcP
   if (NULL != pstJ)
   {
     bf_str_copy(pstJ->acPeerID, sizeof(pstJ->acPeerID), pcPeerID);
-    pstJ->i64SinceMs = (NULL != pstDoc) ? dm_json_int(dm_json_doc_root(pstDoc), "/since_ms", 0) : 0;
+    if (NULL != pstDoc)
+    {
+      const dm_json_val_t *pstR = dm_json_doc_root(pstDoc);
+      bool_t bTombOnly = dm_json_bool(pstR, "/tombstones_only", DM_FALSE);
+      bool_t bNeedSnap = dm_json_bool(pstR, "/need_snapshot", DM_TRUE);
+      pstJ->i64SinceMs = dm_json_int(pstR, "/since_ms", 0);
+      pstJ->bTombstonesOnly =
+          ((DM_TRUE == bTombOnly) || (DM_FALSE == bNeedSnap)) ? DM_TRUE : DM_FALSE;
+    }
     pstJ->u64StartMonoMs = (uint64)bf_now_mono_ms();
     if (NULL != pstPeer)
       pstPeer->bOplogInFlight = DM_TRUE;

@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,6 +41,38 @@ function makeWindow(): BrowserWindowLike {
     destroy: vi.fn(),
     on: vi.fn(),
   };
+}
+
+function resolveBashBin(): string | null {
+  const candidates: string[] = [];
+  if (process.platform === 'win32') {
+    const sysRoot = process.env.SYSTEMDRIVE
+      ? `${process.env.SYSTEMDRIVE}${path.sep}`
+      : path.parse(process.env.SystemRoot || process.cwd()).root;
+    const msysRoot = process.env.MSYS2_ROOT || path.join(sysRoot, 'msys64');
+    const progFiles = process.env.ProgramFiles || path.join(sysRoot, 'Program Files');
+    candidates.push(
+      path.join(msysRoot, 'usr', 'bin', 'bash.exe'),
+      path.join(progFiles, 'Git', 'bin', 'bash.exe'),
+      path.join(progFiles, 'Git', 'usr', 'bin', 'bash.exe'),
+    );
+    const whereRes = spawnSync('where', ['bash'], { encoding: 'utf8', stdio: 'pipe' });
+    if (!whereRes.error && whereRes.status === 0 && whereRes.stdout) {
+      for (const line of whereRes.stdout.split(/\r?\n/)) {
+        const p = line.trim();
+        if (p && !/\\system32\\bash\.exe$/i.test(p)) candidates.push(p);
+      }
+    }
+    candidates.push('bash');
+  } else {
+    candidates.push('bash', '/bin/bash');
+  }
+  for (const cand of candidates) {
+    if (path.isAbsolute(cand) && !fs.existsSync(cand)) continue;
+    const probe = spawnSync(cand, ['-c', 'exit 0'], { stdio: 'pipe' });
+    if (!probe.error && probe.status === 0) return cand;
+  }
+  return null;
 }
 
 describe('BF-672 (VT2): macOS TCC single-flight mic prompt, zero-prompt status query & build_mac.sh signing gates', () => {
@@ -126,7 +158,12 @@ describe('BF-672 (VT2): macOS TCC single-flight mic prompt, zero-prompt status q
   });
 
   it('VT2-3: packaging/mac/build_mac.sh passes bash -n, contains 0 hardcoded Team ID, rewrites Helper IDs, enforces 4 privacy keys & Developer ID fail-closed', () => {
-    execFileSync('bash', ['-n', BUILD_MAC_SH], { stdio: 'pipe' });
+    const bashBin = resolveBashBin();
+    if (bashBin) {
+      execFileSync(bashBin, ['-n', BUILD_MAC_SH], { stdio: 'pipe' });
+    } else if (process.platform !== 'win32') {
+      throw new Error('bash executable not found on POSIX host');
+    }
     const src = fs.readFileSync(BUILD_MAC_SH, 'utf-8');
 
     // Zero hardcoded personal Apple Team ID or signing identity

@@ -1,0 +1,290 @@
+/* Dedicated .afar-stage-* namespace: 2-stage Afar_C HUD, zero blur filters, zero hardcoded color literals */
+.afar-stage-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--ph-scrim-bg, var(--color-backdrop));
+  padding: max(var(--space-3), var(--bf-safe-top, 0px)) max(var(--space-3), var(--bf-safe-right, 0px))
+    max(var(--space-3), var(--bf-safe-bottom, 0px)) max(var(--space-3), var(--bf-safe-left, 0px));
+  box-sizing: border-box;
+}
+
+/* BF-1045: Transparent WebView cutout over Android z=-2 SurfaceView & OHOS z=-2 XComponent + Stage-2 bell clearance */
+html[data-afar-native-video],
+html[data-afar-native-video] body,
+html[data-afar-native-video] #app,
+html[data-afar-native-video] .bf-app,
+html[data-afar-native-video] .ph-shell,
+html[data-afar-native-video] .bf-phone-shell {
+  background: transparent !important;
+}
+
+html[data-afar-native-video]:not([data-afar-modal-host='1']) .bf-app > :not([data-testid='afar-remote-host']) {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* BF-1151: HarmonyOS XComponent overlays above ArkWeb (zIndex=3) so Stage-1 keeps underlying app visible */
+html[data-afar-overlay-host='1'][data-afar-native-video='mini'] .bf-app > :not([data-testid='afar-remote-host']) {
+  visibility: visible !important;
+}
+
+.afar-stage-backdrop.is-fullscreen {
+  padding: 0;
+  z-index: var(--z-modal);
+  background: var(--ph-portal-hole);
+}
+
+.afar-stage-backdrop.is-fullscreen.is-afar-live,
+.afar-stage-backdrop.is-mini.is-afar-live,
+.afar-stage-frame[data-afar-live='true'] {
+  background: transparent;
+}
+
+.afar-stage-backdrop.is-mini.is-afar-live .afar-stage-frame {
+  background: transparent;
+  box-shadow: 0 0 0 100vmax color-mix(in srgb, var(--ph-portal-hole) 62%, transparent);
+}
+
+/* BF-1197: Overlay hosts (HarmonyOS XComponent zIndex=3 above ArkWeb) keep opaque frame & normal scrim (0 transparent ghost cutout) */
+html[data-afar-overlay-host='1'] .afar-stage-backdrop.is-mini.is-afar-live {
+  background: var(--ph-scrim-bg, var(--color-backdrop));
+}
+html[data-afar-overlay-host='1'] .afar-stage-backdrop.is-mini.is-afar-live .afar-stage-frame {
+  background: var(--ph-portal-hole);
+  box-shadow: none;
+}
+
+.afar-stage-frame {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(92vw, 720px);
+  max-height: 76dvh;
+  height: min(76dvh, 520px);
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 16%, transparent);
+  background: var(--ph-portal-hole);
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.afar-stage-backdrop.is-fullscreen .afar-stage-frame {
+  width: 100vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 0;
+  border: none;
+}
+
+/* Stage 1: Minimal 38px Mini-Window Header */
+.afar-mini-head {
+  flex-shrink: 0;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  background: color-mix(in srgb, var(--ph-portal-hole) 90%, var(--color-text-inverse));
+  border-bottom: 1px solid color-mix(in srgb, var(--color-text-inverse) 12%, transparent);
+  color: var(--color-text-inverse);
+}
+
+.afar-mini-left { display: inline-flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; }
+.afar-mini-title { font-size: 13px; font-weight: 600; color: var(--color-text-inverse); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.afar-mini-acts { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.afar-mini-btn {
+  display: inline-flex; align-items: center; gap: 4px; height: 26px; padding: 0 9px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 16%, transparent);
+  background: color-mix(in srgb, var(--color-text-inverse) 10%, transparent);
+  color: var(--color-text-inverse); font-size: 12px; font-weight: 600; white-space: nowrap; cursor: pointer;
+}
+.afar-mini-btn.is-primary { background: var(--color-accent); border-color: var(--color-accent); }
+.afar-mini-btn.is-fullscreen-cta {
+  background: color-mix(in srgb, var(--color-accent) 30%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent) 58%, transparent);
+}
+.afar-mini-btn.is-fullscreen-cta:disabled { opacity: 0.72; }
+.afar-mini-btn.is-danger { background: color-mix(in srgb, var(--color-danger) 24%, transparent); border-color: color-mix(in srgb, var(--color-danger) 48%, transparent); color: var(--color-text-inverse); }
+.afar-mini-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.afar-status-dot { width: 6px; height: 6px; border-radius: 999px; flex-shrink: 0; background: var(--color-text-secondary); }
+.afar-status-dot.is-live { background: var(--ph-green); }
+.afar-status-dot.is-afar-pill { background: var(--color-warning); box-shadow: 0 0 6px color-mix(in srgb, var(--color-warning) 62%, transparent); }
+.afar-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+/* Stage 2: Edge-to-Edge Fullscreen Afar_C Floating Pill + Capsule HUD + '...' Menu */
+.afar-float-hud {
+  position: absolute;
+  z-index: 4;
+  top: max(var(--afar-pill-top, 16px), calc(var(--bf-safe-top, 0px) + 12px));
+  right: max(12px, var(--bf-safe-right, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.afar-float-hud.is-edge-left { right: auto; left: max(12px, var(--bf-safe-left, 0px)); align-items: flex-start; }
+.afar-float-hud.is-edge-top { left: 50%; right: auto; transform: translateX(-50%); align-items: center; }
+
+.afar-hud-pill {
+  pointer-events: auto;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 22%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-text-inverse) 10%, color-mix(in srgb, var(--ph-portal-hole) 72%, transparent)), color-mix(in srgb, var(--ph-portal-hole) 82%, transparent));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text-inverse) 22%, transparent), 0 4px 12px color-mix(in srgb, var(--ph-portal-hole) 42%, transparent);
+  color: var(--color-text-inverse);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: grab;
+  touch-action: none;
+  transition: opacity 180ms ease;
+}
+.afar-hud-pill.is-dimmed { opacity: 0.62; }
+.afar-hud-pill.is-hidden { display: none; }
+.afar-hud-pill-lbl { max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.afar-hud-expanded {
+  pointer-events: auto;
+  display: none;
+  align-items: center;
+  gap: 4px;
+  height: 38px;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 0 6px;
+  border-radius: 19px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 22%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-text-inverse) 9%, color-mix(in srgb, var(--ph-portal-hole) 76%, transparent)), color-mix(in srgb, var(--ph-portal-hole) 86%, transparent));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text-inverse) 20%, transparent), 0 6px 18px color-mix(in srgb, var(--ph-portal-hole) 48%, transparent);
+  color: var(--color-text-inverse);
+  box-sizing: border-box;
+}
+.afar-hud-expanded.is-open { display: inline-flex; }
+
+.afar-cap-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4.5px; flex-shrink: 0;
+  height: 30px; padding: 0 9px; border-radius: 15px; border: none;
+  background: color-mix(in srgb, var(--color-text-inverse) 6%, transparent);
+  color: color-mix(in srgb, var(--color-text-inverse) 94%, transparent); font-size: 12px; font-weight: 500; white-space: nowrap; cursor: pointer;
+  transition: background 140ms ease;
+}
+.afar-cap-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-text-inverse) 13%, transparent); }
+.afar-cap-btn.is-icon { width: 30px; padding: 0; border-radius: 999px; background: color-mix(in srgb, var(--color-text-inverse) 5%, transparent); color: color-mix(in srgb, var(--color-text-inverse) 72%, transparent); }
+.afar-cap-btn.is-active { background: color-mix(in srgb, var(--color-accent) 34%, transparent); color: var(--color-text-inverse); }
+.afar-cap-btn.is-audio-on { background: color-mix(in srgb, var(--color-text-inverse) 6%, transparent); color: color-mix(in srgb, var(--color-text-inverse) 94%, transparent); }
+.afar-cap-btn.is-audio-on svg { color: var(--ph-green); }
+.afar-cap-btn.is-danger { background: color-mix(in srgb, var(--color-danger) 24%, transparent); }
+.afar-cap-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.afar-hud-sep { width: 1px; height: 16px; margin: 0 2px; flex-shrink: 0; background: color-mix(in srgb, var(--color-text-inverse) 16%, transparent); }
+
+.afar-hud-more-menu {
+  pointer-events: auto;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 212px;
+  max-width: calc(100vw - 24px);
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 20%, transparent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-text-inverse) 8%, color-mix(in srgb, var(--ph-portal-hole) 84%, transparent)), color-mix(in srgb, var(--ph-portal-hole) 90%, transparent));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text-inverse) 18%, transparent), 0 8px 24px color-mix(in srgb, var(--ph-portal-hole) 50%, transparent);
+  color: var(--color-text-inverse);
+  box-sizing: border-box;
+}
+.afar-hud-more-menu.is-open { display: flex; }
+.afar-hud-popover { gap: 8px; }
+.afar-pop-section { display: flex; flex-direction: column; gap: 5px; }
+.afar-pop-title { font-size: 11px; font-weight: 600; color: color-mix(in srgb, var(--color-text-inverse) 68%, transparent); }
+.afar-pop-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.afar-pop-chip {
+  display: inline-flex; align-items: center; justify-content: center; height: 28px; padding: 0 10px; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 16%, transparent);
+  background: color-mix(in srgb, var(--color-text-inverse) 8%, transparent);
+  color: var(--color-text-inverse); font-size: 12px; font-weight: 500; cursor: pointer;
+}
+.afar-pop-chip.is-active { background: var(--color-accent); border-color: var(--color-accent); font-weight: 600; }
+.afar-pop-chip:disabled { opacity: 0.45; cursor: not-allowed; }
+.afar-menu-field { display: flex; flex-direction: column; gap: 4px; padding: 2px 4px 6px; font-size: 11px; color: color-mix(in srgb, var(--color-text-inverse) 72%, transparent); }
+.afar-menu-select {
+  height: 30px; padding: 0 8px; border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 18%, transparent);
+  background: color-mix(in srgb, var(--ph-portal-hole) 92%, var(--color-text-inverse));
+  color: var(--color-text-inverse); font-size: 12px;
+}
+.afar-menu-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; height: 32px; padding: 0 8px; border-radius: 8px; border: none;
+  background: transparent; color: var(--color-text-inverse); font-size: 12px; font-weight: 500; text-align: left; cursor: pointer;
+}
+.afar-menu-item.is-active { background: color-mix(in srgb, var(--color-accent) 32%, transparent); }
+.afar-menu-item.is-primary { background: var(--color-accent); font-weight: 600; }
+.afar-menu-item:disabled { opacity: 0.45; cursor: not-allowed; }
+.afar-menu-guard {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 8px;
+  background: color-mix(in srgb, var(--color-warning) 22%, transparent);
+  color: var(--color-text-inverse); font-size: 11px;
+}
+.afar-menu-metrics {
+  display: flex; align-items: center; gap: 6px; padding: 6px 8px 2px; margin-top: 2px;
+  border-top: 1px solid color-mix(in srgb, var(--color-text-inverse) 12%, transparent);
+  color: color-mix(in srgb, var(--color-text-inverse) 64%, transparent); font-family: var(--font-mono); font-size: 11px;
+}
+
+.afar-stage-banner {
+  flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: 6px var(--space-3); font-size: 0.76rem;
+  background: var(--color-warning-subtle); color: var(--color-warning);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.afar-stage-banner.is-danger { background: var(--color-danger-subtle); color: var(--color-danger); }
+.afar-perm-toast {
+  position: fixed; left: 50%; top: max(12px, var(--bf-safe-top, 0px)); transform: translateX(-50%);
+  z-index: var(--z-modal); display: flex; align-items: center; gap: var(--space-2); max-width: calc(100vw - 24px);
+  padding: 8px var(--space-3); border-radius: var(--radius-md); border: 1px solid var(--color-danger);
+  background: var(--color-surface-card); color: var(--color-danger); font-size: 0.76rem;
+}
+
+.afar-stage-viewport {
+  position: relative; flex: 1 1 auto; min-height: 220px; display: flex; align-items: center; justify-content: center;
+  background: transparent; overflow: hidden;
+}
+.afar-stage-viewport.is-cdp { background: var(--ph-portal-hole); }
+.afar-stage-cdp-surface { width: 100%; height: 100%; padding: 0; border: none; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.afar-stage-cdp-img { max-width: 100%; max-height: 100%; object-fit: contain; display: block; }
+.afar-stage-cdp-bar { flex-shrink: 0; display: flex; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--color-surface-card); border-top: 1px solid var(--color-border-subtle); }
+.afar-stage-cdp-input { flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border-strong); background: var(--color-surface-elevated); color: var(--color-text-primary); font-size: 0.78rem; }
+.afar-stage-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: var(--radius-sm); border: 1px solid var(--color-border-strong); background: var(--color-surface-elevated); color: var(--color-text-primary); font-size: 0.74rem; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.afar-stage-btn.is-primary { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-text-inverse); }
+.afar-stage-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.afar-stage-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: var(--space-4); background: var(--color-bg-shell); }
+.afar-stage-overlay-card { display: flex; flex-direction: column; align-items: center; text-align: center; gap: var(--space-2); max-width: 420px; padding: var(--space-4); border-radius: var(--radius-md); border: 1px solid var(--color-border-strong); background: var(--color-surface-card); color: var(--color-text-primary); }
+.afar-stage-overlay-card.is-danger { border-color: var(--color-danger); }
+.afar-stage-overlay-title { margin: 0; font-size: 0.92rem; font-weight: 600; }
+.afar-stage-overlay-desc { margin: 0; font-size: 0.78rem; color: var(--color-text-secondary); line-height: 1.45; }
+.afar-stage-overlay-code { font-family: var(--font-mono); font-size: 0.72rem; color: var(--color-danger); }
+.afar-stage-overlay-acts { display: inline-flex; align-items: center; gap: var(--space-2); margin-top: var(--space-1); }
+
+@media (max-width: 640px) {
+  .afar-stage-backdrop.is-mini .afar-stage-frame {
+    width: min(92vw, 420px);
+    height: min(56dvh, 380px);
+    max-height: 60dvh;
+  }
+  .afar-stage-backdrop.is-mini .afar-stage-viewport {
+    min-height: 180px;
+  }
+}

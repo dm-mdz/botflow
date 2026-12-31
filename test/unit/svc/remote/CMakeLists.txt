@@ -1,0 +1,3 @@
+bf_add_unit_test(test_bf652_remote_desk_ctrl test_bf652_remote_desk_ctrl.c)
+bf_add_unit_test(test_bf823_afar_host_meta_relay test_bf823_afar_host_meta_relay.c)
+bf_add_unit_test(test_bf1121_remote_parity test_bf1121_remote_parity.c)

@@ -1,0 +1,360 @@
+.bf-tools-sub {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: var(--space-4);
+}
+.bf-tools-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-shrink: 0;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.bf-tools-h1 {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.bf-tools-desc {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+  color: var(--color-text-muted);
+}
+.bf-tools-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
+}
+.bf-tools-hidden {
+  display: none;
+}
+.bf-tools-notice {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-subtle);
+  font-size: 0.78rem;
+}
+.bf-tools-sel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+.bf-tools-input,
+.bf-tools-select,
+.bf-tools-textarea {
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font-size: 0.78rem;
+}
+.bf-tools-textarea {
+  width: 100%;
+  resize: vertical;
+}
+.bf-tools-card {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  gap: var(--space-2);
+}
+.bf-tools-form {
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  gap: var(--space-2);
+}
+.bf-tools-btn {
+  padding: 5px 11px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.bf-tools-btn:hover {
+  background: var(--color-surface-hover);
+}
+.bf-tools-btn.is-primary {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-text-inverse);
+}
+.bf-tools-btn.is-on {
+  border-color: var(--color-success);
+  color: var(--color-success);
+}
+.bf-tools-btn.is-danger {
+  color: var(--color-danger);
+}
+.bf-tools-tag {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+  font-size: 0.7rem;
+  color: var(--color-text-secondary);
+}
+.bf-tools-shell {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  background: var(--color-bg-canvas);
+  overflow: hidden;
+}
+.bf-tools-side {
+  width: 196px;
+  flex-shrink: 0;
+  padding: var(--space-4) var(--space-3);
+  border-right: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.bf-tools-side-title {
+  padding: 4px 10px var(--space-2);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--color-text-muted);
+}
+.bf-tools-nav {
+  border: none;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  padding: 8px 10px;
+  text-align: left;
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.bf-tools-nav:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.bf-tools-nav.is-active {
+  background: var(--color-surface-active);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.bf-tools-side-cap {
+  margin-top: auto;
+  padding: var(--space-2) 8px 0;
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--color-text-muted);
+}
+.bf-tools-body {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-6);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+.bf-tools-body > * {
+  flex-shrink: 0;
+}
+.bf-tools-pill {
+  padding: 6px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.bf-tools-pill.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+/* BF-973/977: Single-column portrait stack (top pill strip + full-width body, 0 1-char vertical buttons) */
+.ph-subpage .bf-tools-shell {
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  box-sizing: border-box;
+}
+.ph-subpage .bf-tools-side {
+  width: 100%;
+  max-width: 100%;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-height: 44px;
+  align-items: center;
+  gap: 6px;
+  padding: var(--space-2) var(--space-3);
+  border-right: none;
+  border-bottom: 1px solid var(--color-border-subtle);
+  overflow-x: auto;
+  box-sizing: border-box;
+}
+.ph-subpage .bf-tools-side-title,
+.ph-subpage .bf-tools-side-cap {
+  display: none;
+}
+.ph-subpage .bf-tools-nav {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  font-size: 0.8rem;
+}
+.ph-subpage .bf-tools-nav.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+.ph-subpage .bf-tools-body {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: var(--space-3);
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+.ph-subpage .bf-tools-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+.ph-subpage .bf-tools-row {
+  width: 100%;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.ph-subpage .bf-tools-sel,
+.ph-subpage .bf-tools-select,
+.ph-subpage .bf-tools-input {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.ph-subpage .bf-tools-btn,
+.ph-subpage .bf-tools-pill {
+  white-space: nowrap;
+  max-width: 100%;
+}
+.ph-subpage .bf-tools-card,
+.ph-subpage .bf-tools-form,
+.ph-subpage .bf-tools-sub {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+@media (max-width: 760px) {
+  .bf-tools-shell {
+    flex-direction: column;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    box-sizing: border-box;
+  }
+  .bf-tools-side {
+    width: 100%;
+    max-width: 100%;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    flex-shrink: 0;
+    min-height: 44px;
+    align-items: center;
+    gap: 6px;
+    padding: var(--space-2) var(--space-3);
+    border-right: none;
+    border-bottom: 1px solid var(--color-border-subtle);
+    overflow-x: auto;
+    box-sizing: border-box;
+  }
+  .bf-tools-side-title,
+  .bf-tools-side-cap {
+    display: none;
+  }
+  .bf-tools-nav {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    white-space: nowrap;
+    padding: 6px 12px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--color-border-subtle);
+    background: var(--color-surface-card);
+    font-size: 0.8rem;
+  }
+  .bf-tools-nav.is-active {
+    border-color: var(--color-accent);
+    background: var(--color-accent-subtle);
+    color: var(--color-accent);
+  }
+  .bf-tools-body {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    padding: var(--space-3);
+    overflow-x: hidden;
+    box-sizing: border-box;
+  }
+  .bf-tools-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-2);
+  }
+  .bf-tools-row {
+    width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .bf-tools-sel,
+  .bf-tools-select,
+  .bf-tools-input {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
+  .bf-tools-btn,
+  .bf-tools-pill {
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .bf-tools-card,
+  .bf-tools-form,
+  .bf-tools-sub {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+}

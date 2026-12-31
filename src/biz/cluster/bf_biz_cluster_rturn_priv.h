@@ -51,20 +51,28 @@ typedef struct bf__cl_in_rturn
   char acOriginDev[BF_CLUSTER_DEV_ID_CAP];
   int64 i64OriginTurnID;
   int64 i64LocalBotID;
+  int64 i64BindEpoch;
 } bf__cl_in_rturn_st;
 
 extern bf__cl_out_rturn_st g_astOutRTurns[BF_CL_RTURN_TABLE_MAX];
 extern bf__cl_in_rturn_st g_astInRTurns[BF_CL_RTURN_TABLE_MAX];
 
 bf__cl_out_rturn_st *bf__cl_out_find(dm_in int64 i64TurnID, dm_in int64 i64BotID);
+bool_t bf__cl_out_take(dm_in int64 i64TurnID, dm_out bf__cl_out_rturn_st *pstOut);
 void bf__cl_rturn_keepalive_sync(void);
 void bf__cl_rturn_fini(void);
 bool_t bf__cl_rturn_resp_is_error(dm_in const char *pcRespJson, dm_in size_t uRespLen);
 void bf__cl_rturn_emit_err_terminal(dm_in int64 i64ConvID, dm_in int64 i64BotID,
-                                    dm_in int64 i64TurnID, dm_in const char *pcErrCode,
-                                    dm_in const char *pcErrMsg);
+                                    dm_in int64 i64TurnID, dm_in const char *pcTargetDev,
+                                    dm_in const char *pcErrCode, dm_in const char *pcErrMsg);
 int bf__cl_rturn_send_cancel_rpc(dm_in const char *pcTargetDev, dm_in int64 i64TurnID,
                                  dm_in const char *pcTurnUid, dm_in const char *pcBotUid);
+void bf__cl_rturn_fault_ring_reset(void);
+void bf__cl_rturn_sanitize_utf8_in_place(dm_io char *pcStr);
+void bf__cl_rturn_fail_out_turn(dm_in int64 i64ProjID, dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                dm_in int64 i64TurnID, dm_in const char *pcTargetDev,
+                                dm_in const char *pcErrCode, dm_in int iRc,
+                                dm_in uint32 u32CooldownSec, dm_in const char *pcVendor);
 
 #ifdef __cplusplus
 }

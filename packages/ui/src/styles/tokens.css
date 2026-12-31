@@ -1,0 +1,594 @@
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  /* Codex-Inspired Pure Neutral Obsidian Dark Palette */
+  --color-bg-rail: rgba(14, 14, 14, 0.88);
+  --color-bg-sidebar: rgba(20, 20, 20, 0.92);
+  --color-bg-shell: #0d0d0d;
+  --color-bg-canvas: #181818;
+  --color-bg-canvas-surface: #181818;
+  --color-bg-canvas-chat: #181818;
+  --color-glass-edge: rgba(255, 255, 255, 0.08);
+  --color-surface-elevated: #212121;
+  --color-surface-card: #242424;
+  --color-surface-hover: #2c2c2c;
+  --color-surface-active: #333333;
+  --color-border-subtle: rgba(255, 255, 255, 0.08);
+  --color-border-strong: rgba(255, 255, 255, 0.15);
+
+  --color-text-primary: #ececec;
+  --color-text-secondary: #b4b4b4;
+  --color-text-muted: #949494;
+  --color-text-inverse: #ffffff;
+
+  --color-accent: #5b8af5;
+  --color-accent-hover: #719bf7;
+  --color-accent-subtle: rgba(91, 138, 245, 0.16);
+  --color-user-bubble: #232730;
+  --color-user-bubble-border: rgba(255, 255, 255, 0.09);
+  --color-user-bubble-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --color-user-bubble-text: #f1f5f9;
+  --color-proc-shimmer-base: #7c8290;
+  --color-proc-shimmer-hi: #f8fafc;
+
+  --color-danger: #e5534b;
+  --color-danger-subtle: rgba(229, 83, 75, 0.14);
+  --color-warning: #e3a008;
+  --color-warning-subtle: rgba(227, 160, 8, 0.16);
+  --color-success: #3fb950;
+  --color-success-subtle: rgba(63, 185, 80, 0.16);
+
+  --color-backdrop: rgba(10, 10, 14, 0.68);
+  --color-code-bg: #1a1a20;
+  --color-safe-mask: #1b1b22;
+
+  /* Semantic Role Mascot Tokens (Dark) */
+  --bot-director-bg: #5485f7;
+  --bot-director-fg: #8cb2ff;
+  --bot-director-hat: #2e53b8;
+  --bot-writer-bg: #eb8238;
+  --bot-writer-fg: #f8b37c;
+  --bot-writer-hat: #a94c14;
+  --bot-visual-bg: #a965e8;
+  --bot-visual-fg: #d6aafb;
+  --bot-visual-hat: #7434b8;
+  --bot-editor-bg: #6bc449;
+  --bot-editor-fg: #a4e38a;
+  --bot-editor-hat: #2f5425;
+  --bot-audio-bg: #36baa9;
+  --bot-audio-fg: #80e3d5;
+  --bot-audio-hat: #197c70;
+  --bot-qa-bg: #4897e8;
+  --bot-qa-fg: #98ccfa;
+  --bot-qa-hat: #ecc238;
+  --bot-dev-bg: #e0ba34;
+  --bot-dev-fg: #f5df82;
+  --bot-dev-hat: #3e8a56;
+  --bot-eye: #14151c;
+  --bot-cheek: rgba(255, 118, 138, 0.48);
+  --bot-skeleton-eye: #16161b;
+  --bot-skeleton-sparkle: #ffffff;
+  --bot-director-star-bg: #f59e0b;
+  --bot-director-star-fg: #ffffff;
+  --bot-director-star-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.14);
+  --rail-portal-bg: radial-gradient(ellipse at center, #000000 58%, rgba(255, 255, 255, 0.14) 100%);
+  --rail-portal-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 7px rgba(0, 0, 0, 0.55);
+
+  /* BF-820: Exact f03e761b Voice Neon Palette (shared across dark & light themes) */
+  --voice-neon-sky: #38bdf8;
+  --voice-neon-blue: #3b82f6;
+  --voice-neon-indigo: #6366f1;
+  --voice-neon-violet: #818cf8;
+  --voice-neon-pink: #f472b6;
+  --voice-neon-rose: #fb7185;
+  --voice-neon-sparkle: #ffffff;
+
+  /* BF-1154: Official Google 4-color brand tokens for Antigravity & Gemini gradients */
+  --brand-google-blue: #3186ff;
+  --brand-google-red: #f94543;
+  --brand-google-yellow: #fabc12;
+  --brand-google-green: #08b962;
+  /* BF-1195: Official Qwen electric blue (dark contrast lift) & Kimi droplet blue */
+  --brand-qwen-blue: #3b6dff;
+  --brand-kimi-blue: #1783ff;
+
+  /* Compact / Phone Shell Solid Opaque Tokens (Dark SSOT) */
+  --ph-bg: #0a0a0b;
+  --ph-surface: #141416;
+  --ph-surface-2: #1c1c20;
+  --ph-surface-hover: #24242a;
+  --ph-drawer-bg: #0e0e10;
+  --ph-border: rgba(255, 255, 255, 0.09);
+  --ph-border-strong: rgba(255, 255, 255, 0.16);
+  --ph-amber: #d97706;
+  --ph-amber-border: rgba(217, 119, 6, 0.56);
+  --ph-amber-bg: rgba(217, 119, 6, 0.16);
+  --ph-amber-text: #f59e0b;
+  --ph-green: #22c55e;
+  --ph-green-bg: rgba(34, 197, 94, 0.14);
+  --ph-blue: #5b8af5;
+  --ph-blue-bg: rgba(91, 138, 245, 0.16);
+  --ph-rose: #e5534b;
+  --ph-rose-bg: rgba(229, 83, 75, 0.18);
+  --ph-text: #f3f4f6;
+  --ph-text-2: #b4b8c2;
+  --ph-text-muted: #8b8f99;
+  --ph-scrim-bg: rgba(0, 0, 0, 0.42);
+  --ph-sheet-scrim-bg: rgba(0, 0, 0, 0.56);
+  --ph-shadow-dock: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --ph-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.22);
+  /* BF-839 / BF-841: Scoped Portrait Dock Liquid Glass & BlackholePortal Tokens (Dark) */
+  --ph-dock-glass-bg: rgba(24, 24, 28, 0.66);
+  --ph-dock-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.02) 44%, rgba(255, 255, 255, 0) 100%);
+  --ph-dock-glass-fallback-bg: rgba(20, 20, 22, 0.94);
+  --ph-dock-glass-border: rgba(255, 255, 255, 0.18);
+  --ph-dock-glass-outer-ring: rgba(0, 0, 0, 0.38);
+  --ph-dock-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -0.5px 0 rgba(255, 255, 255, 0.06);
+  --ph-dock-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.28);
+  --ph-dock-active-pill-bg: rgba(255, 255, 255, 0.11);
+  --ph-portal-hole: #000000;
+  --ph-portal-inner-depth: #0c0d11;
+  --ph-portal-rim: rgba(255, 255, 255, 0.16);
+  --ph-portal-halo: rgba(255, 255, 255, 0.08);
+  --ph-portal-ring: rgba(255, 255, 255, 0.18);
+
+  /* 4-Stage Task Status Dots (Dark) */
+  --stage-todo: #7f8494;
+  --stage-running: #5282f6;
+  --stage-review: #e3a008;
+  --stage-accepted: #3fb950;
+
+  /* Resize Handle & Notification Drawer Tokens (Dark) */
+  --resize-handle-idle: transparent;
+  --resize-handle-hover: rgba(110, 126, 242, 0.45);
+  --resize-handle-active: #6e7ef2;
+  --notif-badge-bg: #e5534b;
+  --notif-badge-fg: #ffffff;
+  --notif-unread-bg: rgba(110, 126, 242, 0.12);
+
+  /* Shadows */
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-float: 0 8px 28px rgba(0, 0, 0, 0.42);
+  --shadow-modal: 0 20px 60px rgba(0, 0, 0, 0.56);
+
+  /* Shiki Syntax Highlighting Tokens (Dark) */
+  --tok-plain: #dce0ea;
+  --tok-kw: #9b8df2;
+  --tok-str: #7bd88f;
+  --tok-num: #f0a868;
+  --tok-com: #6e7387;
+  --tok-fn: #7aa6f8;
+  --tok-type: #69d2c5;
+  --tok-op: #c7cddc;
+  --tok-var: #e6c677;
+  --tok-prop: #8ab4f8;
+  --tok-tag: #e87d8a;
+  --tok-attr: #d9a773;
+  --tok-punct: #9197ab;
+  --tok-const: #e8967c;
+
+  /* Spacing (4/8px grid), Optical Concentric Radii, Typography & 6-Tier Z-Index Scale (BF-114 / BF-912) */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-inner: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --z-base: 1;
+  --z-sticky: 20;
+  --z-drawer: 40;
+  --z-popover: 60;
+  --z-modal: 80;
+  --z-toast: 100;
+  --bf-kb-inset: 0px;
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Code', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  /* Codex-Inspired Clean Neutral Light Palette */
+  --color-bg-rail: rgba(243, 243, 243, 0.86);
+  --color-bg-sidebar: rgba(249, 249, 249, 0.92);
+  --color-bg-shell: #f7f7f7;
+  --color-bg-canvas: #ffffff;
+  --color-bg-canvas-surface: #ffffff;
+  --color-bg-canvas-chat: #fafbfc;
+  --color-glass-edge: rgba(0, 0, 0, 0.08);
+  --color-surface-elevated: #f4f4f4;
+  --color-surface-card: #ffffff;
+  --color-surface-hover: #ededed;
+  --color-surface-active: #e6e6e6;
+  --color-border-subtle: rgba(0, 0, 0, 0.08);
+  --color-border-strong: rgba(0, 0, 0, 0.15);
+
+  --color-text-primary: #171717;
+  --color-text-secondary: #4a4a4a;
+  --color-text-muted: #737373;
+  --color-text-inverse: #ffffff;
+
+  --color-accent: #2563eb;
+  --color-accent-hover: #1d4ed8;
+  --color-accent-subtle: rgba(37, 99, 235, 0.1);
+  --color-user-bubble: #ffffff;
+  --color-user-bubble-border: rgba(15, 23, 42, 0.08);
+  --color-user-bubble-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+  --color-user-bubble-text: #111827;
+  --color-proc-shimmer-base: #6b7280;
+  --color-proc-shimmer-hi: #0f172a;
+
+  --color-danger: #d9383a;
+  --color-danger-subtle: rgba(217, 56, 58, 0.1);
+  --color-warning: #c47f00;
+  --color-warning-subtle: rgba(196, 127, 0, 0.12);
+  --color-success: #1f883d;
+  --color-success-subtle: rgba(31, 136, 61, 0.1);
+
+  --color-backdrop: rgba(22, 24, 30, 0.36);
+  --color-code-bg: #f3f4f8;
+  --color-safe-mask: #eef0f5;
+
+  /* Semantic Role Mascot Tokens (Light) */
+  --bot-director-bg: #4d7ef2;
+  --bot-director-fg: #8bb1ff;
+  --bot-director-hat: #294db0;
+  --bot-writer-bg: #e67a2e;
+  --bot-writer-fg: #f7b078;
+  --bot-writer-hat: #a34610;
+  --bot-visual-bg: #a25ce4;
+  --bot-visual-fg: #d4a6fa;
+  --bot-visual-hat: #6d2eb0;
+  --bot-editor-bg: #61bc40;
+  --bot-editor-fg: #9ede82;
+  --bot-editor-hat: #2a4c20;
+  --bot-audio-bg: #2cb1a0;
+  --bot-audio-fg: #7adfd0;
+  --bot-audio-hat: #167367;
+  --bot-qa-bg: #3f8ee0;
+  --bot-qa-fg: #92c7f8;
+  --bot-qa-hat: #e3b728;
+  --bot-dev-bg: #d9b228;
+  --bot-dev-fg: #f3db78;
+  --bot-dev-hat: #36804d;
+  --bot-eye: #181a24;
+  --bot-cheek: rgba(244, 102, 126, 0.42);
+  --rail-portal-bg: radial-gradient(ellipse at center, #000000 58%, rgba(15, 23, 42, 0.34) 100%);
+  --rail-portal-shadow: 0 0 0 1px rgba(15, 23, 42, 0.2), 0 0 6px rgba(15, 23, 42, 0.22);
+
+  /* BF-1195: Official Qwen electric blue & Kimi droplet blue (Light) */
+  --brand-qwen-blue: #082dff;
+  --brand-kimi-blue: #1783ff;
+
+  /* Compact / Phone Shell Solid Opaque Tokens (Light SSOT) */
+  --ph-bg: #f5f5f7;
+  --ph-surface: #ffffff;
+  --ph-surface-2: #f0f1f4;
+  --ph-surface-hover: #e7e9ee;
+  --ph-drawer-bg: #f5f5f7;
+  --ph-border: rgba(15, 23, 42, 0.08);
+  --ph-border-strong: rgba(15, 23, 42, 0.14);
+  --ph-amber: #d97706;
+  --ph-amber-border: rgba(245, 158, 11, 0.58);
+  --ph-amber-bg: rgba(245, 158, 11, 0.12);
+  --ph-amber-text: #b45309;
+  --ph-green: #16a34a;
+  --ph-green-bg: rgba(22, 163, 74, 0.12);
+  --ph-blue: #2563eb;
+  --ph-blue-bg: rgba(37, 99, 235, 0.12);
+  --ph-rose: #dc2626;
+  --ph-rose-bg: rgba(220, 38, 38, 0.12);
+  --ph-text: #111113;
+  --ph-text-2: #4b5563;
+  --ph-text-muted: #6b7280;
+  --ph-scrim-bg: rgba(0, 0, 0, 0.22);
+  --ph-sheet-scrim-bg: rgba(0, 0, 0, 0.56);
+  --ph-shadow-dock: 0 8px 24px rgba(15, 23, 42, 0.12);
+  --ph-shadow-card: 0 2px 10px rgba(15, 23, 42, 0.05);
+  /* BF-839 / BF-841: Scoped Portrait Dock Liquid Glass & BlackholePortal Tokens (Light) */
+  --ph-dock-glass-bg: rgba(255, 255, 255, 0.72);
+  --ph-dock-glass-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.46) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(255, 255, 255, 0) 100%);
+  --ph-dock-glass-fallback-bg: rgba(255, 255, 255, 0.94);
+  --ph-dock-glass-border: rgba(255, 255, 255, 0.68);
+  --ph-dock-glass-outer-ring: rgba(15, 23, 42, 0.09);
+  --ph-dock-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 -0.5px 0 rgba(15, 23, 42, 0.06);
+  --ph-dock-glass-shadow: 0 10px 28px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --ph-dock-active-pill-bg: rgba(15, 23, 42, 0.07);
+  --ph-portal-hole: #000000;
+  --ph-portal-inner-depth: #0c0d11;
+  --ph-portal-rim: rgba(0, 0, 0, 0.26);
+  --ph-portal-halo: rgba(0, 0, 0, 0.14);
+  --ph-portal-ring: rgba(15, 23, 42, 0.2);
+
+  /* 4-Stage Task Status Dots (Light) */
+  --stage-todo: #888e9e;
+  --stage-running: #4a6cf0;
+  --stage-review: #c47f00;
+  --stage-accepted: #1f883d;
+
+  /* Resize Handle & Notification Drawer Tokens (Light) */
+  --resize-handle-idle: transparent;
+  --resize-handle-hover: rgba(94, 114, 240, 0.35);
+  --resize-handle-active: #5e72f0;
+  --notif-badge-bg: #d9383a;
+  --notif-badge-fg: #ffffff;
+  --notif-unread-bg: rgba(94, 114, 240, 0.08);
+
+  /* Shadows */
+  --shadow-card: 0 1px 3px rgba(18, 22, 33, 0.06);
+  --shadow-float: 0 6px 24px rgba(18, 22, 33, 0.09);
+  --shadow-modal: 0 20px 60px rgba(18, 22, 33, 0.22);
+
+  /* Shiki Syntax Highlighting Tokens (Light) */
+  --tok-plain: #232630;
+  --tok-kw: #6b4ce6;
+  --tok-str: #1f7a3d;
+  --tok-num: #b85c00;
+  --tok-com: #7c8294;
+  --tok-fn: #3558d6;
+  --tok-type: #0f766e;
+  --tok-op: #4a5063;
+  --tok-var: #8f5a00;
+  --tok-prop: #2f54c6;
+  --tok-tag: #c4314b;
+  --tok-attr: #9a5200;
+  --tok-punct: #63697a;
+  --tok-const: #b5452a;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html[data-desktop='electron']:not([data-desktop-material='solid']),
+html[data-desktop='electron']:not([data-desktop-material='solid']) body,
+html[data-desktop='electron']:not([data-desktop-material='solid']) #app {
+  background: transparent;
+}
+
+html[data-desktop='electron']:not([data-desktop-material='solid']):not([data-desktop-material='vibrancy']),
+html[data-desktop='electron']:not([data-desktop-material='solid']):not([data-desktop-material='vibrancy']) [data-theme='dark'] {
+  --color-bg-shell: transparent;
+  --color-bg-rail: transparent;
+  --color-bg-sidebar: rgba(14, 14, 16, 0.36);
+  --color-bg-canvas: #171718;
+  --color-bg-canvas-surface: #171718;
+  --color-bg-canvas-chat: #171718;
+}
+
+html[data-desktop='electron']:not([data-desktop-material='solid']):not([data-desktop-material='vibrancy'])[data-theme='light'],
+html[data-desktop='electron']:not([data-desktop-material='solid']):not([data-desktop-material='vibrancy']) [data-theme='light'] {
+  --color-bg-shell: transparent;
+  --color-bg-rail: transparent;
+  --color-bg-sidebar: rgba(255, 255, 255, 0.5);
+  --color-bg-canvas: #ffffff;
+  --color-bg-canvas-surface: #ffffff;
+  --color-bg-canvas-chat: #fafbfc;
+}
+
+/* BF-163: macOS vibrancy dark/light frosted scrim & anti-speckle text compositing */
+html[data-desktop-material='vibrancy'],
+html[data-desktop-material='vibrancy'] body,
+html[data-desktop-material='vibrancy'] #app {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+
+html[data-desktop-material='vibrancy'],
+html[data-desktop-material='vibrancy'] [data-theme='dark'] {
+  --color-bg-shell: rgba(18, 18, 22, 0.72);
+  --color-bg-rail: rgba(22, 22, 26, 0.72);
+  --color-bg-sidebar: rgba(26, 26, 30, 0.78);
+  --color-bg-canvas: #171718;
+  --color-bg-canvas-surface: #171718;
+  --color-bg-canvas-chat: #171718;
+}
+
+html[data-desktop-material='vibrancy'][data-theme='light'],
+html[data-desktop-material='vibrancy'] [data-theme='light'] {
+  --color-bg-shell: rgba(245, 245, 247, 0.88);
+  --color-bg-rail: rgba(245, 245, 247, 0.88);
+  --color-bg-sidebar: rgba(255, 255, 255, 0.92);
+  --color-bg-canvas: #ffffff;
+  --color-bg-canvas-surface: #ffffff;
+  --color-bg-canvas-chat: #fafbfc;
+}
+
+html[data-desktop-material='solid'] {
+  --color-bg-shell: #0d0d0d;
+  --color-bg-rail: #121214;
+  --color-bg-sidebar: #161618;
+}
+
+html[data-desktop-material='solid'][data-theme='light'],
+html[data-desktop-material='solid'] [data-theme='light'] {
+  --color-bg-shell: #f5f5f5;
+  --color-bg-rail: #efefef;
+  --color-bg-sidebar: #f7f7f7;
+}
+
+/* Mobile / tablet solid opaque surface alignment (IMG_0087: 0 rgba under status bar) */
+html[data-host-platform='ipad'],
+html[data-host-platform='ipad'][data-theme='dark'],
+html[data-host-platform='ipad'] [data-theme='dark'],
+html[data-host-platform='android_tablet'],
+html[data-host-platform='android_tablet'][data-theme='dark'],
+html[data-host-platform='android_tablet'] [data-theme='dark'],
+html[data-host-platform='ios'],
+html[data-host-platform='ios'][data-theme='dark'],
+html[data-host-platform='ios'] [data-theme='dark'],
+html[data-host-platform='android'],
+html[data-host-platform='android'][data-theme='dark'],
+html[data-host-platform='android'] [data-theme='dark'],
+html[data-host-platform='harmonyos'],
+html[data-host-platform='harmonyos'][data-theme='dark'],
+html[data-host-platform='harmonyos'] [data-theme='dark'] {
+  --color-bg-shell: #121214;
+  --color-bg-rail: #121214;
+  --color-bg-sidebar: #161618;
+}
+
+html[data-host-platform='ipad'][data-theme='light'],
+html[data-host-platform='ipad'] [data-theme='light'],
+html[data-host-platform='android_tablet'][data-theme='light'],
+html[data-host-platform='android_tablet'] [data-theme='light'],
+html[data-host-platform='ios'][data-theme='light'],
+html[data-host-platform='ios'] [data-theme='light'],
+html[data-host-platform='android'][data-theme='light'],
+html[data-host-platform='android'] [data-theme='light'],
+html[data-host-platform='harmonyos'][data-theme='light'],
+html[data-host-platform='harmonyos'] [data-theme='light'] {
+  --color-bg-shell: #f8f9fa;
+  --color-bg-rail: #f8f9fa;
+  --color-bg-sidebar: #f8f9fa;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-bg-shell);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  text-rendering: geometricPrecision;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+/* T4-ISS-03: iPad 2x matte-screen sharpness & higher-contrast secondary/muted text tokens (0 phone/desktop regression) */
+html[data-host-platform='ipad'],
+html[data-host-platform='ipad'] body,
+html[data-host-platform='ipad'] #app {
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: auto;
+}
+
+html[data-host-platform='ipad'],
+html[data-host-platform='ipad'][data-theme='dark'],
+html[data-host-platform='ipad'] [data-theme='dark'] {
+  --ph-text-2: #c4c9d4;
+  --ph-text-muted: #9ca3b2;
+  --color-text-secondary: #c4c9d4;
+  --color-text-muted: #9ca3b2;
+}
+
+html[data-host-platform='ipad'][data-theme='light'],
+html[data-host-platform='ipad'] [data-theme='light'] {
+  --ph-text-2: #3f4552;
+  --ph-text-muted: #5f6675;
+  --color-text-secondary: #3f4552;
+  --color-text-muted: #5f6675;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  font-size: inherit;
+}
+
+/* BF-378: Keep UI buttons non-selectable; opt-in text selection for inputs, chat content, and code/diff/log previews */
+button {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+input,
+textarea,
+[contenteditable='true'],
+[contenteditable=''],
+pre,
+.bf-selectable,
+.bf-q-txt,
+.bf-markdown {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-border-strong) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: var(--color-border-strong);
+  border-radius: var(--radius-pill);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-muted);
+}
+
+/* Shiki CSS-class syntax mapping (zero inline style attributes for strict CSP) */
+.bf-code-block {
+  background: var(--color-code-bg);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 0.875rem;
+  line-height: 1.55;
+  color: var(--tok-plain);
+}
+
+.tok-plain { color: var(--tok-plain); }
+.tok-kw { color: var(--tok-kw); font-weight: 500; }
+.tok-str { color: var(--tok-str); }
+.tok-num { color: var(--tok-num); }
+.tok-com { color: var(--tok-com); font-style: italic; }
+.tok-fn { color: var(--tok-fn); }
+.tok-type { color: var(--tok-type); }
+.tok-op { color: var(--tok-op); }
+.tok-var { color: var(--tok-var); }
+.tok-prop { color: var(--tok-prop); }
+.tok-tag { color: var(--tok-tag); }
+.tok-attr { color: var(--tok-attr); }
+.tok-punct { color: var(--tok-punct); }
+.tok-const { color: var(--tok-const); }
+
+/* BF-114: Global prefers-reduced-motion guard for all infinite animations/transitions */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

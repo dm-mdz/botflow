@@ -47,20 +47,6 @@ typedef struct bf__rpc_stream_fanout_ctx
   void *pvUser;
 } bf__rpc_stream_fanout_ctx_st;
 
-static void bf__rpc_stream_local_dev(dm_out char *pcOut, dm_in size_t uCap)
-{
-  bf_cluster_status_st stCl;
-
-  pcOut[0] = '\0';
-  memset(&stCl, 0, sizeof(stCl));
-  if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
-  {
-    bf_str_copy(pcOut, uCap, stCl.acLocalDeviceID);
-    return;
-  }
-  bf_str_copy(pcOut, uCap, g_stLocalRpc.acLocalDeviceID);
-}
-
 static bool_t bf__rpc_stream_is_remote_dev(dm_in const char *pcDev, dm_in const char *pcLocal)
 {
   if ((NULL == pcDev) || ('\0' == pcDev[0]) || (0 == strcmp(pcDev, "local")) ||
@@ -71,46 +57,10 @@ static bool_t bf__rpc_stream_is_remote_dev(dm_in const char *pcDev, dm_in const 
   return DM_TRUE;
 }
 
-static size_t bf__rpc_stream_skip_ws(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uPos)
-{
-  while ((uPos < uLen) &&
-         ((' ' == pcS[uPos]) || ('\t' == pcS[uPos]) || ('\r' == pcS[uPos]) || ('\n' == pcS[uPos])))
-  {
-    uPos++;
-  }
-  return uPos;
-}
-
-static bool_t bf__rpc_stream_scan_str(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
-                                      dm_out size_t *puEnd)
-{
-  size_t uP = uStart + 1u;
-
-  if ((uStart >= uLen) || ('"' != pcS[uStart]))
-  {
-    return DM_FALSE;
-  }
-  while (uP < uLen)
-  {
-    if ('\\' == pcS[uP])
-    {
-      uP += 2u;
-      continue;
-    }
-    if ('"' == pcS[uP])
-    {
-      *puEnd = uP + 1u;
-      return DM_TRUE;
-    }
-    uP++;
-  }
-  return DM_FALSE;
-}
-
 static bool_t bf__rpc_stream_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
                                       dm_out size_t *puEnd)
 {
-  size_t uP = bf__rpc_stream_skip_ws(pcS, uLen, uStart);
+  size_t uP = bf_json_scan_skip_ws(pcS, uLen, uStart);
   size_t uValStart = uP;
   uint32 u32Depth = 0u;
 
@@ -120,7 +70,7 @@ static bool_t bf__rpc_stream_scan_val(dm_in const char *pcS, dm_in size_t uLen, 
   }
   if ('"' == pcS[uP])
   {
-    return bf__rpc_stream_scan_str(pcS, uLen, uP, puEnd);
+    return bf_json_scan_str(pcS, uLen, uP, puEnd);
   }
   if (('{' == pcS[uP]) || ('[' == pcS[uP]))
   {
@@ -128,7 +78,7 @@ static bool_t bf__rpc_stream_scan_val(dm_in const char *pcS, dm_in size_t uLen, 
     {
       if ('"' == pcS[uP])
       {
-        if (DM_FALSE == bf__rpc_stream_scan_str(pcS, uLen, uP, &uP))
+        if (DM_FALSE == bf_json_scan_str(pcS, uLen, uP, &uP))
         {
           return DM_FALSE;
         }
@@ -172,14 +122,14 @@ static bool_t bf__rpc_stream_find_top_val(dm_in const char *pcJson, dm_in size_t
                                           dm_in const char *pcTargetKey, dm_out size_t *puValStart,
                                           dm_out size_t *puValEnd)
 {
-  size_t uP = bf__rpc_stream_skip_ws(pcJson, uLen, 0u);
+  size_t uP = bf_json_scan_skip_ws(pcJson, uLen, 0u);
   size_t uTargetLen = strlen(pcTargetKey);
 
   if ((uP >= uLen) || ('{' != pcJson[uP]))
   {
     return DM_FALSE;
   }
-  uP = bf__rpc_stream_skip_ws(pcJson, uLen, uP + 1u);
+  uP = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
   while ((uP < uLen) && ('}' != pcJson[uP]))
   {
     size_t uKeyEnd = 0u;
@@ -187,17 +137,17 @@ static bool_t bf__rpc_stream_find_top_val(dm_in const char *pcJson, dm_in size_t
     size_t uValEnd = 0u;
     size_t uKeyLen = 0u;
 
-    if (DM_FALSE == bf__rpc_stream_scan_str(pcJson, uLen, uP, &uKeyEnd))
+    if (DM_FALSE == bf_json_scan_str(pcJson, uLen, uP, &uKeyEnd))
     {
       return DM_FALSE;
     }
     uKeyLen = (uKeyEnd - uP) - 2u;
-    uP = bf__rpc_stream_skip_ws(pcJson, uLen, uKeyEnd);
+    uP = bf_json_scan_skip_ws(pcJson, uLen, uKeyEnd);
     if ((uP >= uLen) || (':' != pcJson[uP]))
     {
       return DM_FALSE;
     }
-    uValStart = bf__rpc_stream_skip_ws(pcJson, uLen, uP + 1u);
+    uValStart = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
     if (DM_FALSE == bf__rpc_stream_scan_val(pcJson, uLen, uValStart, &uValEnd))
     {
       return DM_FALSE;
@@ -209,10 +159,10 @@ static bool_t bf__rpc_stream_find_top_val(dm_in const char *pcJson, dm_in size_t
       *puValEnd = uValEnd;
       return DM_TRUE;
     }
-    uP = bf__rpc_stream_skip_ws(pcJson, uLen, uValEnd);
+    uP = bf_json_scan_skip_ws(pcJson, uLen, uValEnd);
     if ((uP < uLen) && (',' == pcJson[uP]))
     {
-      uP = bf__rpc_stream_skip_ws(pcJson, uLen, uP + 1u);
+      uP = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
     }
   }
   return DM_FALSE;
@@ -327,7 +277,7 @@ static bool_t bf__rpc_stream_remap_obj(dm_in const char *pcObj, dm_in size_t uLe
 
   bf__jbuf_init(pstOut, uLen + 128u);
   bf__jbuf_append(pstOut, "{");
-  uP = bf__rpc_stream_skip_ws(pcObj, uLen, 1u);
+  uP = bf_json_scan_skip_ws(pcObj, uLen, 1u);
   while ((uP < uLen) && ('}' != pcObj[uP]))
   {
     size_t uKeyEnd = 0u;
@@ -336,20 +286,20 @@ static bool_t bf__rpc_stream_remap_obj(dm_in const char *pcObj, dm_in size_t uLe
     const char *pcKey = NULL;
     size_t uKeyLen = 0u;
 
-    if (DM_FALSE == bf__rpc_stream_scan_str(pcObj, uLen, uP, &uKeyEnd))
+    if (DM_FALSE == bf_json_scan_str(pcObj, uLen, uP, &uKeyEnd))
     {
       bf__jbuf_fini(pstOut);
       return DM_FALSE;
     }
     pcKey = pcObj + uP + 1u;
     uKeyLen = (uKeyEnd - uP) - 2u;
-    uP = bf__rpc_stream_skip_ws(pcObj, uLen, uKeyEnd);
+    uP = bf_json_scan_skip_ws(pcObj, uLen, uKeyEnd);
     if ((uP >= uLen) || (':' != pcObj[uP]))
     {
       bf__jbuf_fini(pstOut);
       return DM_FALSE;
     }
-    uValStart = bf__rpc_stream_skip_ws(pcObj, uLen, uP + 1u);
+    uValStart = bf_json_scan_skip_ws(pcObj, uLen, uP + 1u);
     if (DM_FALSE == bf__rpc_stream_scan_val(pcObj, uLen, uValStart, &uValEnd))
     {
       bf__jbuf_fini(pstOut);
@@ -394,10 +344,10 @@ static bool_t bf__rpc_stream_remap_obj(dm_in const char *pcObj, dm_in size_t uLe
       bf__jbuf_append_n(pstOut, pcObj + uValStart, uValEnd - uValStart);
     }
     bNeedComma = DM_TRUE;
-    uP = bf__rpc_stream_skip_ws(pcObj, uLen, uValEnd);
+    uP = bf_json_scan_skip_ws(pcObj, uLen, uValEnd);
     if ((uP < uLen) && (',' == pcObj[uP]))
     {
-      uP = bf__rpc_stream_skip_ws(pcObj, uLen, uP + 1u);
+      uP = bf_json_scan_skip_ws(pcObj, uLen, uP + 1u);
     }
   }
   if ((i64RebasedStart > 0) && (DM_FALSE == bSawTurnStarted))
@@ -480,7 +430,7 @@ static bool_t bf__rpc_stream_find_remote_exec(dm_in int64 i64ConvID, dm_in int64
   {
     return DM_FALSE;
   }
-  bf__rpc_stream_local_dev(acLocal, sizeof(acLocal));
+  bf__rpc_local_dev_copy(acLocal, sizeof(acLocal));
   u32Cnt = push_presence_list_all(pastAll, BF_PUSH_BOT_MAX);
   for (u32I = 0u; u32I < u32Cnt; u32I++)
   {
@@ -627,7 +577,7 @@ static void bf__rpc_stream_fanout_merge_json(dm_io bf__rpc_stream_fanout_ctx_st 
   }
   i64PeerNow = bf__rpc_stream_extract_top_i64(pcRespJson, uRespLen, "server_now_ms");
   pstF->i64RespNowMs = i64LocalNow;
-  uP = bf__rpc_stream_skip_ws(pcRespJson, uVe - 1u, uVs + 1u);
+  uP = bf_json_scan_skip_ws(pcRespJson, uVe - 1u, uVs + 1u);
   while (uP < (uVe - 1u))
   {
     size_t uItemEnd = 0u;
@@ -648,10 +598,10 @@ static void bf__rpc_stream_fanout_merge_json(dm_io bf__rpc_stream_fanout_ctx_st 
       pstF->bHasItem = DM_TRUE;
       bf__jbuf_fini(&stRemap);
     }
-    uP = bf__rpc_stream_skip_ws(pcRespJson, uVe - 1u, uItemEnd);
+    uP = bf_json_scan_skip_ws(pcRespJson, uVe - 1u, uItemEnd);
     if ((uP < (uVe - 1u)) && (',' == pcRespJson[uP]))
     {
-      uP = bf__rpc_stream_skip_ws(pcRespJson, uVe - 1u, uP + 1u);
+      uP = bf_json_scan_skip_ws(pcRespJson, uVe - 1u, uP + 1u);
     }
   }
 }
@@ -728,7 +678,7 @@ static uint32 bf__rpc_stream_collect_busy_peers(dm_out char aacPeers[][64], dm_i
   {
     return 0u;
   }
-  bf__rpc_stream_local_dev(acLocal, sizeof(acLocal));
+  bf__rpc_local_dev_copy(acLocal, sizeof(acLocal));
   u32Cnt = push_presence_list_all(pastAll, BF_PUSH_BOT_MAX);
   for (u32I = 0u; (u32I < u32Cnt) && (u32Out < u32Cap); u32I++)
   {
@@ -827,23 +777,23 @@ static bool_t bf__rpc_stream_enrich_obj(dm_in const char *pcObj, dm_in size_t uL
   dm_json_doc_t *pstDoc = NULL;
   char acConvUid[BF_CHAT_UID_CAP] = "";
   char acBotUid[BF_CHAT_UID_CAP] = "";
+  bool_t bAddEv = DM_FALSE;
+  bool_t bAddReason = DM_FALSE;
+  bool_t bAddActive = DM_FALSE;
+  bool_t bAddPlan = DM_FALSE;
+  bool_t bAddAbort = DM_FALSE;
+  bool_t bAddCont = DM_FALSE;
   size_t uEnd = uLen;
   bool_t bComma = DM_TRUE;
   int iErr = DM_OK;
 
   if ((NULL == pcObj) || (uLen < 2u) || ('{' != pcObj[0]))
-  {
     return DM_FALSE;
-  }
   while ((uEnd > 0u) && ((' ' == pcObj[uEnd - 1u]) || ('\t' == pcObj[uEnd - 1u]) ||
                          ('\r' == pcObj[uEnd - 1u]) || ('\n' == pcObj[uEnd - 1u])))
-  {
     uEnd--;
-  }
   if ((uEnd < 2u) || ('}' != pcObj[uEnd - 1u]))
-  {
     return DM_FALSE;
-  }
   pstDoc = dm_json_read(pcObj, uEnd, 524288u, &iErr);
   if (NULL != pstDoc)
   {
@@ -853,34 +803,47 @@ static bool_t bf__rpc_stream_enrich_obj(dm_in const char *pcObj, dm_in size_t uL
     int64 i64Cid = dm_json_int(pstR, "/conv_id", 0);
     int64 i64Bid = dm_json_int(pstR, "/bot_id", 0);
     if (('\0' == pcCurConv[0]) && (i64Cid > 0))
-    {
       (void)bf_chat_conv_get_uid_cached(i64Cid, acConvUid, sizeof(acConvUid));
-    }
     if (('\0' == pcCurBot[0]) && (i64Bid > 0))
-    {
       (void)bf_chat_bot_get_uid_cached(i64Bid, acBotUid, sizeof(acBotUid));
-    }
+    bAddEv = (NULL == dm_json_obj_get(pstR, "event")) ? DM_TRUE : DM_FALSE;
+    bAddReason = (NULL == dm_json_obj_get(pstR, "reason")) ? DM_TRUE : DM_FALSE;
+    bAddActive = (NULL == dm_json_obj_get(pstR, "active")) ? DM_TRUE : DM_FALSE;
+    bAddPlan = (NULL == dm_json_obj_get(pstR, "plan")) ? DM_TRUE : DM_FALSE;
+    bAddAbort = (NULL == dm_json_obj_get(pstR, "abort_reason")) ? DM_TRUE : DM_FALSE;
+    bAddCont = (NULL == dm_json_obj_get(pstR, "can_continue")) ? DM_TRUE : DM_FALSE;
     dm_json_doc_free(pstDoc);
   }
-  bf__jbuf_init(pstOut, uEnd + 160u);
-  if (('\0' == acConvUid[0]) && ('\0' == acBotUid[0]))
+  bf__jbuf_init(pstOut, uEnd + 256u);
+  if (('\0' == acConvUid[0]) && ('\0' == acBotUid[0]) && (DM_FALSE == bAddEv) &&
+      (DM_FALSE == bAddReason) && (DM_FALSE == bAddActive) && (DM_FALSE == bAddPlan) &&
+      (DM_FALSE == bAddAbort) && (DM_FALSE == bAddCont))
   {
     bf__jbuf_append_n(pstOut, pcObj, uEnd);
     return (DM_FALSE == pstOut->bOom) ? DM_TRUE : DM_FALSE;
   }
   if ((2u == uEnd) || ('{' == pcObj[uEnd - 2u]))
-  {
     bComma = DM_FALSE;
-  }
   bf__jbuf_append_n(pstOut, pcObj, uEnd - 1u);
   if ('\0' != acConvUid[0])
-  {
-    bf__jbuf_kv_str(pstOut, bComma, "conv_uid", acConvUid);
-    bComma = DM_TRUE;
-  }
+    (bf__jbuf_kv_str(pstOut, bComma, "conv_uid", acConvUid), bComma = DM_TRUE);
   if ('\0' != acBotUid[0])
+    (bf__jbuf_kv_str(pstOut, bComma, "bot_uid", acBotUid), bComma = DM_TRUE);
+  if (DM_TRUE == bAddEv)
+    (bf__jbuf_kv_str(pstOut, bComma, "event", "turn_snapshot"), bComma = DM_TRUE);
+  if (DM_TRUE == bAddReason)
+    (bf__jbuf_kv_str(pstOut, bComma, "reason", "resume"), bComma = DM_TRUE);
+  if (DM_TRUE == bAddActive)
+    (bf__jbuf_kv_bool(pstOut, bComma, "active", DM_TRUE), bComma = DM_TRUE);
+  if (DM_TRUE == bAddAbort)
+    (bf__jbuf_kv_str(pstOut, bComma, "abort_reason", ""), bComma = DM_TRUE);
+  if (DM_TRUE == bAddCont)
+    (bf__jbuf_kv_bool(pstOut, bComma, "can_continue", DM_FALSE), bComma = DM_TRUE);
+  if (DM_TRUE == bAddPlan)
   {
-    bf__jbuf_kv_str(pstOut, bComma, "bot_uid", acBotUid);
+    if (DM_TRUE == bComma)
+      bf__jbuf_append_n(pstOut, ",", 1u);
+    bf__jbuf_append(pstOut, "\"plan\":[]");
   }
   bf__jbuf_append(pstOut, "}");
   if ((DM_TRUE == pstOut->bOom) || (NULL == pstOut->pcBuf) || (0u == pstOut->uLen))
@@ -894,7 +857,7 @@ static bool_t bf__rpc_stream_enrich_obj(dm_in const char *pcObj, dm_in size_t uL
 bool_t bf__rpc_stream_enrich_array(dm_in const char *pcArr, dm_in size_t uLen,
                                    dm_io bf_jbuf_st *pstOut)
 {
-  size_t uP = bf__rpc_stream_skip_ws(pcArr, uLen, 0u);
+  size_t uP = bf_json_scan_skip_ws(pcArr, uLen, 0u);
   bool_t bComma = DM_FALSE;
 
   if ((NULL == pcArr) || (uP >= uLen) || ('[' != pcArr[uP]))
@@ -903,7 +866,7 @@ bool_t bf__rpc_stream_enrich_array(dm_in const char *pcArr, dm_in size_t uLen,
   }
   bf__jbuf_init(pstOut, uLen + 256u);
   bf__jbuf_append(pstOut, "[");
-  uP = bf__rpc_stream_skip_ws(pcArr, uLen, uP + 1u);
+  uP = bf_json_scan_skip_ws(pcArr, uLen, uP + 1u);
   while ((uP < uLen) && (']' != pcArr[uP]))
   {
     size_t uEnd = 0u;
@@ -927,10 +890,10 @@ bool_t bf__rpc_stream_enrich_array(dm_in const char *pcArr, dm_in size_t uLen,
         bComma = DM_TRUE;
       }
     }
-    uP = bf__rpc_stream_skip_ws(pcArr, uLen, uEnd);
+    uP = bf_json_scan_skip_ws(pcArr, uLen, uEnd);
     if ((uP < uLen) && (',' == pcArr[uP]))
     {
-      uP = bf__rpc_stream_skip_ws(pcArr, uLen, uP + 1u);
+      uP = bf_json_scan_skip_ws(pcArr, uLen, uP + 1u);
     }
   }
   bf__jbuf_append(pstOut, "]");

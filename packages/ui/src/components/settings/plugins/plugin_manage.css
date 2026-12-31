@@ -1,0 +1,156 @@
+.bf-plg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.bf-plg-mode-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding-top: 4px;
+  border-top: 1px dashed var(--color-border-subtle);
+}
+
+.bf-plg-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bf-plg-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-secondary);
+  font-size: 0.76rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.bf-plg-mode-btn:hover:not(:disabled) {
+  color: var(--color-text-primary);
+  border-color: var(--color-border-strong);
+}
+
+.bf-plg-mode-btn.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+  font-weight: 600;
+}
+
+.bf-plg-mode-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.bf-plg-remote-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.bf-plg-url-in {
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 340px;
+  padding: 4px 8px;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.bf-plg-csp-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-warning);
+  background: var(--color-warning-subtle);
+  color: var(--color-text-primary);
+  font-size: 0.76rem;
+}
+
+/* PluginManageCard list & badge primitives (shared settings card styles come from settings_shared.css) */
+.bf-plg-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.bf-plg-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+}
+.bf-plg-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.bf-plg-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.74rem;
+  color: var(--color-text-secondary);
+}
+.bf-plg-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bf-plg-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-subtle);
+}
+.bf-plg-badge.is-ok {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border-color: transparent;
+}
+.bf-plg-badge.is-warn {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border-color: transparent;
+}
+.bf-plg-badge.is-err {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border-color: transparent;
+}
+.bf-plg-empty {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: 0.78rem;
+  text-align: center;
+}

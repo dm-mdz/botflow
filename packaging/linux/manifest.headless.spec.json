@@ -1,7 +1,7 @@
 {
   "platform": "linux-x64-headless",
-  "version": "3.0.0",
-  "artifact_name": "botflow-core-3.0.0-linux-x64.tar.gz",
+  "version": "3.1.0",
+  "artifact_name": "botflow-core-3.1.0-linux-x64.tar.gz",
   "release_manifest": "release-manifest.json",
   "required_entries": [
     {

@@ -407,7 +407,7 @@ static int test_tc_bf653_01_02_discard_and_stale_fence(void)
   {
     if (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"msg_deleted\""))
       bSawDel = DM_TRUE;
-    if (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"turn_segment_reset\""))
+    if (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"reason\":\"segment_reset\""))
       bSawEmptyReset = DM_TRUE;
   }
   ASSERT_EQ(bSawDel, DM_TRUE);
@@ -642,7 +642,7 @@ static int test_tc_bf653_04_05_routes_and_thought_split(void)
 
   for (u32I = 0u; u32I < g_stPush.u32Cnt; u32I++)
   {
-    if (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"turn_segment_reset\""))
+    if (NULL != strstr(g_stPush.astItems[u32I].acJson, "\"reason\":\"segment_reset\""))
     {
       u32ResetCnt++;
       if (i32ResetIdx < 0)
@@ -663,7 +663,7 @@ static int test_tc_bf653_04_05_routes_and_thought_split(void)
   pump_ms(60u);
   for (u32I = 0u; u32I < g_stPush.u32Cnt; u32I++)
   {
-    ASSERT_TRUE(NULL == strstr(g_stPush.astItems[u32I].acJson, "\"turn_segment_reset\""));
+    ASSERT_TRUE(NULL == strstr(g_stPush.astItems[u32I].acJson, "\"reason\":\"segment_reset\""));
   }
 
   teardown_env(acDir);
@@ -887,7 +887,9 @@ static int test_tc_bf681_01_tail_absorb_empty_arr_and_detach(void)
                              sizeof(acBody), acBlocks, sizeof(acBlocks)),
             DM_OK);
   ASSERT_EQ(strcmp(acBody, "prev_tail_ok"), 0);
-  ASSERT_EQ(strcmp(acBlocks, "[{\"seq\":0,\"kind\":\"text\",\"text\":\"tail_ok\"}]"), 0);
+  ASSERT_EQ(strcmp(acBlocks,
+                   "[{\"seq\":0,\"kind\":\"text\",\"step_kind\":\"text\",\"text\":\"tail_ok\"}]"),
+            0);
   ASSERT_TRUE(NULL == strstr(acBlocks, "[,"));
 
   /* 子场景 C ([P1-3]): bPreSteerFlushInFlight==DM_TRUE 且 pcPendingTailBuf 非空时 runner_clear

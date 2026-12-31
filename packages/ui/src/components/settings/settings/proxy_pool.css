@@ -1,0 +1,200 @@
+.bf-pp-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+
+.bf-pp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  color: var(--color-text-secondary);
+}
+
+.bf-pp-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  font-size: var(--bf-st-fs-body, 0.8125rem);
+  color: var(--color-text-primary);
+}
+
+.bf-pp-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.bf-pp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  font-weight: 600;
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-subtle);
+}
+
+.bf-pp-badge.is-ok {
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  border-color: transparent;
+}
+
+.bf-pp-badge.is-warn {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  border-color: transparent;
+}
+
+.bf-pp-badge.is-err {
+  background: var(--color-danger-subtle);
+  color: var(--color-danger);
+  border-color: transparent;
+}
+
+.bf-pp-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.bf-pp-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+}
+
+.bf-pp-item-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.bf-pp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  color: var(--color-text-secondary);
+}
+
+.bf-pp-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bf-pp-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bf-pp-tab {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  cursor: pointer;
+}
+
+.bf-pp-tab.is-active {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+  font-weight: 600;
+}
+
+.bf-pp-empty {
+  margin: 0;
+  padding: var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: var(--bf-st-fs-body, 0.8125rem);
+  text-align: center;
+}
+
+/* BF-794: Proxy template preset info card, alt URL & suggested model chips */
+.bf-pp-mono {
+  font-family: var(--font-mono);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+}
+
+.bf-pp-lan-warn {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-warning);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+}
+
+.bf-pp-tpl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  color: var(--color-text-secondary);
+}
+
+.bf-pp-tpl-hint {
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+.bf-pp-tpl-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.bf-pp-tpl-lbl {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+
+.bf-pp-tpl-chip {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bf-pp-tpl-chip:hover {
+  border-color: var(--color-border-strong);
+  color: var(--color-text-primary);
+}
+
+.bf-pp-tpl-chip.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  font-weight: 600;
+}

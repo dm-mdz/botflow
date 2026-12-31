@@ -1,0 +1,336 @@
+.bf-dyn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  scrollbar-gutter: stable;
+}
+.bf-dyn-sec {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  min-width: 0;
+  gap: 6px;
+}
+.bf-dyn-row-h {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.bf-dyn-h {
+  margin: 0 0 0 4px;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.bf-dyn-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bf-dyn-empty {
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+  padding: 4px 0;
+}
+.bf-dyn-sch-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-text-muted);
+}
+.bf-dyn-sch-meta {
+  flex: 1;
+  min-width: 0;
+}
+.bf-dyn-sch-name {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-dyn-sch-sub {
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+}
+.bf-dyn-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--color-border-strong);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.16s ease;
+}
+.bf-dyn-switch.is-on {
+  background: var(--color-accent);
+  justify-content: flex-end;
+}
+.bf-dyn-switch-knob {
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-inverse);
+}
+.bf-dyn-pc-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  .bf-dyn-pc-card:hover {
+    border-color: var(--color-accent);
+    background: var(--color-surface-hover);
+  }
+}
+.bf-dyn-pc-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bf-dyn-pc-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.bf-dyn-pc-sub {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-dyn-pc-screen {
+  position: relative;
+  width: 58px;
+  height: 38px;
+  border-radius: var(--radius-md);
+  background: var(--color-bg-canvas);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.bf-dyn-pc-screen.is-busy {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+.bf-dyn-pc-dot {
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-muted);
+}
+.bf-dyn-pc-screen.is-busy .bf-dyn-pc-dot {
+  background: var(--color-success);
+}
+.bf-dyn-todo-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+.bf-dyn-todo-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-dyn-mem-in {
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: vertical;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+.bf-dyn-save {
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.bf-dyn-fb {
+  font-size: 0.72rem;
+  color: var(--color-success);
+}
+.bf-dyn-task-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.bf-dyn-task-badge {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.68rem;
+  font-weight: 600;
+  background: var(--color-surface-card);
+  color: var(--color-text-muted);
+}
+.bf-dyn-task-badge.is-running {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+.bf-dyn-task-badge.is-blocked {
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+}
+.bf-dyn-task-stage {
+  font-size: 0.7rem;
+  color: var(--color-text-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-dyn-task-pct {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.bf-dyn-task-title {
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--color-text-primary);
+  line-height: 1.4;
+  word-break: break-word;
+}
+.bf-dyn-task-detail {
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-dyn-track {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-card);
+  overflow: hidden;
+}
+.bf-dyn-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+  transition: width 0.25s ease;
+}
+.bf-dyn-fill.is-blocked {
+  background: var(--stage-review);
+}
+.bf-dyn-fill.is-pending {
+  background: var(--stage-todo);
+}
+.bf-dyn-task-status-txt {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+.bf-dyn-seg-track {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+  height: 4px;
+}
+.bf-dyn-seg {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-card);
+}
+.bf-dyn-seg.is-lit.is-running {
+  background: var(--color-accent);
+}
+.bf-dyn-seg.is-lit.is-blocked {
+  background: var(--stage-review);
+}
+.bf-dyn-seg.is-lit.is-idle {
+  background: var(--color-accent);
+  opacity: 0.45;
+}
+.bf-dyn-sch-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.bf-dyn-running-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  font-size: 0.66rem;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bf-dyn-running-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+.bf-dyn-run-btn {
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bf-dyn-run-btn.is-triggered {
+  border-color: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 16%, transparent);
+  color: var(--color-success);
+}
+.bf-dyn-run-btn:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+.bf-dyn-toast {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--color-success) 42%, transparent);
+  background: color-mix(in srgb, var(--color-success) 12%, var(--color-surface-card));
+  color: var(--color-text-primary);
+  font-weight: 500;
+}

@@ -11,12 +11,12 @@
 #include "bf_api_mcp_priv.h"
 #include "bf_mem_tags.h"
 #include "biz/chat/bf_biz_chat.h"
+#include "biz/chat/bf_biz_chat_attach.h"
 #include "biz/tool/bf_biz_tool.h"
 #include "biz/workspace/bf_biz_workspace.h"
 #include "svc/blob/bf_svc_blob.h"
 #include "svc/push/bf_dfx_log.h"
 
-#include <dm/db.h>
 #include <dm/fs_util.h>
 #include <dm/sha256.h>
 
@@ -25,7 +25,8 @@
 #include <string.h>
 
 #define BF_MCP_ATTACH_TOTAL_MAX (100u * 1024u * 1024u)
-#define BF_MCP_ATTACH_ROOTS_MAX 16u
+#define BF_MCP_ATTACH_ROOTS_MAX 24u
+#define BF_MCP_ATTACH_SESS_MAX 4u
 
 static uint32 g_u32McpAttachStageSeq = 0u;
 
@@ -51,25 +52,21 @@ typedef struct bf__mcp_attach_job
   char acBotUid[BF_CHAT_UID_CAP];
   char acProjUid[BF_WS_UID_CAP];
   char acLocalDev[BF_CLUSTER_DEV_ID_CAP];
+  char acManagedAttachDir[BF_WS_PATH_CAP];
   char acStageDir[1024];
   char aacRoots[BF_MCP_ATTACH_ROOTS_MAX][BF_WS_PATH_CAP];
   uint32 u32RootCount;
+  bf_chat_active_sess_item_st astActiveSess[BF_MCP_ATTACH_SESS_MAX];
+  uint32 u32ActiveSessCount;
   bf_mcp_attach_req_item_st astItems[BF_MCP_ATTACH_MAX_ITEMS];
   uint32 u32ItemCount;
   bf__mcp_attach_item_out_st astOut[BF_MCP_ATTACH_MAX_ITEMS];
   bf_mcp_attach_ingested_st *pstRes;
   int iRc;
-  char acErrMsg[160];
+  char acErrMsg[768];
   bf_mcp_attach_ingest_done_cb pfDone;
   void *pvUser;
 } bf__mcp_attach_job_st;
-
-typedef struct bf__mcp_attach_rb_job
-{
-  char aacSha[BF_MCP_ATTACH_MAX_ITEMS][65];
-  char aacCasPath[BF_MCP_ATTACH_MAX_ITEMS][512];
-  uint32 u32Count;
-} bf__mcp_attach_rb_job_st;
 
 static bool_t bf__ma_has_escape_syntax(dm_in const char *pcPath)
 {
@@ -201,6 +198,162 @@ static void bf__ma_add_root(dm_io bf__mcp_attach_job_st *pstJ, dm_in const char 
   bf_str_copy(pstJ->aacRoots[pstJ->u32RootCount++], BF_WS_PATH_CAP, pcDir);
 }
 
+static void bf__ma_norm_slashes(dm_io char *pcPath)
+{
+  size_t uLen = 0u;
+  size_t uI = 0u;
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+    return;
+  for (uI = 0u; '\0' != pcPath[uI]; uI++)
+  {
+    if ('\\' == pcPath[uI])
+      pcPath[uI] = '/';
+  }
+  uLen = uI;
+  while ((uLen > 1u) && ('/' == pcPath[uLen - 1u]))
+  {
+    if ((3u == uLen) && (':' == pcPath[1]))
+      break;
+    pcPath[--uLen] = '\0';
+  }
+}
+
+static bool_t bf__ma_is_safe_sess_id(dm_in const char *pcId)
+{
+  size_t uI = 0u;
+  if ((NULL == pcId) || ('\0' == pcId[0]))
+    return DM_FALSE;
+  for (uI = 0u; '\0' != pcId[uI]; uI++)
+  {
+    char cCh = pcId[uI];
+    bool_t bOk = (((cCh >= 'A') && (cCh <= 'Z')) || ((cCh >= 'a') && (cCh <= 'z')) ||
+                  ((cCh >= '0') && (cCh <= '9')) || ('_' == cCh) || ('-' == cCh))
+                     ? DM_TRUE
+                     : DM_FALSE;
+    if ((DM_FALSE == bOk) || (uI >= BF_CHAT_NATIVE_SESS_ID_MAX))
+      return DM_FALSE;
+  }
+  return ((uI >= 1u) && (uI <= BF_CHAT_NATIVE_SESS_ID_MAX)) ? DM_TRUE : DM_FALSE;
+}
+
+static bool_t bf__ma_is_dir(dm_in const char *pcPath)
+{
+  dm_fs_st stFs;
+  bool_t bDir = DM_FALSE;
+  if ((NULL == pcPath) || ('\0' == pcPath[0]))
+    return DM_FALSE;
+  memset(&stFs, 0, sizeof(stFs));
+  if ((0 == dm_fs_stat(NULL, &stFs, pcPath, NULL)) &&
+      (0040000u == ((uint64)dm_fs_get_statbuf(&stFs)->st_mode & 0170000u)))
+  {
+    bDir = DM_TRUE;
+  }
+  dm_fs_req_cleanup(&stFs);
+  return bDir;
+}
+
+static void bf__ma_try_add_sess_dir(dm_io bf__mcp_attach_job_st *pstJ, dm_in const char *pcBrainDir,
+                                    dm_in const char *pcSessID)
+{
+  char acBrain[BF_WS_PATH_CAP];
+  char acCand[BF_WS_PATH_CAP];
+  char acReal[BF_WS_PATH_CAP];
+  int iN = 0;
+
+  if ((NULL == pstJ) || (NULL == pcBrainDir) || ('\0' == pcBrainDir[0]) || (NULL == pcSessID) ||
+      ('\0' == pcSessID[0]))
+    return;
+  bf_str_copy(acBrain, sizeof(acBrain), pcBrainDir);
+  bf__ma_norm_slashes(acBrain);
+  if (DM_FALSE == bf__ma_is_dir(acBrain))
+    return;
+  iN = snprintf(acCand, sizeof(acCand), "%s/%s", acBrain, pcSessID);
+  if ((iN <= 0) || ((size_t)iN >= sizeof(acCand)))
+    return;
+  if (DM_FALSE == bf__ma_is_dir(acCand))
+    return;
+  memset(acReal, 0, sizeof(acReal));
+  if (DM_OK != bf_biz_tool_check_workspace_path(acBrain, acCand, acReal, sizeof(acReal)))
+    return;
+  if (DM_FALSE == bf__ma_is_dir(acReal))
+    return;
+  bf__ma_add_root(pstJ, acReal);
+}
+
+static void bf__ma_collect_session_roots(dm_io bf__mcp_attach_job_st *pstJ,
+                                         dm_in const char *pcDataDirOpt)
+{
+  char acEnvDir[BF_WS_PATH_CAP];
+  char acHome[BF_WS_PATH_CAP];
+  char acBrain[BF_WS_PATH_CAP];
+  size_t uEnvCap = sizeof(acEnvDir);
+  size_t uHomeCap = sizeof(acHome);
+  bool_t bHasOverride = DM_FALSE;
+  bool_t bHasHome = DM_FALSE;
+  uint32 u32I = 0u;
+
+  if ((NULL == pstJ) || (0u == pstJ->u32ActiveSessCount))
+    return;
+
+  memset(acEnvDir, 0, sizeof(acEnvDir));
+  if ((0 == dm_os_getenv("ANTIGRAVITY_APP_DATA_DIR", acEnvDir, &uEnvCap)) && ('\0' != acEnvDir[0]))
+  {
+    bf__ma_norm_slashes(acEnvDir);
+    bHasOverride = ('\0' != acEnvDir[0]) ? DM_TRUE : DM_FALSE;
+  }
+  memset(acHome, 0, sizeof(acHome));
+  if ((DM_FALSE == bHasOverride) && (0 == dm_os_homedir(acHome, &uHomeCap)) && ('\0' != acHome[0]))
+  {
+    bf__ma_norm_slashes(acHome);
+    bHasHome = ('\0' != acHome[0]) ? DM_TRUE : DM_FALSE;
+  }
+
+  for (u32I = 0u; u32I < pstJ->u32ActiveSessCount; u32I++)
+  {
+    const bf_chat_active_sess_item_st *pstS = &pstJ->astActiveSess[u32I];
+    int iN = 0;
+    if (0 != strcmp(pstS->acVendor, "agy"))
+      continue;
+    if ((DM_TRUE == pstS->bSessIdOverlong) ||
+        (DM_FALSE == bf__ma_is_safe_sess_id(pstS->acNativeSessID)))
+    {
+      BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "MCP_ATTACH_BAD_SESS_ID",
+                                    .i64ConvID = pstJ->i64ConvID,
+                                    .i64BotID = pstJ->i64BotID,
+                                    .i32Rc = DM_INVALID}),
+                  "overlong=%u", (unsigned)((DM_TRUE == pstS->bSessIdOverlong) ? 1u : 0u));
+      continue;
+    }
+    if (DM_TRUE == bHasOverride)
+    {
+      iN = snprintf(acBrain, sizeof(acBrain), "%s/brain", acEnvDir);
+      if ((iN > 0) && ((size_t)iN < sizeof(acBrain)))
+        bf__ma_try_add_sess_dir(pstJ, acBrain, pstS->acNativeSessID);
+      continue;
+    }
+    if (DM_TRUE == bHasHome)
+    {
+      iN = snprintf(acBrain, sizeof(acBrain), "%s/.gemini/antigravity-cli/brain", acHome);
+      if ((iN > 0) && ((size_t)iN < sizeof(acBrain)))
+        bf__ma_try_add_sess_dir(pstJ, acBrain, pstS->acNativeSessID);
+      iN = snprintf(acBrain, sizeof(acBrain), "%s/.gemini/antigravity/brain", acHome);
+      if ((iN > 0) && ((size_t)iN < sizeof(acBrain)))
+        bf__ma_try_add_sess_dir(pstJ, acBrain, pstS->acNativeSessID);
+    }
+    if ((NULL != pcDataDirOpt) && ('\0' != pcDataDirOpt[0]))
+    {
+      iN = snprintf(acBrain, sizeof(acBrain), "%s/agy_profiles/code/antigravity-cli/brain",
+                    pcDataDirOpt);
+      if ((iN > 0) && ((size_t)iN < sizeof(acBrain)))
+        bf__ma_try_add_sess_dir(pstJ, acBrain, pstS->acNativeSessID);
+      iN = snprintf(acBrain, sizeof(acBrain), "%s/agy_profiles/minimal/antigravity-cli/brain",
+                    pcDataDirOpt);
+      if ((iN > 0) && ((size_t)iN < sizeof(acBrain)))
+        bf__ma_try_add_sess_dir(pstJ, acBrain, pstS->acNativeSessID);
+    }
+  }
+}
+
 static void bf__ma_unlink_quiet(dm_in const char *pcPath)
 {
   dm_fs_st stReq;
@@ -273,58 +426,15 @@ int bf_mcp__chat_attach_parse(dm_in const dm_json_val_t *pstRoot,
   return DM_OK;
 }
 
-static int bf__ma_rb_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
-{
-  bf__mcp_attach_rb_job_st *pstRb = (bf__mcp_attach_rb_job_st *)pvUser;
-  uint32 u32I = 0u;
-  if (NULL == pstRb)
-    return DM_OK;
-  for (u32I = 0u; u32I < pstRb->u32Count; u32I++)
-    blob_cas_pin_rollback_db(pstDb, pstRb->aacSha[u32I], pstRb->aacCasPath[u32I]);
-  return DM_OK;
-}
-
-static void bf__ma_rb_done(dm_in int iRc, dm_io void *pvUser)
-{
-  bf__mcp_attach_rb_job_st *pstRb = (bf__mcp_attach_rb_job_st *)pvUser;
-  uint32 u32I = 0u;
-  if (NULL == pstRb)
-    return;
-  if (DM_OK != iRc)
-  {
-    for (u32I = 0u; u32I < pstRb->u32Count; u32I++)
-      blob_cas_pin_release_no_unlink(pstRb->aacSha[u32I]);
-  }
-  dm_free_tag(pstRb);
-}
-
 static void bf__ma_schedule_rollback(dm_in char aacSha[BF_MCP_ATTACH_MAX_ITEMS][65],
                                      dm_in char aacPath[BF_MCP_ATTACH_MAX_ITEMS][512],
                                      dm_in uint32 u32Count)
 {
-  bf__mcp_attach_rb_job_st *pstRb = NULL;
-  uint32 u32I = 0u;
   if (0u == u32Count)
     return;
-  pstRb = (bf__mcp_attach_rb_job_st *)dm_calloc_tag(1u, sizeof(*pstRb), BF_MEM_TAG_HTTP);
-  if (NULL == pstRb)
-  {
-    for (u32I = 0u; u32I < u32Count; u32I++)
-      blob_cas_pin_release_no_unlink(aacSha[u32I]);
-    return;
-  }
-  pstRb->u32Count = (u32Count > BF_MCP_ATTACH_MAX_ITEMS) ? BF_MCP_ATTACH_MAX_ITEMS : u32Count;
-  for (u32I = 0u; u32I < pstRb->u32Count; u32I++)
-  {
-    bf_str_copy(pstRb->aacSha[u32I], sizeof(pstRb->aacSha[u32I]), aacSha[u32I]);
-    bf_str_copy(pstRb->aacCasPath[u32I], sizeof(pstRb->aacCasPath[u32I]), aacPath[u32I]);
-  }
-  if (DM_OK != dm_db_submit(bf__ma_rb_db_job, bf__ma_rb_done, pstRb))
-  {
-    for (u32I = 0u; u32I < pstRb->u32Count; u32I++)
-      blob_cas_pin_release_no_unlink(pstRb->aacSha[u32I]);
-    dm_free_tag(pstRb);
-  }
+  bf_biz_chat_attach_rollback_pins_async(
+      (const char (*)[65])aacSha, (const char (*)[512])aacPath,
+      (u32Count > BF_MCP_ATTACH_MAX_ITEMS) ? BF_MCP_ATTACH_MAX_ITEMS : u32Count);
 }
 
 void bf_mcp__chat_attach_finalize_pins(dm_io bf_mcp_attach_ingested_st *pstIng, dm_in int iSendRc)
@@ -475,9 +585,23 @@ static int bf__ma_stage_one(dm_io bf__mcp_attach_job_st *pstJ, dm_in uint32 u32I
   }
   if (DM_FALSE == bAllowed)
   {
-    BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "MCP_ATTACH_DENY", .i32Rc = BF_TOOL_E_PATH_ESCAPE}),
-                "bot=%lld path=%s", (long long)pstJ->i64BotID, pstJ->astItems[u32I].acPath);
-    bf_str_copy(pstJ->acErrMsg, sizeof(pstJ->acErrMsg), "attachment path outside allowed roots");
+    BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "MCP_ATTACH_DENY",
+                                  .i64ConvID = pstJ->i64ConvID,
+                                  .i64BotID = pstJ->i64BotID,
+                                  .i32Rc = BF_TOOL_E_PATH_ESCAPE}),
+                "item=%u", (unsigned)u32I);
+    if ('\0' != pstJ->acManagedAttachDir[0])
+    {
+      (void)snprintf(
+          pstJ->acErrMsg, sizeof(pstJ->acErrMsg),
+          "attachment path outside allowed roots (project/bot workspace, extra_dirs, active "
+          "session artifact dir, or managed attachments dir); stage local files into: %s",
+          pstJ->acManagedAttachDir);
+    }
+    else
+    {
+      bf_str_copy(pstJ->acErrMsg, sizeof(pstJ->acErrMsg), "attachment path outside allowed roots");
+    }
     return BF_TOOL_E_PATH_ESCAPE;
   }
   memset(&stStat, 0, sizeof(stStat));
@@ -633,56 +757,44 @@ static void bf__ma_ingest_after(dm_io dm_work_st *pstWork, dm_in int iStatus)
   dm_free_tag(pstJ);
 }
 
-static int bf__ma_preflight_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
-{
-  bf__mcp_attach_job_st *pstJ = (bf__mcp_attach_job_st *)pvUser;
-  int64 i64ConvProj = 0;
-  int iRc = DM_OK;
-
-  if (DM_TRUE == pstJ->bCheckConvMember)
-  {
-    iRc = bf_chat_conv_check_member_db(pstDb, pstJ->i64ConvID, pstJ->i64BotID, &i64ConvProj,
-                                       &pstJ->bIsMember);
-    if (DM_OK != iRc)
-      return iRc;
-    if ((pstJ->i64ProjID > 0) && (i64ConvProj > 0) && (i64ConvProj != pstJ->i64ProjID))
-      pstJ->bIsMember = DM_FALSE;
-    if (DM_FALSE == pstJ->bIsMember)
-      return BF_MCP_E_FORBIDDEN;
-    if (pstJ->i64ProjID <= 0)
-      pstJ->i64ProjID = i64ConvProj;
-  }
-  (void)bf_chat_bot_get_uid_db(pstDb, pstJ->i64BotID, pstJ->acBotUid, sizeof(pstJ->acBotUid));
-  return DM_OK;
-}
-
-static void bf__ma_preflight_done(dm_in int iRc, dm_io void *pvUser)
+static void bf__ma_preflight_done(dm_in int iRc,
+                                  dm_in const bf_chat_attach_preflight_out_st *pstOut,
+                                  dm_io void *pvUser)
 {
   bf__mcp_attach_job_st *pstJ = (bf__mcp_attach_job_st *)pvUser;
   char acDir[BF_WS_PATH_CAP];
+  char acBase[BF_WS_PATH_CAP];
   char aacExtra[BF_WS_EXTRA_DIR_MAX][BF_WS_PATH_CAP];
   uint32 u32ExtraCnt = 0u, u32I = 0u;
   bool_t bEx = DM_FALSE;
-  bf_cluster_status_st stCl;
 
   if (NULL == pstJ)
     return;
   if (DM_OK != iRc)
   {
+    int iMapRc = (DM_PERM == iRc) ? BF_MCP_E_FORBIDDEN : iRc;
     bf_mcp__chat_attach_ingested_free(pstJ->pstRes);
-    pstJ->pfDone(iRc,
-                 (BF_MCP_E_FORBIDDEN == iRc) ? "bot is not a member of target conversation"
-                                             : bf_errno_name(iRc),
+    pstJ->pfDone(iMapRc,
+                 (BF_MCP_E_FORBIDDEN == iMapRc) ? "bot is not a member of target conversation"
+                                                : bf_errno_name(iMapRc),
                  NULL, pstJ->pvUser);
     dm_free_tag(pstJ);
     return;
   }
-
-  memset(&stCl, 0, sizeof(stCl));
-  if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
-    bf_str_copy(pstJ->acLocalDev, sizeof(pstJ->acLocalDev), stCl.acLocalDeviceID);
-  else
-    bf_str_copy(pstJ->acLocalDev, sizeof(pstJ->acLocalDev), "local");
+  if (NULL != pstOut)
+  {
+    uint32 u32Copy = (pstOut->u32ActiveSessCount > BF_MCP_ATTACH_SESS_MAX)
+                         ? BF_MCP_ATTACH_SESS_MAX
+                         : pstOut->u32ActiveSessCount;
+    pstJ->i64ProjID = pstOut->i64ProjID;
+    pstJ->bIsMember = pstOut->bIsMember;
+    bf_str_copy(pstJ->acBotUid, sizeof(pstJ->acBotUid), pstOut->acBotUid);
+    if (u32Copy > 0u)
+    {
+      memcpy(pstJ->astActiveSess, pstOut->astActiveSess, sizeof(pstJ->astActiveSess[0]) * u32Copy);
+    }
+    pstJ->u32ActiveSessCount = u32Copy;
+  }
 
   if ((pstJ->i64ProjID > 0) &&
       (DM_TRUE ==
@@ -707,11 +819,13 @@ static void bf__ma_preflight_done(dm_in int iRc, dm_io void *pvUser)
       bf__ma_add_root(pstJ, aacExtra[u32I]);
   }
   memset(acDir, 0, sizeof(acDir));
+  memset(acBase, 0, sizeof(acBase));
   if (DM_TRUE == bf_biz_tool_get_managed_attach_dir(acDir, sizeof(acDir)))
   {
-    char acBase[BF_WS_PATH_CAP];
     char acSub[BF_WS_PATH_CAP];
     char *pcSlash = NULL;
+    bf__ma_norm_slashes(acDir);
+    bf_str_copy(pstJ->acManagedAttachDir, sizeof(pstJ->acManagedAttachDir), acDir);
     bf__ma_add_root(pstJ, acDir);
     bf_str_copy(acBase, sizeof(acBase), acDir);
     pcSlash = strrchr(acBase, '/');
@@ -731,9 +845,11 @@ static void bf__ma_preflight_done(dm_in int iRc, dm_io void *pvUser)
     }
     else
     {
+      acBase[0] = '\0';
       bf_str_copy(pstJ->acStageDir, sizeof(pstJ->acStageDir), acDir);
     }
   }
+  bf__ma_collect_session_roots(pstJ, ('\0' != acBase[0]) ? acBase : NULL);
 
   if (0 != dm_queue_work(dm_default_loop(), &pstJ->stWork, bf__ma_ingest_work, bf__ma_ingest_after))
   {
@@ -771,8 +887,18 @@ int bf_mcp__chat_attach_ingest_async(dm_in int64 i64ProjID, dm_in int64 i64BotID
   memcpy(pstJ->astItems, pastItems, sizeof(bf_mcp_attach_req_item_st) * u32Count);
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
+  {
+    bf_cluster_status_st stCl;
+    memset(&stCl, 0, sizeof(stCl));
+    if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
+      bf_str_copy(pstJ->acLocalDev, sizeof(pstJ->acLocalDev), stCl.acLocalDeviceID);
+    else
+      bf_str_copy(pstJ->acLocalDev, sizeof(pstJ->acLocalDev), "local");
+  }
 
-  if (DM_OK != dm_db_submit(bf__ma_preflight_db_job, bf__ma_preflight_done, pstJ))
+  if (DM_OK != bf_biz_chat_attach_preflight_async(pstJ->i64ProjID, pstJ->i64BotID, pstJ->i64ConvID,
+                                                  pstJ->bCheckConvMember, pstJ->acLocalDev,
+                                                  bf__ma_preflight_done, pstJ))
   {
     bf_mcp__chat_attach_ingested_free(pstJ->pstRes);
     dm_free_tag(pstJ);

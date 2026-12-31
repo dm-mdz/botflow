@@ -143,7 +143,7 @@ static void dm__pty_child_exec(dm_in int iSlaveFd, dm_in int iErrWriteFd, dm_in 
   int iErr = 0;
 
   (void)setsid();
-  (void)signal(SIGPIPE, SIG_DFL);
+  dm__posix_reset_child_sigpipe();
   if (iLocalSlave < 0)
   {
     _exit(127);
@@ -289,6 +289,7 @@ int dm__plat_pty_open(dm_in const dm_pty_opt_st *pstOpt, dm_in uint16 u16Cols, d
     goto cleanup;
   }
 
+  dm__posix_ensure_nosigpipe(iMaster);
   pstH->tPid = tPid;
   pstH->iMasterFd = iMaster;
   pstH->bExited = DM_FALSE;

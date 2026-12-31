@@ -70,8 +70,10 @@ static void bf639__pump_ms(dm_in uint32 u32Ms)
   uint64 u64End = (uint64)bf_now_mono_ms() + (uint64)u32Ms;
   while ((uint64)bf_now_mono_ms() < u64End)
   {
-    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
-    dm_sleep(2u);
+    uint32 u32K = 0u;
+    for (u32K = 0u; u32K < 64u; u32K++)
+      (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    dm_sleep(1u);
   }
   (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
 }
@@ -826,8 +828,8 @@ static int test_tc03_rx_admission_and_drop_zero_leak(dm_in const char *pcDir)
   qsort(ai64Lats, 20u, sizeof(ai64Lats[0]), bf639__cmp_i64);
   i64P99 = ai64Lats[19];
 
-  /* 2. Burst 600 DELTA + 600 DIGEST (>512 queue cap) to verify tail-drop frees nested buffers */
-  for (u32I = 0u; u32I < 600u; u32I++)
+  /* 2. Burst 2100 DELTA + 2100 DIGEST (>2048 queue cap) to verify tail-drop frees nested buffers */
+  for (u32I = 0u; u32I < 2100u; u32I++)
     bf639__submit_rx_pair("dev-tc03-pri", 1000u + u32I, "drop", u32I, DM_TRUE, DM_TRUE);
   sync__tr_catchup_reset();
   bf639__pump_ms(80u);
@@ -921,7 +923,7 @@ static int test_tc04_reset_and_fini_before_db_close(dm_in const char *pcDir)
   /* 2. In-flight DELTA + DIGEST + real paged catchup -> fini BEFORE dm_db_close */
   for (u32I = 0u; u32I < 8u; u32I++)
     bf639__submit_rx_pair("dev-tc04-pri", 2000u + u32I, "uaf", u32I, DM_TRUE, DM_TRUE);
-  sync__page_catchup_start("dev-tc04-pri");
+  sync__page_catchup_start("dev-tc04-pri", 0);
   bf_svc_sync_fini();
   dm_db_close();
   (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
@@ -963,6 +965,7 @@ typedef struct bf639_tc05_mock
   bool_t bHbSeen;
   bool_t bDemoteInHb;
   uint32 u32OplogReqRx;
+  uint32 u32TombOnlyReqRx;
   uint32 u32SerCalls;
 } bf639_tc05_mock_st;
 
@@ -1048,7 +1051,24 @@ static void bf639__tc05_read(dm_io dm_stream_st *pstS, dm_in ssize_t nRead,
     if (pstM->uRxLen < (1u + uFL))
       break;
     if ((BF_CHAN_ID_SYNC == pstM->au8Rx[0]) && (BF_SYNC_OP_OPLOG_REQ == stH.u.stNotify.u16TopicID))
-      pstM->u32OplogReqRx++;
+    {
+      int iErr = DM_OK;
+      const char *pcPay = (const char *)(pstM->au8Rx + 1u + ((size_t)stH.u8Hlen * 4u));
+      dm_json_doc_t *pstDoc = dm_json_read(pcPay, (size_t)stH.u32Len, 4096u, &iErr);
+      bool_t bTombOnly = DM_FALSE;
+      bool_t bNeedSnap = DM_TRUE;
+      if (NULL != pstDoc)
+      {
+        const dm_json_val_t *pstR = dm_json_doc_root(pstDoc);
+        bTombOnly = dm_json_bool(pstR, "/tombstones_only", DM_FALSE);
+        bNeedSnap = dm_json_bool(pstR, "/need_snapshot", DM_TRUE);
+        dm_json_doc_free(pstDoc);
+      }
+      if ((DM_TRUE == bTombOnly) && (DM_FALSE == bNeedSnap))
+        pstM->u32TombOnlyReqRx++;
+      else
+        pstM->u32OplogReqRx++;
+    }
     memmove(pstM->au8Rx, pstM->au8Rx + 1u + uFL, pstM->uRxLen - (1u + uFL));
     pstM->uRxLen -= (1u + uFL);
   }
@@ -1126,6 +1146,7 @@ static int bf639__tc05_run_handshake(dm_io bf639_tc05_mock_st *pstM, dm_in uint1
   pstM->bHbSeen = DM_FALSE;
   pstM->bDemoteInHb = bDemoteInHb;
   pstM->u32OplogReqRx = 0u;
+  pstM->u32TombOnlyReqRx = 0u;
   bf_str_copy(pstM->acCliDevID, sizeof(pstM->acCliDevID), pcCliDev);
   bf_str_copy(pstM->acCliPrimary, sizeof(pstM->acCliPrimary), pcCliPrimary);
   CHECK(0 == dm_tcp_init(dm_default_loop(), &pstM->stCliTcp));
@@ -1160,6 +1181,7 @@ static int test_tc05_follower_only_oplog_and_dedup(dm_in const char *pcDir)
   bf639_tc05_mock_st stM;
   uint16 u16Port = 0u;
   uint32 u32PriOplog = 0u;
+  uint32 u32PriTombReq = 0u;
   uint32 u32FolOplog = 0u;
   uint32 u32SerDedup = 0u;
   uint32 u32SerAfterDisc = 0u;
@@ -1189,10 +1211,12 @@ static int test_tc05_follower_only_oplog_and_dedup(dm_in const char *pcDir)
   u16Port = bf_svc_sync_transport_port();
   CHECK(u16Port > 0u);
 
-  /* Part A: Primary must NOT emit reverse OP_OPLOG_REQ to Follower */
+  /* Part A: Primary emits ZERO full-snapshot OP_OPLOG_REQ (BF-639), only tombstones_only (BF-904)
+   */
   CHECK(0 == bf639__tc05_run_handshake(&stM, u16Port, "cli-fol", "srv-tc05", DM_FALSE));
   CHECK(DM_TRUE == stM.bHbSeen);
   u32PriOplog = stM.u32OplogReqRx;
+  u32PriTombReq = stM.u32TombOnlyReqRx;
 
   /* Part B: pfOnHeartbeat demotes node -> MUST run before check and emit OP_OPLOG_REQ */
   CHECK(0 == bf639__tc05_run_handshake(&stM, u16Port, "cli-pri", "cli-pri", DM_TRUE));
@@ -1233,12 +1257,14 @@ static int test_tc05_follower_only_oplog_and_dedup(dm_in const char *pcDir)
   bf_svc_sync_fini();
   dm_db_close();
   CHECK(0u == u32PriOplog);
+  CHECK(1u == u32PriTombReq);
   CHECK(u32FolOplog >= 1u);
   CHECK(1u == u32SerDedup);
   CHECK(u32SerAfterDisc >= 2u);
-  printf("  [PASS] TC-BF639-05 pri_oplog=%u fol_oplog=%u dedup=%u after_disc=%u\n",
-         (unsigned)u32PriOplog, (unsigned)u32FolOplog, (unsigned)u32SerDedup,
-         (unsigned)u32SerAfterDisc);
+  printf("  [PASS] TC-BF639-05 pri_full_oplog=%u pri_tomb_req=%u fol_oplog=%u dedup=%u "
+         "after_disc=%u\n",
+         (unsigned)u32PriOplog, (unsigned)u32PriTombReq, (unsigned)u32FolOplog,
+         (unsigned)u32SerDedup, (unsigned)u32SerAfterDisc);
   return 0;
 }
 
@@ -1389,6 +1415,125 @@ static int test_tc06_10k_4kb_large_db_benchmark(dm_in const char *pcDir)
   return 0;
 }
 
+typedef struct bf882_tx_cap
+{
+  uint32 u32OplogReqCnt;
+} bf882_tx_cap_st;
+
+static int bf882__tx_cap(dm_in const char *pcPeerID, dm_in uint8 u8ChanID,
+                         dm_in const uint8 *pu8Frame, dm_in uint32 u32Len, dm_io void *pvUser)
+{
+  bf882_tx_cap_st *pstC = (bf882_tx_cap_st *)pvUser;
+  dm_frame_head_st stH;
+
+  (void)pcPeerID;
+  (void)u8ChanID;
+  if ((NULL == pstC) || (NULL == pu8Frame) || (u32Len < DM_FRAME_HEAD))
+  {
+    return DM_OK;
+  }
+  memset(&stH, 0, sizeof(stH));
+  if ((0 == dm_frame_get(pu8Frame, &stH)) && (BF_SYNC_OP_OPLOG_REQ == stH.u.stNotify.u16TopicID))
+  {
+    pstC->u32OplogReqCnt++;
+  }
+  return DM_OK;
+}
+
+static int bf882__fast_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                dm_in const char *pcJson, dm_io void *pvCtx)
+{
+  uint32 *pu32Cnt = (uint32 *)pvCtx;
+  (void)pstDb;
+  (void)pcUid;
+  (void)pcJson;
+  if (NULL != pu32Cnt)
+  {
+    (*pu32Cnt)++;
+  }
+  return DM_OK;
+}
+
+static void bf639__pump_tc07_drain(dm_in const bf__sync_peer_st *pstPeer,
+                                   dm_in const bf882_tx_cap_st *pstTx, dm_in uint32 u32MaxMs)
+{
+  uint64 u64End = (uint64)bf_now_mono_ms() + (uint64)u32MaxMs;
+  while ((uint64)bf_now_mono_ms() < u64End)
+  {
+    uint32 u32K = 0u;
+    for (u32K = 0u; u32K < 64u; u32K++)
+    {
+      (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+      if ((pstTx->u32OplogReqCnt >= 1u) && (DM_FALSE == pstPeer->bDeltaOverflowed))
+        return;
+    }
+    dm_sleep(1u);
+  }
+  (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+}
+
+static int test_tc07_bf882_overflow_recovery_and_backpressure(dm_in const char *pcDir)
+{
+  char acDb[384];
+  bf_svc_sync_opt_st stOpt = {.pcLocalDeviceID = "dev-bf882-fol", .u32DebounceMs = 50u};
+  bf_sync_entity_reg_st stReg = {0};
+  bf882_tx_cap_st stTx = {0u};
+  uint32 u32Applied = 0u;
+  uint8 au8Pub[DM_CRYPTO_ED25519_PUB_LEN];
+  uint32 u32I = 0u;
+  bf__sync_peer_st *pstPeer = NULL;
+  bool_t bPeerFound = DM_FALSE;
+  bool_t bHadDrops = DM_FALSE;
+  bool_t bOverflowCleared = DM_FALSE;
+  uint32 u32OplogCnt = 0u;
+  uint64 u64Drops = 0u;
+
+  (void)snprintf(acDb, sizeof(acDb), "%s/tc07_bf882.db", pcDir);
+  memset(au8Pub, 0x77, sizeof(au8Pub));
+  dm_set_init_phase(DM_TRUE);
+  CHECK(DM_OK == dm_db_open(acDb));
+  CHECK(DM_OK == bf_svc_sync_init(&stOpt));
+  bf_svc_sync_set_epoch(10u, DM_FALSE);
+  bf_svc_sync_set_primary("dev-bf882-pri");
+  dm_set_init_phase(DM_FALSE);
+
+  stReg.pcEntityType = "tc03_ent";
+  stReg.u32SchemaVer = 1u;
+  stReg.pfApply = bf882__fast_apply_db;
+  stReg.pfDigest = bf639__tc03_digest_db;
+  stReg.pvCtx = &u32Applied;
+  CHECK(DM_OK == sync_register_entity(&stReg));
+  CHECK(DM_OK == sync_peer_register("dev-bf882-pri", au8Pub, DM_TRUE, bf882__tx_cap, &stTx));
+  sync_peer_set_authed("dev-bf882-pri", DM_TRUE);
+
+  /* Burst 2100 deltas (>2048 cap): must record overflow & auto-trigger oplog_req on drain */
+  for (u32I = 0u; u32I < 2100u; u32I++)
+  {
+    bf639__submit_rx_pair("dev-bf882-pri", 2000u + u32I, "bf882", u32I, DM_TRUE, DM_FALSE);
+  }
+  pstPeer = sync__find_peer("dev-bf882-pri");
+  if (NULL != pstPeer)
+  {
+    bPeerFound = DM_TRUE;
+    u64Drops = pstPeer->u64OverflowDropCnt;
+    bHadDrops = (u64Drops > 0u) ? DM_TRUE : DM_FALSE;
+    bf639__pump_tc07_drain(pstPeer, &stTx, 30000u);
+    u32OplogCnt = stTx.u32OplogReqCnt;
+    bOverflowCleared = (DM_FALSE == pstPeer->bDeltaOverflowed) ? DM_TRUE : DM_FALSE;
+  }
+  sync__tr_catchup_reset();
+  bf639__pump_ms(50u);
+  bf_svc_sync_fini();
+  dm_db_close();
+  CHECK(DM_TRUE == bPeerFound);
+  CHECK(DM_TRUE == bHadDrops);
+  CHECK(u32OplogCnt >= 1u);
+  CHECK(DM_TRUE == bOverflowCleared);
+  printf("  [PASS] TC-BF882-07 overflow_drops=%llu oplog_resync=%u applied=%u\n",
+         (unsigned long long)u64Drops, (unsigned)u32OplogCnt, (unsigned)u32Applied);
+  return 0;
+}
+
 int main(int iArgc, char **ppcArgv)
 {
   char acTmp[256];
@@ -1424,6 +1569,8 @@ int main(int iArgc, char **ppcArgv)
     iRc |= test_tc05_follower_only_oplog_and_dedup(acDir);
   if ((NULL == pcCase) || (0 == strcmp(pcCase, "tc06")) || (0 == strcmp(pcCase, "TC-BF639-06")))
     iRc |= test_tc06_10k_4kb_large_db_benchmark(acDir);
+  if ((NULL == pcCase) || (0 == strcmp(pcCase, "tc07")) || (0 == strcmp(pcCase, "TC-BF882-07")))
+    iRc |= test_tc07_bf882_overflow_recovery_and_backpressure(acDir);
 
   bf639__pump_ms(30u);
   while (0 != dm_run(dm_default_loop(), DM_RUN_NOWAIT))

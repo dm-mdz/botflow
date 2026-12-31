@@ -7,6 +7,7 @@
  */
 
 #include <dm.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/log.h>
 #include <dm/mem.h>
@@ -419,21 +420,7 @@ static void test_env_set(const char *pcKey, const char *pcVal)
 
 static void test_make_tmp_dir(const char *pcTag, char *pcOut, size_t uCap)
 {
-#ifdef _WIN32
-  const char *pcRoot = getenv("TEMP");
-  if ((NULL == pcRoot) || ('\0' == pcRoot[0]))
-  {
-    pcRoot = getenv("TMP");
-  }
-  if ((NULL == pcRoot) || ('\0' == pcRoot[0]))
-  {
-    pcRoot = ".";
-  }
-  (void)snprintf(pcOut, uCap, "%s\\%s_%lld", pcRoot, pcTag, (long long)dm_os_getpid());
-#else
-  (void)snprintf(pcOut, uCap, "/tmp/%s_%lld", pcTag, (long long)dm_os_getpid());
-#endif
-  (void)dm_fs_mkdir_p(pcOut, 0755);
+  (void)bf_test_db_fixture_make_dir(pcTag, pcOut, uCap);
 }
 
 static void create_dummy_bin(const char *pcDir, const char *pcName, char *pcPathOut, size_t uCap)
@@ -650,43 +637,45 @@ static int test_tc_bf740_codex_per_thread_mcp_toml(void)
   memset(&stSlot, 0, sizeof(stSlot));
   bf_str_copy(stSlot.acVendor, sizeof(stSlot.acVendor), "codex");
 
-  /* code: disables BOTH playwright & blender, preserves dao */
+  /* T4-ISS-07: legacy hardcoded bypass removed — code disables unbound playwright, blender & dao */
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "code");
   ASSERT_EQ(
       bf_acp__mcp_profile_append_codex_thread_disables(&pcBuf, &uLen, &uCap, &stSlot, &u32Emitted),
       DM_OK);
-  ASSERT_EQ(u32Emitted, 2u);
+  ASSERT_EQ(u32Emitted, 3u);
   ASSERT_TRUE(NULL != strstr(pcBuf, "\"playwright\":{\"enabled\":false}"));
   ASSERT_TRUE(NULL != strstr(pcBuf, "\"blender\":{\"enabled\":false}"));
-  ASSERT_TRUE(NULL == strstr(pcBuf, "\"dao\""));
+  ASSERT_TRUE(NULL != strstr(pcBuf, "\"dao\":{\"enabled\":false}"));
   dm_free_tag(pcBuf);
   pcBuf = NULL;
   uLen = 0u;
   uCap = 0u;
   u32Emitted = 0u;
 
-  /* minimal: also disables BOTH playwright & blender (0 widening) */
+  /* minimal: also disables unbound playwright, blender & dao (0 widening) */
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "minimal");
   ASSERT_EQ(
       bf_acp__mcp_profile_append_codex_thread_disables(&pcBuf, &uLen, &uCap, &stSlot, &u32Emitted),
       DM_OK);
-  ASSERT_EQ(u32Emitted, 2u);
+  ASSERT_EQ(u32Emitted, 3u);
   ASSERT_TRUE(NULL != strstr(pcBuf, "\"playwright\":{\"enabled\":false}"));
   ASSERT_TRUE(NULL != strstr(pcBuf, "\"blender\":{\"enabled\":false}"));
+  ASSERT_TRUE(NULL != strstr(pcBuf, "\"dao\":{\"enabled\":false}"));
   dm_free_tag(pcBuf);
   pcBuf = NULL;
   uLen = 0u;
   uCap = 0u;
   u32Emitted = 0u;
 
-  /* qa: preserves TOML playwright, disables ONLY blender */
+  /* qa: preserves TOML playwright, disables blender & unbound dao */
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "qa");
   ASSERT_EQ(
       bf_acp__mcp_profile_append_codex_thread_disables(&pcBuf, &uLen, &uCap, &stSlot, &u32Emitted),
       DM_OK);
-  ASSERT_EQ(u32Emitted, 1u);
+  ASSERT_EQ(u32Emitted, 2u);
   ASSERT_TRUE(NULL == strstr(pcBuf, "\"playwright\""));
   ASSERT_TRUE(NULL != strstr(pcBuf, "\"blender\":{\"enabled\":false}"));
+  ASSERT_TRUE(NULL != strstr(pcBuf, "\"dao\":{\"enabled\":false}"));
   dm_free_tag(pcBuf);
   pcBuf = NULL;
   uLen = 0u;
@@ -713,9 +702,10 @@ static int test_tc_bf740_codex_per_thread_mcp_toml(void)
   ASSERT_EQ(
       bf_acp__mcp_profile_append_codex_thread_disables(&pcBuf, &uLen, &uCap, &stSlot, &u32Emitted),
       DM_OK);
-  ASSERT_EQ(u32Emitted, 2u);
+  ASSERT_EQ(u32Emitted, 3u);
   ASSERT_TRUE(NULL == strstr(pcBuf, "\"playwright\":{\"enabled\":false}"));
   ASSERT_TRUE(NULL != strstr(pcBuf, ",\"blender\":{\"enabled\":false}"));
+  ASSERT_TRUE(NULL != strstr(pcBuf, ",\"dao\":{\"enabled\":false}"));
   dm_free_tag(pcBuf);
 
   test_env_set("CODEX_HOME", (DM_TRUE == bHadHome) ? acOldHome : NULL);
@@ -1360,7 +1350,8 @@ static int test_tc_bf601_03_mcp_profile_explicit_priority(void)
 
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "code");
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "botflow"), DM_TRUE);
-  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "dao"), DM_TRUE);
+  /* T4-ISS-07: no hardcoded server bypass; unbound external servers fail closed */
+  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "dao"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "chrome-devtools"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "playwright"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "cua-driver"), DM_FALSE);
@@ -1375,7 +1366,7 @@ static int test_tc_bf601_03_mcp_profile_explicit_priority(void)
 
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "minimal");
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "botflow"), DM_TRUE);
-  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "dao"), DM_TRUE);
+  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "dao"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "chrome-devtools"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "playwright"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAssetGlobal, "cua-driver"), DM_FALSE);

@@ -14,7 +14,7 @@
 
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "biz/chat/bf_biz_chat.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/proc/bf_svc_proc.h"
 
 #include <dm/errno.h>
@@ -196,7 +196,9 @@ typedef struct bf_acp_spawn_req
   int64 i64GlobalMemUpdatedMs; /* BF-552: chat_mem_global.updated_ms 基线 */
   int64 i64BotMemUpdatedMs;    /* BF-552: chat_mem_bot.updated_ms 基线 */
   const char *pcMcpProfileOpt; /* BF-578: 可选显式 MCP Profile("code"|"creative"|"minimal"|"all") */
-  uint32 u32ProjActiveBotCount; /* BF-644: 项目活跃 Bot 数，用于 >=5 独享 / <=4 拼车判定 */
+  uint32 u32ProjActiveBotCount;  /* BF-644: 项目活跃 Bot 数，用于 >=5 独享 / <=4 拼车判定 */
+  int64 i64RoleID;               /* T4-ISS-07: 角色 ID（用于声明式 MCP 绑定与切换卸载） */
+  const char *pcMcpBindingsJson; /* T4-ISS-07: chat_role.mcp_bindings_json 声明式绑定 */
 } bf_acp_spawn_req_st;
 
 typedef struct bf_acp_audio_req
@@ -244,15 +246,23 @@ typedef struct bf_acp_prompt_req
   uint32 u32AudioCount;
   const bf_acp_attach_item_st *pastAttachments;
   uint32 u32AttachmentCount;
-  const char *pcGlobalMemOpt;  /* BF-552: 本轮全局记忆快照 */
-  int64 i64GlobalMemUpdatedMs; /* BF-552: chat_mem_global.updated_ms */
-  const char *pcBotMemOpt;     /* BF-552: 本轮私有记忆快照 */
-  int64 i64BotMemUpdatedMs;    /* BF-552: chat_mem_bot.updated_ms */
-  const char *pcRolePromptOpt; /* BF-552: 热会话 role_prompt 增量源 */
-  int64 i64RoleUpdatedMs;      /* BF-552: chat_role.updated_ms */
-  int64 i64MsgID;              /* BF-623 S-1: 预建永久 msg_id（0 表示未预建） */
-  const char *pcConvKindOpt;   /* BF-622 F-1a: dm_human | dm_bot | named_group */
-  int64 i64PeerBotID;          /* BF-622 F-1a: dm_bot 对端 Bot ID */
+  const char *pcGlobalMemOpt;     /* BF-552: 本轮全局记忆快照 */
+  int64 i64GlobalMemUpdatedMs;    /* BF-552: chat_mem_global.updated_ms */
+  const char *pcBotMemOpt;        /* BF-552: 本轮私有记忆快照 */
+  int64 i64BotMemUpdatedMs;       /* BF-552: chat_mem_bot.updated_ms */
+  const char *pcRolePromptOpt;    /* BF-552: 热会话 role_prompt 增量源 */
+  int64 i64RoleUpdatedMs;         /* BF-552: chat_role.updated_ms */
+  int64 i64MsgID;                 /* BF-623 S-1: 预建永久 msg_id（0 表示未预建） */
+  const char *pcConvKindOpt;      /* BF-622 F-1a: dm_human | dm_bot | named_group */
+  int64 i64PeerBotID;             /* BF-622 F-1a: dm_bot 对端 Bot ID */
+  int64 i64LatestConvSeq;         /* BF-690: 当前对话最新 conv_seq（0 表示未提供） */
+  int64 i64LastSeenConvSeq;       /* BF-690: 本会话上次已见 conv_seq */
+  bool_t bBoundarySessionKnown;   /* BF-690: DM_TRUE=已查询 chat_session_ref */
+  bool_t bBoundarySessionFound;   /* BF-690: chat_session_ref 是否命中既有会话 */
+  bool_t bBoundaryWatermarkShift; /* BF-690: 是否因水位/压缩上限触发换班 */
+  const char *pcStateCapsuleOpt;  /* BF-690: 预取的 [STATE_CAPSULE] (<=4096B) */
+  const char *pcAwayDeltaOpt;     /* BF-690: 预取的 U>T>A 离席增量 (<=6144B) */
+  const char *pcHandoffSheetOpt;  /* BF-690: 水位换班交接单 */
 } bf_acp_prompt_req_st;
 
 typedef struct bf_acp_prompt_res
@@ -382,6 +392,10 @@ typedef bool_t (*bf_acp_proxy_env_fn)(dm_out char *pcProxyUrl, dm_in size_t uUrl
 typedef bool_t (*bf_acp_api_relay_fn)(dm_in const char *pcVendor, dm_out char *pcBaseUrl,
                                       dm_in size_t uUrlCap, dm_out char *pcToken,
                                       dm_in size_t uTokCap, dm_io void *pvUser);
+/* BF-794 GAP-B5: 动态合成 OpenCode 的 OPENCODE_CONFIG_CONTENT JSON（合并 permission.task 与
+ * 代理池启用上游 provider，输出 <= 7680B，仅含本机 bfprx_ 令牌、0 真实上游 Key） */
+typedef bool_t (*bf_acp_opencode_cfg_fn)(dm_in bool_t bRestrictSubagents, dm_out char *pcJsonOut,
+                                         dm_in size_t uJsonCap, dm_io void *pvUser);
 typedef void (*bf_acp_env_fp_fn)(dm_in const char *pcVendor, dm_out char *pcFpOut,
                                  dm_in size_t uCap, dm_io void *pvUser);
 typedef uint16 (*bf_acp_mcp_port_fn)(dm_io void *pvUser);
@@ -461,6 +475,7 @@ typedef struct bf_api_acp_hooks
   bf_acp_exit_cb pfOnExit;
   bf_acp_proxy_env_fn pfGetOutboundProxy;
   bf_acp_api_relay_fn pfGetApiRelay;
+  bf_acp_opencode_cfg_fn pfBuildOpenCodeConfig; /* BF-794 GAP-B5: OpenCode 动态合并配置钩子 */
   bf_acp_env_fp_fn pfGetEnvFp;
   bf_acp_mcp_port_fn pfGetMcpPort;
   bf_acp_bot_idle_cb pfOnBotTurnIdle;
@@ -484,6 +499,11 @@ typedef struct bf_api_acp_hooks
 
 int bf_api_acp_init(dm_in const bf_api_acp_hooks_st *pstHooks);
 void bf_api_acp_fini(void);
+void bf_acp_switch_quiesce(void);
+void bf_acp_switch_resume(void);
+uint32 bf_acp_switch_drain_and_cancel(dm_in uint32 u32GraceMs);
+void bf_acp_agy_probe_cache_reset(void);
+void bf_acp_extradirs_reset_cache(void);
 
 int bf_acp_pool_config_set(dm_in const bf_acp_pool_cfg_st *pstCfg);
 int bf_acp_pool_config_get(dm_out bf_acp_pool_cfg_st *pstOut);
@@ -581,6 +601,16 @@ int bf_acp_active_stream_snapshot(dm_in int64 i64ConvID, dm_in int64 i64BotIDOpt
 
 /* BF-576: 0-Token 只读活性探针，供 B3 task_batch 到期复核使用 */
 bool_t bf_acp_is_bot_making_progress(dm_in int64 i64BotID);
+/* BF-797: 查询指定 Bot 在本机 ACP runner/slot 上是否存在未结束的活跃轮次，及 6427 集群钩子 */
+struct bf_cluster_bot_info;
+bool_t bf_acp_has_active_turn_for_bot(dm_in int64 i64BotID);
+int bf_acp_cluster_bot_get(dm_in int64 i64BotID, dm_out struct bf_cluster_bot_info *pstOut,
+                           dm_io void *pvUser);
+int bf_acp_cluster_turn_cancel(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
+                               dm_io void *pvUser);
+/* T4-ISS-07: 角色或 MCP 绑定变更时热吊销令牌、排空空闲槽位或标记忙槽轮末重开 */
+void bf_acp_invalidate_role_mcp(dm_in int64 i64ProjID, dm_in int64 i64BotIDOpt,
+                                dm_in int64 i64RoleIDOpt, dm_in const char *pcReason);
 
 #ifdef __cplusplus
 }

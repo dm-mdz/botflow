@@ -17,7 +17,7 @@
  */
 
 #include "../../common/bf_test_db_fixture.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "biz/task/bf_biz_task.h"
@@ -432,13 +432,13 @@ static void t684__tc05_and_06_single_and_compat(const t684_seed_ctx_st *pstSeed)
   dm_json_doc_free(pstDoc);
   bf_api_local_rpc_resp_free(&stResp);
 
-  T684_EQ(t684__dispatch(DM_ROLE_MOBILE, BF_RPC_TASK_LIST, "{\"proj_id\":2,\"compact\":true}",
-                         &stResp),
-          DM_OK);
+  T684_EQ(
+      t684__dispatch(DM_ROLE_MOBILE, BF_RPC_TASK_LIST, "{\"proj_id\":2,\"compact\":true}", &stResp),
+      DM_OK);
   bf_api_local_rpc_resp_free(&stResp);
-  T684_EQ(t684__dispatch(DM_ROLE_CLI, BF_RPC_TASK_LIST, "{\"proj_id\":2,\"compact\":true}",
-                         &stResp),
-          DM_OK);
+  T684_EQ(
+      t684__dispatch(DM_ROLE_CLI, BF_RPC_TASK_LIST, "{\"proj_id\":2,\"compact\":true}", &stResp),
+      DM_OK);
   bf_api_local_rpc_resp_free(&stResp);
 }
 
@@ -502,10 +502,10 @@ static void t684__tc07_pause_and_cross_proj_bot(const t684_seed_ctx_st *pstSeed)
 static void t684__tc08_validation_cjk_and_eqp(const t684_seed_ctx_st *pstSeed)
 {
   static const char *const s_apcInvalidReqs[] = {
-      "{\"proj_id\":1,\"done_limit\":-1}",         "{\"proj_id\":1,\"done_limit\":-2}",
-      "{\"proj_id\":1,\"limit\":-5}",              "{\"proj_id\":1,\"offset\":-1}",
-      "{\"proj_id\":1,\"offset\":4294967296}",     "{\"proj_id\":1,\"done_offset\":4294967296}",
-      "{\"proj_id\":1,\"task_id\":-1}",            "{\"proj_id\":1,\"status\":\"BOGUS\"}",
+      "{\"proj_id\":1,\"done_limit\":-1}",     "{\"proj_id\":1,\"done_limit\":-2}",
+      "{\"proj_id\":1,\"limit\":-5}",          "{\"proj_id\":1,\"offset\":-1}",
+      "{\"proj_id\":1,\"offset\":4294967296}", "{\"proj_id\":1,\"done_offset\":4294967296}",
+      "{\"proj_id\":1,\"task_id\":-1}",        "{\"proj_id\":1,\"status\":\"BOGUS\"}",
   };
   bf_api_rpc_resp_st stResp;
   dm_json_doc_t *pstDoc = NULL;

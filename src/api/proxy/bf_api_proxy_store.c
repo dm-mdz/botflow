@@ -64,6 +64,8 @@ static const char *const g_apcProxyMigrations[] = {
     "ALTER TABLE proxy_config ADD COLUMN outbound_no_proxy TEXT NOT NULL DEFAULT '';",
     "ALTER TABLE proxy_config ADD COLUMN legacy_provider_migrated INTEGER NOT NULL DEFAULT 0;",
     "ALTER TABLE proxy_upstream ADD COLUMN allow_self_signed INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE proxy_upstream ADD COLUMN protocol TEXT NOT NULL DEFAULT '';",
+    "ALTER TABLE proxy_upstream ADD COLUMN template_id TEXT NOT NULL DEFAULT '';",
 };
 
 int bf__proxy_store_migrate_init(dm_in dm_db_st *pstDb)
@@ -290,7 +292,8 @@ int bf__proxy_store_load_init(dm_in dm_db_st *pstDb, dm_io bf_proxy_state_st *ps
   iRc = dm_db_prep(pstDb,
                    "SELECT id, vendor, name, base_url, auth_mode, secret_ref, priority, weight, "
                    "cb_fails, cb_cooldown_ms, model_map_json, bridge_mode, enabled, updated_ms, "
-                   "allow_self_signed FROM proxy_upstream ORDER BY priority ASC, id ASC LIMIT 64",
+                   "allow_self_signed, protocol, template_id FROM proxy_upstream "
+                   "ORDER BY priority ASC, id ASC LIMIT 64",
                    &pstStmt);
   if (DM_OK != iRc)
   {
@@ -334,6 +337,10 @@ int bf__proxy_store_load_init(dm_in dm_db_st *pstDb, dm_io bf_proxy_state_st *ps
       pstSlot->stPub.bEnabled = (0 != dm_db_col_int(pstStmt, 12)) ? DM_TRUE : DM_FALSE;
       pstSlot->stPub.i64UpdatedMs = dm_db_col_int64(pstStmt, 13);
       pstSlot->stPub.bAllowSelfSigned = (0 != dm_db_col_int(pstStmt, 14)) ? DM_TRUE : DM_FALSE;
+      bf_str_copy(pstSlot->stPub.acProtocol, sizeof(pstSlot->stPub.acProtocol),
+                  dm_db_col_text(pstStmt, 15));
+      bf_str_copy(pstSlot->stPub.acTemplateID, sizeof(pstSlot->stPub.acTemplateID),
+                  dm_db_col_text(pstStmt, 16));
       pstSlot->stPub.eCbState = BF_PROXY_CB_CLOSED;
       if (pstSlot->stPub.i64ID > i64MaxID)
       {
@@ -355,6 +362,7 @@ int bf__proxy_store_load_init(dm_in dm_db_st *pstDb, dm_io bf_proxy_state_st *ps
 
 typedef struct proxy_outbound_job
 {
+  uint32 u32Epoch;
   bf_proxy_outbound_cfg_st stOut;
   bf_proxy_done_cb pfDone;
   void *pvUser;
@@ -392,10 +400,11 @@ static int proxy__outbound_save_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
 static void proxy__outbound_save_done(dm_in int iRc, dm_io void *pvUser)
 {
   proxy_outbound_job_st *pstJ = (proxy_outbound_job_st *)pvUser;
+  uint32 u32Epoch = pstJ->u32Epoch;
   bf_proxy_done_cb pfDone = pstJ->pfDone;
   void *pvCbUser = pstJ->pvUser;
   dm_free_tag(pstJ);
-  if (NULL != pfDone)
+  if ((NULL != pfDone) && (u32Epoch == bf__proxy_epoch_get()))
   {
     pfDone(iRc, pvCbUser);
   }
@@ -411,11 +420,16 @@ int bf__proxy_store_save_outbound_async(dm_in const bf_proxy_outbound_cfg_st *ps
   {
     return DM_INVALID;
   }
+  if (DM_TRUE == bf__proxy_state()->bStopping)
+  {
+    return DM_BUSY;
+  }
   pstJ = (proxy_outbound_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
   {
     return DM_ALLOC;
   }
+  pstJ->u32Epoch = bf__proxy_epoch_get();
   pstJ->stOut = *pstCfg;
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
@@ -437,6 +451,7 @@ int bf__proxy_store_save_outbound_async(dm_in const bf_proxy_outbound_cfg_st *ps
 
 typedef struct proxy_cfg_job
 {
+  uint32 u32Epoch;
   bf_proxy_config_st stCfg;
   bf_proxy_done_cb pfDone;
   void *pvUser;
@@ -485,10 +500,11 @@ static int proxy__cfg_save_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 static void proxy__cfg_save_done(dm_in int iRc, dm_io void *pvUser)
 {
   proxy_cfg_job_st *pstJ = (proxy_cfg_job_st *)pvUser;
+  uint32 u32Epoch = pstJ->u32Epoch;
   bf_proxy_done_cb pfDone = pstJ->pfDone;
   void *pvCbUser = pstJ->pvUser;
   dm_free_tag(pstJ);
-  if (NULL != pfDone)
+  if ((NULL != pfDone) && (u32Epoch == bf__proxy_epoch_get()))
   {
     pfDone(iRc, pvCbUser);
   }
@@ -500,11 +516,16 @@ int bf__proxy_store_save_config_async(dm_in const bf_proxy_config_st *pstCfg,
   proxy_cfg_job_st *pstJ = NULL;
   int iRc = DM_OK;
 
+  if (DM_TRUE == bf__proxy_state()->bStopping)
+  {
+    return DM_BUSY;
+  }
   pstJ = (proxy_cfg_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
   {
     return DM_ALLOC;
   }
+  pstJ->u32Epoch = bf__proxy_epoch_get();
   pstJ->stCfg = *pstCfg;
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
@@ -527,6 +548,7 @@ int bf__proxy_store_save_config_async(dm_in const bf_proxy_config_st *pstCfg,
 
 typedef struct proxy_up_job
 {
+  uint32 u32Epoch;
   bf_proxy_upstream_st stUp;
   bf_proxy_done_cb pfDone;
   void *pvUser;
@@ -542,15 +564,17 @@ static int proxy__up_upsert_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
       pstDb,
       "INSERT INTO proxy_upstream (id, vendor, name, base_url, auth_mode, secret_ref, "
       "priority, weight, cb_fails, cb_cooldown_ms, model_map_json, bridge_mode, "
-      "enabled, allow_self_signed, updated_ms) "
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-      "ON CONFLICT(vendor, name) DO UPDATE SET "
+      "enabled, allow_self_signed, updated_ms, protocol, template_id) "
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+      "ON CONFLICT(id) DO UPDATE SET "
+      "vendor=excluded.vendor, name=excluded.name, "
       "base_url=excluded.base_url, auth_mode=excluded.auth_mode, "
       "secret_ref=excluded.secret_ref, priority=excluded.priority, weight=excluded.weight, "
       "cb_fails=excluded.cb_fails, cb_cooldown_ms=excluded.cb_cooldown_ms, "
       "model_map_json=excluded.model_map_json, bridge_mode=excluded.bridge_mode, "
       "enabled=excluded.enabled, allow_self_signed=excluded.allow_self_signed, "
-      "updated_ms=excluded.updated_ms",
+      "updated_ms=excluded.updated_ms, protocol=excluded.protocol, "
+      "template_id=excluded.template_id",
       &pstStmt);
   if (DM_OK != iRc)
   {
@@ -571,6 +595,8 @@ static int proxy__up_upsert_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   (void)dm_db_bind_int(pstStmt, 13, (DM_TRUE == pstJ->stUp.bEnabled) ? 1 : 0);
   (void)dm_db_bind_int(pstStmt, 14, (DM_TRUE == pstJ->stUp.bAllowSelfSigned) ? 1 : 0);
   (void)dm_db_bind_int64(pstStmt, 15, pstJ->stUp.i64UpdatedMs);
+  (void)dm_db_bind_text(pstStmt, 16, pstJ->stUp.acProtocol, -1);
+  (void)dm_db_bind_text(pstStmt, 17, pstJ->stUp.acTemplateID, -1);
   iRc = dm_db_step(pstStmt);
   dm_db_finalize(pstStmt);
   return (DM_DB_DONE == iRc) ? DM_OK : iRc;
@@ -579,10 +605,11 @@ static int proxy__up_upsert_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 static void proxy__up_upsert_done(dm_in int iRc, dm_io void *pvUser)
 {
   proxy_up_job_st *pstJ = (proxy_up_job_st *)pvUser;
+  uint32 u32Epoch = pstJ->u32Epoch;
   bf_proxy_done_cb pfDone = pstJ->pfDone;
   void *pvCbUser = pstJ->pvUser;
   dm_free_tag(pstJ);
-  if (NULL != pfDone)
+  if ((NULL != pfDone) && (u32Epoch == bf__proxy_epoch_get()))
   {
     pfDone(iRc, pvCbUser);
   }
@@ -594,11 +621,16 @@ int bf__proxy_store_upsert_upstream_async(dm_in const bf_proxy_upstream_st *pstU
   proxy_up_job_st *pstJ = NULL;
   int iRc = DM_OK;
 
+  if (DM_TRUE == bf__proxy_state()->bStopping)
+  {
+    return DM_BUSY;
+  }
   pstJ = (proxy_up_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
   {
     return DM_ALLOC;
   }
+  pstJ->u32Epoch = bf__proxy_epoch_get();
   pstJ->stUp = *pstUp;
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
@@ -620,6 +652,7 @@ int bf__proxy_store_upsert_upstream_async(dm_in const bf_proxy_upstream_st *pstU
 
 typedef struct proxy_del_job
 {
+  uint32 u32Epoch;
   int64 i64ID;
   bf_proxy_done_cb pfDone;
   void *pvUser;
@@ -645,10 +678,11 @@ static int proxy__up_del_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 static void proxy__up_del_done(dm_in int iRc, dm_io void *pvUser)
 {
   proxy_del_job_st *pstJ = (proxy_del_job_st *)pvUser;
+  uint32 u32Epoch = pstJ->u32Epoch;
   bf_proxy_done_cb pfDone = pstJ->pfDone;
   void *pvCbUser = pstJ->pvUser;
   dm_free_tag(pstJ);
-  if (NULL != pfDone)
+  if ((NULL != pfDone) && (u32Epoch == bf__proxy_epoch_get()))
   {
     pfDone(iRc, pvCbUser);
   }
@@ -660,11 +694,16 @@ int bf__proxy_store_delete_upstream_async(dm_in int64 i64ID, dm_in bf_proxy_done
   proxy_del_job_st *pstJ = NULL;
   int iRc = DM_OK;
 
+  if (DM_TRUE == bf__proxy_state()->bStopping)
+  {
+    return DM_BUSY;
+  }
   pstJ = (proxy_del_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
   {
     return DM_ALLOC;
   }
+  pstJ->u32Epoch = bf__proxy_epoch_get();
   pstJ->i64ID = i64ID;
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
@@ -686,6 +725,7 @@ int bf__proxy_store_delete_upstream_async(dm_in int64 i64ID, dm_in bf_proxy_done
 
 typedef struct proxy_log_job
 {
+  uint32 u32Epoch;
   char acVendor[32];
   int64 i64UpstreamID;
   int iHttpStatus;
@@ -731,8 +771,13 @@ static int proxy__req_log_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 
 static void proxy__req_log_done(dm_in int iRc, dm_io void *pvUser)
 {
+  proxy_log_job_st *pstJ = (proxy_log_job_st *)pvUser;
   (void)iRc;
-  dm_free_tag(pvUser);
+  if (NULL != pstJ)
+  {
+    (void)pstJ->u32Epoch;
+    dm_free_tag(pstJ);
+  }
 }
 
 void bf__proxy_store_log_req_async(dm_in const char *pcVendor, dm_in int64 i64UpstreamID,
@@ -741,11 +786,16 @@ void bf__proxy_store_log_req_async(dm_in const char *pcVendor, dm_in int64 i64Up
 {
   proxy_log_job_st *pstJ = NULL;
 
+  if (DM_TRUE == bf__proxy_state()->bStopping)
+  {
+    return;
+  }
   pstJ = (proxy_log_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
   {
     return;
   }
+  pstJ->u32Epoch = bf__proxy_epoch_get();
   bf_str_copy(pstJ->acVendor, sizeof(pstJ->acVendor), (NULL != pcVendor) ? pcVendor : "");
   pstJ->i64UpstreamID = i64UpstreamID;
   pstJ->iHttpStatus = iHttpStatus;

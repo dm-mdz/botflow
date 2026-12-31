@@ -17,6 +17,7 @@
 #include <dm.h>
 #include <dm/json.h>
 #include <dm/log.h>
+#include <dm/utf8.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -26,71 +27,19 @@
 
 /* ======================== UTF-8 安全截断与附件非空校验 ======================== */
 
-static size_t bf_chat__utf8_char_step(dm_in const uint8 *pu, dm_in size_t uPos, dm_in size_t uCap)
-{
-  size_t uStep = 1u;
-  size_t uK = 0u;
-  uint8 b = pu[uPos];
-
-  if ((b & 0x80u) == 0u)
-  {
-    uStep = 1u;
-  }
-  else if ((b & 0xE0u) == 0xC0u)
-  {
-    uStep = 2u;
-  }
-  else if ((b & 0xF0u) == 0xE0u)
-  {
-    uStep = 3u;
-  }
-  else if ((b & 0xF8u) == 0xF0u)
-  {
-    uStep = 4u;
-  }
-  if (uPos + uStep >= uCap)
-  {
-    return 0u;
-  }
-  for (uK = 0u; uK < uStep; uK++)
-  {
-    if ('\0' == pu[uPos + uK])
-    {
-      return 0u;
-    }
-  }
-  return uStep;
-}
-
 void bf_chat__utf8_prefix(dm_in const char *pcSrc, dm_in uint32 u32MaxRunes, dm_out char *pcDst,
                           dm_in size_t uDstCap)
 {
-  const uint8 *pu = (const uint8 *)pcSrc;
-  size_t uPos = 0u;
-  uint32 u32Runes = 0u;
-
   if ((NULL == pcDst) || (0u == uDstCap))
   {
     return;
   }
   pcDst[0] = '\0';
-  if (NULL == pu)
+  if (NULL == pcSrc)
   {
     return;
   }
-
-  while (('\0' != pu[uPos]) && (u32Runes < u32MaxRunes))
-  {
-    size_t uStep = bf_chat__utf8_char_step(pu, uPos, uDstCap);
-    if (0u == uStep)
-    {
-      break;
-    }
-    memcpy(pcDst + uPos, pu + uPos, uStep);
-    uPos += uStep;
-    u32Runes++;
-  }
-  pcDst[uPos] = '\0';
+  (void)dm_utf8_prefix_copy(pcSrc, strlen(pcSrc), (size_t)u32MaxRunes, pcDst, uDstCap);
 }
 
 bool_t bf_chat__attachments_nonempty(dm_in const char *pcAttachJson)
@@ -314,6 +263,36 @@ static int bf_chat__append_attach_json_obj(dm_io bf_chat_strbuf_st *pstDedupJson
   return iRc;
 }
 
+static int bf_chat__sb_append_utf8_trunc(dm_io bf_chat_strbuf_st *pstSb, dm_io char *pcBuf,
+                                         dm_in size_t uCap, dm_in int iWritten,
+                                         dm_in const char *pcSuffixOpt)
+{
+  size_t uLen = 0u;
+  if ((NULL == pcBuf) || (0u == uCap))
+  {
+    return DM_OK;
+  }
+  uLen = strlen(pcBuf);
+  if ((iWritten < 0) || ((size_t)iWritten >= uCap))
+  {
+    size_t uSufLen = (NULL != pcSuffixOpt) ? strlen(pcSuffixOpt) : 0u;
+    size_t uMax = (uCap > (uSufLen + 1u)) ? (uCap - 1u - uSufLen) : 0u;
+    uLen = dm_utf8_safe_len(pcBuf, uLen, uMax);
+    if ((uSufLen > 0u) && ((uLen + uSufLen) < uCap))
+    {
+      memcpy(pcBuf + uLen, pcSuffixOpt, uSufLen);
+      uLen += uSufLen;
+    }
+    pcBuf[uLen] = '\0';
+  }
+  else
+  {
+    uLen = dm_utf8_safe_len(pcBuf, uLen, uLen);
+    pcBuf[uLen] = '\0';
+  }
+  return bf_chat__sb_append(pstSb, pcBuf, uLen);
+}
+
 static int bf_chat__append_attach_dedup(dm_in const char *pcAttachJson,
                                         dm_io bf_seen_attach_st *pastSeen,
                                         dm_io uint32 *pu32SeenCount, dm_in uint32 u32SeenCap,
@@ -352,28 +331,30 @@ static int bf_chat__append_attach_dedup(dm_in const char *pcAttachJson,
     u32FoundIdx = bf_chat__find_seen_attach(pastSeen, *pu32SeenCount, &stMeta);
     if (u32FoundIdx > 0u)
     {
+      int iN = 0;
       (*pu32SkippedCount)++;
-      (void)snprintf(acLine, sizeof(acLine),
-                     "\n[\xE5\x90\x8C\xE5\x89\x8D\xE9\x99\x84\xE4\xBB\xB6#%u: %s]", u32FoundIdx,
-                     stMeta.pcName);
-      iRc = bf_chat__sb_append_cstr(pstPromptSb, acLine);
+      iN = snprintf(acLine, sizeof(acLine),
+                    "\n[\xE5\x90\x8C\xE5\x89\x8D\xE9\x99\x84\xE4\xBB\xB6#%u: %s]", u32FoundIdx,
+                    stMeta.pcName);
+      iRc = bf_chat__sb_append_utf8_trunc(pstPromptSb, acLine, sizeof(acLine), iN, "]");
     }
     else
     {
+      int iN = 0;
       uint32 u32NewIdx = ++(*pu32UniqueCount);
       bf_chat__record_seen_attach(pastSeen, pu32SeenCount, u32SeenCap, &stMeta, u32NewIdx);
       if ('\0' != stMeta.pcPath[0])
       {
-        (void)snprintf(acLine, sizeof(acLine),
-                       "\n[\xE9\x99\x84\xE4\xBB\xB6: %s | %s | %lld | path: %s]", stMeta.pcName,
-                       stMeta.pcMime, (long long)stMeta.i64Size, stMeta.pcPath);
+        iN = snprintf(acLine, sizeof(acLine),
+                      "\n[\xE9\x99\x84\xE4\xBB\xB6: %s | %s | %lld | path: %s]", stMeta.pcName,
+                      stMeta.pcMime, (long long)stMeta.i64Size, stMeta.pcPath);
       }
       else
       {
-        (void)snprintf(acLine, sizeof(acLine), "\n[\xE9\x99\x84\xE4\xBB\xB6: %s | %s | %lld]",
-                       stMeta.pcName, stMeta.pcMime, (long long)stMeta.i64Size);
+        iN = snprintf(acLine, sizeof(acLine), "\n[\xE9\x99\x84\xE4\xBB\xB6: %s | %s | %lld]",
+                      stMeta.pcName, stMeta.pcMime, (long long)stMeta.i64Size);
       }
-      iRc = bf_chat__sb_append_cstr(pstPromptSb, acLine);
+      iRc = bf_chat__sb_append_utf8_trunc(pstPromptSb, acLine, sizeof(acLine), iN, "]");
       if (DM_OK == iRc)
       {
         iRc = bf_chat__append_attach_json_obj(pstDedupJsonSb, &stMeta,
@@ -401,11 +382,11 @@ static int bf_chat__append_row_body(dm_io bf_chat_strbuf_st *pstPrompt,
   {
     if (DM_TRUE == bHasRef)
     {
-      (void)snprintf(acBuf, sizeof(acBuf),
-                     "[\xE5\xBC\x95\xE7\x94\xA8\xE6\xB6\x88\xE6\x81\xAF #%lld \xC2\xB7 %s: "
-                     "\xE3\x80\x8C%s\xE3\x80\x8D]\n",
-                     (long long)pstR->i64RefSeq, pcSender, pstR->acRefPreview);
-      iRc = bf_chat__sb_append_cstr(pstPrompt, acBuf);
+      int iN = snprintf(acBuf, sizeof(acBuf),
+                        "[\xE5\xBC\x95\xE7\x94\xA8\xE6\xB6\x88\xE6\x81\xAF #%lld \xC2\xB7 %s: "
+                        "\xE3\x80\x8C%s\xE3\x80\x8D]\n",
+                        (long long)pstR->i64RefSeq, pcSender, pstR->acRefPreview);
+      iRc = bf_chat__sb_append_utf8_trunc(pstPrompt, acBuf, sizeof(acBuf), iN, "\xE3\x80\x8D]\n");
     }
   }
   else
@@ -416,19 +397,22 @@ static int bf_chat__append_row_body(dm_io bf_chat_strbuf_st *pstPrompt,
     }
     if (DM_OK == iRc)
     {
+      int iN = 0;
+      const char *pcSuf = NULL;
       if (DM_TRUE == bHasRef)
       {
-        (void)snprintf(
+        iN = snprintf(
             acBuf, sizeof(acBuf),
             "[%u]\xEF\xBC\x88\xE5\xBC\x95\xE7\x94\xA8\xE6\xB6\x88\xE6\x81\xAF #%lld \xC2\xB7 %s: "
             "\xE3\x80\x8C%s\xE3\x80\x8D\xEF\xBC\x89\n",
             u32Idx + 1u, (long long)pstR->i64RefSeq, pcSender, pstR->acRefPreview);
+        pcSuf = "\xE3\x80\x8D\xEF\xBC\x89\n";
       }
       else
       {
-        (void)snprintf(acBuf, sizeof(acBuf), "[%u]\n", u32Idx + 1u);
+        iN = snprintf(acBuf, sizeof(acBuf), "[%u]\n", u32Idx + 1u);
       }
-      iRc = bf_chat__sb_append_cstr(pstPrompt, acBuf);
+      iRc = bf_chat__sb_append_utf8_trunc(pstPrompt, acBuf, sizeof(acBuf), iN, pcSuf);
     }
   }
   if ((DM_OK == iRc) && (NULL != pstR->pcBodyText))
@@ -436,6 +420,116 @@ static int bf_chat__append_row_body(dm_io bf_chat_strbuf_st *pstPrompt,
     iRc = bf_chat__sb_append_cstr(pstPrompt, pstR->pcBodyText);
   }
   return iRc;
+}
+
+typedef struct bf_chat_disp_chan_ctx
+{
+  int64 i64ConvID;
+  int64 i64BotID;
+  int64 i64DmHumanConvID;
+  bool_t bHasSystemMsg;
+} bf_chat_disp_chan_ctx_st;
+
+static bf_chat_disp_chan_ctx_st s_stDispChanCtx;
+
+static bool_t bf_chat__rows_have_sys_tag(dm_in const bf_fed_msg_row_st *pastRows,
+                                         dm_in uint32 u32Count)
+{
+  static const char *const s_apcTags[] = {"[\xE4\xBB\xBB\xE5\x8A\xA1\xE6\x8F\x90\xE5\xAE\xA1",
+                                          "[\xE4\xBB\xBB\xE5\x8A\xA1\xE6\xB4\xBE\xE5\x8F\x91",
+                                          "[\xE4\xBB\xBB\xE5\x8A\xA1\xE9\xA9\xB3\xE5\x9B\x9E",
+                                          "[\xE6\x89\xB9\xE6\xAC\xA1",
+                                          "[\xE5\xB9\xB6\xE8\xA1\x8C\xE6\x89\xB9\xE6\xAC\xA1",
+                                          "[STALL_GUARD",
+                                          "[\xE5\xAE\x9A\xE6\x97\xB6\xE6\x97\xA5\xE7\xA8\x8B",
+                                          "[\xE5\x86\xB3\xE7\xAD\x96",
+                                          "[\xE7\xB3\xBB\xE7\xBB\x9F"};
+  uint32 u32I = 0u;
+  uint32 u32T = 0u;
+
+  for (u32I = 0u; u32I < u32Count; u32I++)
+  {
+    const char *pcBody = pastRows[u32I].pcBodyText;
+    if ((NULL == pcBody) || ('\0' == pcBody[0]))
+    {
+      continue;
+    }
+    for (u32T = 0u; u32T < (uint32)ARRAY_SIZE(s_apcTags); u32T++)
+    {
+      if (0 == strncmp(pcBody, s_apcTags[u32T], strlen(s_apcTags[u32T])))
+      {
+        return DM_TRUE;
+      }
+    }
+  }
+  return DM_FALSE;
+}
+
+static int bf_chat__append_sys_channel_header(dm_io bf_chat_strbuf_st *pstPrompt,
+                                              dm_in const bf_fed_msg_row_st *pastRows,
+                                              dm_in uint32 u32Count,
+                                              dm_in const bf_chat_dispatch_out_st *pstOut)
+{
+  char acHdr[384];
+  bool_t bMatchCtx = ((NULL != pstOut) && (pstOut->i64ConvID > 0) &&
+                      (s_stDispChanCtx.i64ConvID == pstOut->i64ConvID) &&
+                      (s_stDispChanCtx.i64BotID == pstOut->i64BotID))
+                         ? DM_TRUE
+                         : DM_FALSE;
+  bool_t bIsSys =
+      ((DM_TRUE == bMatchCtx) && (DM_TRUE == s_stDispChanCtx.bHasSystemMsg)) ? DM_TRUE : DM_FALSE;
+  int64 i64DmHuman = (DM_TRUE == bMatchCtx) ? s_stDispChanCtx.i64DmHumanConvID : 0;
+
+  memset(&s_stDispChanCtx, 0, sizeof(s_stDispChanCtx));
+  if ((NULL == pstOut) || (pstOut->i64ConvID <= 0) || ('\0' == pstOut->acConvKind[0]))
+  {
+    return DM_OK;
+  }
+  if ((DM_FALSE == bIsSys) && (DM_FALSE == bf_chat__rows_have_sys_tag(pastRows, u32Count)))
+  {
+    return DM_OK;
+  }
+  if ((u32Count > 0u) && (NULL != pastRows[0].pcBodyText) &&
+      (0 == strncmp(pastRows[0].pcBodyText, "[CHANNEL ", 9u)))
+  {
+    return DM_OK;
+  }
+  if (0 == strcmp(pstOut->acConvKind, "dm_bot"))
+  {
+    if (i64DmHuman > 0)
+    {
+      (void)snprintf(
+          acHdr, sizeof(acHdr),
+          "[CHANNEL conv_id=%lld kind=dm_bot peer_bot_id=%lld reply_mode=bot_telegraphic]\n"
+          "[ROUTE_HINT: direct output goes ONLY to peer_bot_id=%lld (dm_bot); "
+          "to report to the human user, call botflow_chat_send(conv_id=%lld)]\n\n",
+          (long long)pstOut->i64ConvID, (long long)pstOut->i64PeerBotID,
+          (long long)pstOut->i64PeerBotID, (long long)i64DmHuman);
+    }
+    else
+    {
+      (void)snprintf(
+          acHdr, sizeof(acHdr),
+          "[CHANNEL conv_id=%lld kind=dm_bot peer_bot_id=%lld reply_mode=bot_telegraphic]\n"
+          "[ROUTE_HINT: direct output goes ONLY to peer_bot_id=%lld (dm_bot); "
+          "to report to the human user, call botflow_chat_send to dm_human]\n\n",
+          (long long)pstOut->i64ConvID, (long long)pstOut->i64PeerBotID,
+          (long long)pstOut->i64PeerBotID);
+    }
+  }
+  else if (0 == strcmp(pstOut->acConvKind, "named_group"))
+  {
+    (void)snprintf(acHdr, sizeof(acHdr),
+                   "[CHANNEL conv_id=%lld kind=named_group reply_mode=group_concise]\n\n",
+                   (long long)pstOut->i64ConvID);
+  }
+  else
+  {
+    (void)snprintf(acHdr, sizeof(acHdr),
+                   "[CHANNEL conv_id=%lld kind=dm_human reply_mode=human_facing]\n\n",
+                   (long long)pstOut->i64ConvID);
+  }
+  return bf_chat__sb_append_cstr(pstPrompt, acHdr);
 }
 
 int bf_chat__build_merged_prompt(dm_in const bf_fed_msg_row_st *pastRows, dm_in uint32 u32Count,
@@ -459,6 +553,10 @@ int bf_chat__build_merged_prompt(dm_in const bf_fed_msg_row_st *pastRows, dm_in 
   if (DM_OK == iRc)
   {
     iRc = bf_chat__sb_append_cstr(&stDedup, "[");
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = bf_chat__append_sys_channel_header(&stPrompt, pastRows, u32Count, pstOut);
   }
   if ((DM_OK == iRc) && (u32Count >= 2u))
   {
@@ -520,13 +618,38 @@ void bf_chat__db_fill_dispatch_channel(dm_in dm_db_st *pstDb, dm_in int64 i64Con
 {
   dm_stmt_st *pstStmt = NULL;
 
+  memset(&s_stDispChanCtx, 0, sizeof(s_stDispChanCtx));
   if (NULL == pstOut)
   {
     return;
   }
   bf_chat__copy_str(pstOut->acConvKind, sizeof(pstOut->acConvKind), (NULL != pcKind) ? pcKind : "");
   pstOut->i64PeerBotID = 0;
-  if ((NULL == pstDb) || (i64ConvID <= 0) || (0 != strcmp(pstOut->acConvKind, "dm_bot")))
+  s_stDispChanCtx.i64ConvID = i64ConvID;
+  s_stDispChanCtx.i64BotID = i64BotID;
+  if ((NULL == pstDb) || (i64ConvID <= 0))
+  {
+    return;
+  }
+  if ((pstOut->i64FirstMsgID > 0) && (pstOut->i64LastMsgID >= pstOut->i64FirstMsgID))
+  {
+    if (DM_OK == dm_db_prep(pstDb,
+                            "SELECT 1 FROM chat_msg WHERE conv_id=?1 AND id BETWEEN ?2 AND ?3 "
+                            "AND sender_type='system' LIMIT 1;",
+                            &pstStmt))
+    {
+      (void)dm_db_bind_int64(pstStmt, 1, i64ConvID);
+      (void)dm_db_bind_int64(pstStmt, 2, pstOut->i64FirstMsgID);
+      (void)dm_db_bind_int64(pstStmt, 3, pstOut->i64LastMsgID);
+      if (DM_DB_ROW == dm_db_step(pstStmt))
+      {
+        s_stDispChanCtx.bHasSystemMsg = DM_TRUE;
+      }
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+  }
+  if (0 != strcmp(pstOut->acConvKind, "dm_bot"))
   {
     return;
   }
@@ -540,6 +663,21 @@ void bf_chat__db_fill_dispatch_channel(dm_in dm_db_st *pstDb, dm_in int64 i64Con
     if (DM_DB_ROW == dm_db_step(pstStmt))
     {
       pstOut->i64PeerBotID = dm_db_col_int64(pstStmt, 0);
+    }
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+  if ((i64BotID > 0) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "SELECT c.id FROM chat_conv c JOIN chat_conv_member m ON m.conv_id=c.id "
+                           "WHERE c.kind='dm_human' AND c.dissolved=0 AND m.bot_id=?1 "
+                           "ORDER BY c.id ASC LIMIT 1;",
+                           &pstStmt)))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, i64BotID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      s_stDispChanCtx.i64DmHumanConvID = dm_db_col_int64(pstStmt, 0);
     }
     dm_db_finalize(pstStmt);
   }
@@ -819,6 +957,72 @@ int bf_chat__db_find_bot_queued_conv_for_bot(dm_in dm_db_st *pstDb, dm_in int64 
     {
       *pi64ProjIDOut = dm_db_col_int64(pstStmt, 1);
     }
+  }
+  dm_db_finalize(pstStmt);
+  return DM_OK;
+}
+
+bool_t bf_chat__db_find_dm_human_queued_conv(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
+                                             dm_out int64 *pi64ConvIDOut,
+                                             dm_out int64 *pi64ProjIDOut)
+{
+  dm_stmt_st *pstStmt = NULL;
+  bool_t bFound = DM_FALSE;
+
+  if (NULL != pi64ConvIDOut)
+  {
+    *pi64ConvIDOut = 0;
+  }
+  if (NULL != pi64ProjIDOut)
+  {
+    *pi64ProjIDOut = 0;
+  }
+  if ((NULL == pstDb) || (i64BotID <= 0))
+  {
+    return DM_FALSE;
+  }
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT m.conv_id, c.proj_id FROM chat_msg m "
+                          "JOIN chat_conv c ON c.id = m.conv_id "
+                          "JOIN chat_conv_member cm ON cm.conv_id = c.id "
+                          "WHERE cm.bot_id=?1 AND c.dissolved=0 AND c.kind='dm_human' "
+                          "  AND m.queue_state='QUEUED' "
+                          "GROUP BY m.conv_id ORDER BY MIN(m.id) ASC LIMIT 1;",
+                          &pstStmt))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, i64BotID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      if (NULL != pi64ConvIDOut)
+      {
+        *pi64ConvIDOut = dm_db_col_int64(pstStmt, 0);
+      }
+      if (NULL != pi64ProjIDOut)
+      {
+        *pi64ProjIDOut = dm_db_col_int64(pstStmt, 1);
+      }
+      bFound = DM_TRUE;
+    }
+    dm_db_finalize(pstStmt);
+  }
+  return bFound;
+}
+
+int bf_chat__db_count_conv_queued(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                  dm_out int64 *pi64CntOut)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int iRc = dm_db_prep(
+      pstDb, "SELECT COUNT(1) FROM chat_msg WHERE conv_id=?1 AND queue_state='QUEUED';", &pstStmt);
+  *pi64CntOut = 0;
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)dm_db_bind_int64(pstStmt, 1, i64ConvID);
+  if (DM_DB_ROW == dm_db_step(pstStmt))
+  {
+    *pi64CntOut = dm_db_col_int64(pstStmt, 0);
   }
   dm_db_finalize(pstStmt);
   return DM_OK;

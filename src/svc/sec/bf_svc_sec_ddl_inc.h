@@ -82,6 +82,25 @@ static const char *const g_apcSecMigSqls[] = {
     "CREATE INDEX IF NOT EXISTS idx_sec_audit_proj_time"
     "  ON sec_audit_log (proj_id, created_ms DESC);",
     /* Migration #2 (BF-638 P2-3): sec_gate_pending 持久化全局 turn_uid */
-    "ALTER TABLE sec_gate_pending ADD COLUMN turn_uid TEXT NOT NULL DEFAULT '';"};
+    "ALTER TABLE sec_gate_pending ADD COLUMN turn_uid TEXT NOT NULL DEFAULT '';",
+    /* Migration #3 (BF-660): sec_vault_item 非敏元数据扩展 + sec_vault_grant 显式授权表 */
+    "ALTER TABLE sec_vault_item ADD COLUMN owner_device_id TEXT NOT NULL DEFAULT '';"
+    "ALTER TABLE sec_vault_item ADD COLUMN secret_kind TEXT NOT NULL DEFAULT 'credential';"
+    "ALTER TABLE sec_vault_item ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}';"
+    "CREATE TABLE IF NOT EXISTS sec_vault_grant ("
+    "  grant_id         TEXT    PRIMARY KEY,"
+    "  ref_id           TEXT    NOT NULL,"
+    "  bot_id           INTEGER NOT NULL,"
+    "  caller_device_id TEXT    NOT NULL DEFAULT '*',"
+    "  target_device_id TEXT    NOT NULL,"
+    "  usage_kind       TEXT    NOT NULL,"
+    "  scope_pattern    TEXT    NOT NULL DEFAULT '',"
+    "  mode             TEXT    NOT NULL DEFAULT 'once',"
+    "  expires_ms       INTEGER NOT NULL DEFAULT 0,"
+    "  created_ms       INTEGER NOT NULL,"
+    "  revoked_ms       INTEGER NOT NULL DEFAULT 0"
+    ");"
+    "CREATE INDEX IF NOT EXISTS idx_sec_vault_grant_lookup"
+    "  ON sec_vault_grant (ref_id, bot_id, usage_kind, revoked_ms);"};
 
 #endif /* BF_SVC_SEC_DDL_INC_H */

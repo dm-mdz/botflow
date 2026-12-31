@@ -19,6 +19,7 @@
 
 #include <dm.h>
 #include <dm/crypto.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
@@ -27,7 +28,7 @@
 #include "api/agent_acp/bf_api_acp.h"
 #include "api/agent_acp/bf_api_acp_priv.h"
 #include "common/bf_common_util.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sched/bf_svc_sched.h"
@@ -1036,7 +1037,7 @@ int main(int argc, char **argv)
   dm_log_set_level(DM_LOG_LEVEL_WARN);
   dm_set_init_phase(DM_TRUE);
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf644_shard_test_%lld", (long long)bf_now_utc_ms());
+  ASSERT_EQ(DM_OK, bf_test_db_fixture_make_dir("bf644_shard", acDir, sizeof(acDir)));
   (void)snprintf(acBinDir, sizeof(acBinDir), "%s/bin", acDir);
   (void)snprintf(acLogPath, sizeof(acLogPath), "%s/wire.log", acDir);
   (void)dm_fs_mkdir_p(acBinDir, 0755);

@@ -124,6 +124,11 @@ static void sec__todo_expire_batch_db_done(dm_in int iRc, dm_io void *pvUser)
       sec__emit_todo_push("todo_expired", pstIt->acTodoID, pstIt->acKind, "expired",
                           pstIt->i64ProjID, pstIt->i64ConvID, pstIt->i64BotID, pstIt->acTitle,
                           "expired");
+      if ((0 == strcmp(pstIt->acKind, "vault_grant_card")) ||
+          (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == u32ReplyLink))
+      {
+        gate_vault_card_on_answered(pstIt->acTodoID, "expired");
+      }
       if ((NULL != pstHooks) && (NULL != pstHooks->pfTodoReply))
       {
         pstHooks->pfTodoReply(u32ReplyLink, pstIt->acTodoID, "expired", "{}", pstHooks->pvUser);
@@ -265,6 +270,11 @@ static void sec__todo_cancel_turn_db_done(dm_in int iRc, dm_io void *pvUser)
       sec__emit_todo_push("todo_answered", pstIt->acTodoID, pstIt->acKind, "cancelled",
                           pstIt->i64ProjID, pstIt->i64ConvID, pstIt->i64BotID, pstIt->acTitle,
                           "cancel");
+      if ((0 == strcmp(pstIt->acKind, "vault_grant_card")) ||
+          (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == u32ReplyLink))
+      {
+        gate_vault_card_on_answered(pstIt->acTodoID, "cancel");
+      }
       if ((NULL != pstHooks) && (NULL != pstHooks->pfTodoReply))
       {
         pstHooks->pfTodoReply(u32ReplyLink, pstIt->acTodoID, "cancel", "{}", pstHooks->pvUser);

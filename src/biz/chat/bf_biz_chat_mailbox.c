@@ -48,6 +48,7 @@ typedef struct bf_chat_mb_lease
   bf_chat_mb_state_en eState;
   uint64 u64UpdatedMonoMs;
   int64 i64PreemptConvID;
+  int64 i64PreemptMsgID;
   uint64 u64PreemptSetMonoMs;
 } bf_chat_mb_lease_st;
 
@@ -157,6 +158,7 @@ static int64 bf_mb__slot_preempt_conv(dm_io bf_chat_mb_lease_st *pstL, dm_in uin
       ((u64Now - pstL->u64PreemptSetMonoMs) >= BF_CHAT_MB_PREEMPT_TTL_MS))
   {
     pstL->i64PreemptConvID = 0;
+    pstL->i64PreemptMsgID = 0;
     pstL->u64PreemptSetMonoMs = 0u;
     return 0;
   }
@@ -507,6 +509,11 @@ bool_t bf_chat_mailbox_is_bot_busy(dm_in int64 i64BotID, dm_out int64 *pi64TurnI
   return DM_FALSE;
 }
 
+bool_t bf_chat_bot_has_active_turn(dm_in int64 i64BotID)
+{
+  return bf_chat_mailbox_is_bot_busy(i64BotID, NULL, NULL);
+}
+
 void bf_chat_mailbox_mark_active(dm_in int64 i64BotID, dm_in const char *pcBotUID,
                                  dm_in int64 i64TurnID, dm_in const char *pcTurnUID,
                                  dm_in int64 i64ConvID, dm_in const char *pcExecDev)
@@ -521,7 +528,9 @@ void bf_chat_mailbox_mark_active(dm_in int64 i64BotID, dm_in const char *pcBotUI
   pstL->i64ActiveTurnID = i64TurnID;
   pstL->i64ActiveConvID = i64ConvID;
   pstL->i64PreemptConvID = 0;
+  pstL->i64PreemptMsgID = 0;
   pstL->u64PreemptSetMonoMs = 0u;
+  bf_chat__wake_err_retry_cancel(i64BotID);
   if ((NULL != pcBotUID) && ('\0' != pcBotUID[0]))
   {
     bf_chat__copy_str(pstL->acBotUID, sizeof(pstL->acBotUID), pcBotUID);
@@ -554,6 +563,12 @@ void bf_chat_mailbox_mark_cancelling(dm_in int64 i64BotID, dm_in int64 i64TurnID
 void bf_chat_mailbox_mark_cancelling_preempt(dm_in int64 i64BotID, dm_in int64 i64TurnID,
                                              dm_in int64 i64PreemptConvID)
 {
+  bf_chat_mailbox_arm_preempt_msg(i64BotID, i64TurnID, i64PreemptConvID, 0);
+}
+
+void bf_chat_mailbox_arm_preempt_msg(dm_in int64 i64BotID, dm_in int64 i64TurnID,
+                                     dm_in int64 i64ConvID, dm_in int64 i64MsgID)
+{
   bf_chat_mb_lease_st *pstL = bf_mb__alloc(i64BotID);
   uint64 u64Now = (uint64)bf_now_mono_ms();
 
@@ -562,11 +577,71 @@ void bf_chat_mailbox_mark_cancelling_preempt(dm_in int64 i64BotID, dm_in int64 i
     return;
   }
   bf_chat_mailbox_mark_cancelling(i64BotID, i64TurnID);
-  if (i64PreemptConvID > 0)
+  if (i64ConvID > 0)
   {
-    pstL->i64PreemptConvID = i64PreemptConvID;
+    pstL->i64PreemptConvID = i64ConvID;
+    pstL->i64PreemptMsgID = (i64MsgID > 0) ? i64MsgID : 0;
     pstL->u64PreemptSetMonoMs = u64Now;
   }
+}
+
+bool_t bf_chat_mailbox_is_preempt_armed_msg(dm_in int64 i64ConvID, dm_in int64 i64MsgID)
+{
+  uint64 u64Now = (uint64)bf_now_mono_ms();
+  uint32 u32I = 0u;
+
+  if ((i64ConvID <= 0) || (i64MsgID <= 0))
+  {
+    return DM_FALSE;
+  }
+  for (u32I = 0u; u32I < BF_CHAT_MAILBOX_MAX; u32I++)
+  {
+    bf_chat_mb_lease_st *pstL = &g_astMailbox[u32I];
+    if ((DM_TRUE == pstL->bUsed) && (bf_mb__slot_preempt_conv(pstL, u64Now) == i64ConvID) &&
+        (pstL->i64PreemptMsgID == i64MsgID))
+    {
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
+}
+
+const char *bf_chat_project_effective_qstate(dm_in bf_queue_state_en eDbState,
+                                             dm_in int64 i64ConvID, dm_in int64 i64MsgID,
+                                             dm_in const char *pcMsgStatusOpt,
+                                             dm_in bool_t bExecOffline,
+                                             dm_out bool_t *pbCanWithdrawOut,
+                                             dm_out bool_t *pbCanPromoteOut)
+{
+  const char *pcEff = "SENT";
+  bool_t bQueued = DM_FALSE;
+
+  if ((NULL != pcMsgStatusOpt) &&
+      ((0 == strcmp(pcMsgStatusOpt, "error")) || (0 == strcmp(pcMsgStatusOpt, "failed"))))
+  {
+    pcEff = "FAILED";
+  }
+  else if (BF_QSTATE_QUEUED == eDbState)
+  {
+    pcEff = ((i64ConvID > 0) && (i64MsgID > 0) &&
+             (DM_TRUE == bf_chat_mailbox_is_preempt_armed_msg(i64ConvID, i64MsgID)))
+                ? "DISPATCHED"
+                : "QUEUED";
+  }
+  else if (BF_QSTATE_DISPATCHED == eDbState)
+  {
+    pcEff = "DISPATCHED";
+  }
+  else if (BF_QSTATE_WITHDRAWN == eDbState)
+  {
+    pcEff = "WITHDRAWN";
+  }
+  bQueued = (0 == strcmp(pcEff, "QUEUED")) ? DM_TRUE : DM_FALSE;
+  if (NULL != pbCanWithdrawOut)
+    *pbCanWithdrawOut = bQueued;
+  if (NULL != pbCanPromoteOut)
+    *pbCanPromoteOut = ((DM_TRUE == bQueued) && (DM_FALSE == bExecOffline)) ? DM_TRUE : DM_FALSE;
+  return pcEff;
 }
 
 int64 bf_chat_mailbox_preempt_conv(dm_in int64 i64BotID)
@@ -587,6 +662,7 @@ void bf_chat_mailbox_clear_preempt(dm_in int64 i64BotID, dm_in int64 i64Expected
     return;
   }
   pstL->i64PreemptConvID = 0;
+  pstL->i64PreemptMsgID = 0;
   pstL->u64PreemptSetMonoMs = 0u;
   if (BF_MB_CANCELLING == pstL->eState)
   {
@@ -674,47 +750,12 @@ bool_t bf_chat__snap_mailbox_busy(dm_in const bf_chat_rt_snap_st *pstSnap, dm_in
   return DM_FALSE;
 }
 
-static bool_t bf_mb__db_target_turn_superseded(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+static bool_t bf_mb__db_target_turn_superseded(dm_in dm_db_st *pstDb,
+                                               dm_in const bf_chat_rt_snap_st *pstSnap,
+                                               dm_in int64 i64ConvID,
                                                dm_in const char *pcTargetTurnUid)
 {
-  dm_stmt_st *pstS = NULL;
-  int64 i64TargetID = 0;
-  bool_t bSuperseded = DM_FALSE;
-
-  if ((NULL == pstDb) || (i64ConvID <= 0) || (NULL == pcTargetTurnUid) ||
-      ('\0' == pcTargetTurnUid[0]))
-  {
-    return DM_FALSE;
-  }
-  if (DM_OK ==
-      dm_db_prep(pstDb, "SELECT id FROM chat_turn WHERE conv_id=?1 AND turn_uid=?2;", &pstS))
-  {
-    (void)dm_db_bind_int64(pstS, 1, i64ConvID);
-    (void)dm_db_bind_text(pstS, 2, pcTargetTurnUid, -1);
-    if (DM_DB_ROW == dm_db_step(pstS))
-    {
-      i64TargetID = dm_db_col_int64(pstS, 0);
-    }
-    dm_db_finalize(pstS);
-    pstS = NULL;
-  }
-  if (i64TargetID <= 0)
-  {
-    /* BF-685 RC5: fail-closed when non-empty target_turn_uid does not match any chat_turn row */
-    return DM_TRUE;
-  }
-  if (DM_OK ==
-      dm_db_prep(pstDb, "SELECT 1 FROM chat_turn WHERE conv_id=?1 AND id > ?2 LIMIT 1;", &pstS))
-  {
-    (void)dm_db_bind_int64(pstS, 1, i64ConvID);
-    (void)dm_db_bind_int64(pstS, 2, i64TargetID);
-    if (DM_DB_ROW == dm_db_step(pstS))
-    {
-      bSuperseded = DM_TRUE;
-    }
-    dm_db_finalize(pstS);
-  }
-  return bSuperseded;
+  return bf_chat__db_target_turn_superseded(pstDb, pstSnap, i64ConvID, pcTargetTurnUid);
 }
 
 static bool_t bf_mb__db_turn_is_terminal(dm_in dm_db_st *pstDb, dm_in int64 i64TurnID)
@@ -823,6 +864,7 @@ int bf_chat_mailbox_admit_db(dm_in dm_db_st *pstDb, dm_in const bf_chat_rt_snap_
     {
       pstOut->eAction = BF_MB_ACT_REJECT_BUSY;
     }
+    bf_chat__wake_intent_on_admit_db(pstDb, i64ConvID, i64BotID, eIntent, pstOut->eAction);
     return DM_OK;
   }
   if ((DM_TRUE == bRetiring) && (BF_MB_INTENT_HUMAN_SEND != eIntent))
@@ -830,16 +872,18 @@ int bf_chat_mailbox_admit_db(dm_in dm_db_st *pstDb, dm_in const bf_chat_rt_snap_
     /* BF-660: 静默交接摘要期间非人类唤醒一律暂缓/合并，仅放行真实人类发话抢占 */
     pstOut->eAction =
         (BF_MB_INTENT_SYSTEM_WAKEUP == eIntent) ? BF_MB_ACT_COALESCE_UNREAD : BF_MB_ACT_REJECT_BUSY;
+    bf_chat__wake_intent_on_admit_db(pstDb, i64ConvID, i64BotID, eIntent, pstOut->eAction);
     return DM_OK;
   }
 
   if ((BF_MB_INTENT_CONTINUE == eIntent) &&
-      (DM_TRUE == bf_mb__db_target_turn_superseded(pstDb, i64ConvID, pcTargetTurnUidOpt)))
+      (DM_TRUE == bf_mb__db_target_turn_superseded(pstDb, pstSnap, i64ConvID, pcTargetTurnUidOpt)))
   {
     pstOut->eAction = BF_MB_ACT_REJECT_BUSY;
     return DM_OK;
   }
   pstOut->eAction = BF_MB_ACT_LAUNCH;
+  bf_chat__wake_intent_on_admit_db(pstDb, i64ConvID, i64BotID, eIntent, pstOut->eAction);
   return DM_OK;
 }
 
@@ -916,6 +960,10 @@ int bf_chat__migrate_msg_turn_uid_v11_init(dm_in dm_db_st *pstDb)
                      "UPDATE chat_msg SET fed_turn_uid = COALESCE("
                      "  (SELECT t.turn_uid FROM chat_turn t WHERE t.id = chat_msg.fed_turn_id), '')"
                      "  WHERE fed_turn_id > 0 AND fed_turn_uid = '';");
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = bf_chat__wake_intent_ensure_table_db(pstDb);
   }
   return iRc;
 }

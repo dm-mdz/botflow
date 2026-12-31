@@ -6,9 +6,10 @@ Computes:
   - global_build_fp: folded into ALL 3 layers so any edit to build files, submodules
     (public/core/libuv, public/core/mbedtls gitlink SHA + dirty hash), public/core/*.{h,c},
     packaging/**, protocol schemas, version files, or toolchain tuple invalidates ALL 3 layers.
-  - core_fp   (L1): global_build_fp + src/**, public/core/dm/**, public/ext/**, public/plug/**
-  - ui_fp     (L2): global_build_fp + clients/desktop/{ui,shell}/**, clients/tablet_shell/{bridge,ios}/**
-  - mobile_fp (L3): global_build_fp + clients/portable/**
+  - core_fp      (L1): global_build_fp + src/**, public/core/dm/**, public/ext/**, public/plug/**
+  - fe_shared_fp     : packages/core/**, packages/ui/** (folded into mobile_fp so Electron shell edits do NOT bust mobile cache!)
+  - ui_fp        (L2): global_build_fp + packages/core/**, packages/ui/**, clients/desktop/shell/**
+  - mobile_fp    (L3): global_build_fp + fe_shared_fp + clients/mobile_shells/{bridge,ios,android,harmonyos}/**
 
 Every cache key incorporates (layer_fp12, target_os, target_arch, build_type, git_dirty_hash)
 and verifies sidecar .sha256 checksums before reuse; any missing/corrupt sidecar forces cold rebuild.
@@ -33,14 +34,18 @@ GLOBAL_EXACT_FILES: Tuple[str, ...] = (
     "public/CMakeLists.txt",
     "tools/layer_fingerprint.py",
     "tools/gen_schema.py",
+    "tools/arch_client_layers.json",
     "schema/rpc_api.json",
     "schema/vendors.json",
     "schema/wire_proto.json",
     "VERSION",
     "package.json",
-    "clients/desktop/ui/package.json",
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    "packages/core/package.json",
+    "packages/ui/package.json",
     "clients/desktop/shell/package.json",
-    "clients/portable/pubspec.yaml",
+    "test/contracts/dart_presence_golden/pubspec.yaml",
 )
 
 GLOBAL_PREFIXES: Tuple[str, ...] = ("packaging/",)
@@ -52,17 +57,34 @@ CORE_PREFIXES: Tuple[str, ...] = (
     "public/plug/",
 )
 
+FE_SHARED_PREFIXES: Tuple[str, ...] = (
+    "packages/core/",
+    "packages/ui/",
+)
+
 UI_PREFIXES: Tuple[str, ...] = (
-    "clients/desktop/ui/",
+    "packages/core/",
+    "packages/ui/",
     "clients/desktop/shell/",
-    "clients/tablet_shell/bridge/",
-    "clients/tablet_shell/ios/",
 )
 
 UI_EXCLUDED_SEGMENTS: Tuple[str, ...] = ("/dist/", "/node_modules/", "/__tests__/", "/.svelte-kit/")
 
-MOBILE_PREFIXES: Tuple[str, ...] = ("clients/portable/",)
-MOBILE_EXCLUDED_SEGMENTS: Tuple[str, ...] = ("/build/", "/.dart_tool/", "/test/", "/.gradle/")
+MOBILE_PREFIXES: Tuple[str, ...] = (
+    "clients/mobile_shells/bridge/",
+    "clients/mobile_shells/ios/",
+    "clients/mobile_shells/android/",
+    "clients/mobile_shells/harmonyos/",
+)
+MOBILE_EXCLUDED_SEGMENTS: Tuple[str, ...] = (
+    "/build/",
+    "/.dart_tool/",
+    "/test/",
+    "/.gradle/",
+    "/oh_modules/",
+    "/Pods/",
+    "/desktop_ui/",
+)
 
 
 def _run_cmd(cmd: List[str], cwd: Path, check: bool = False) -> Tuple[int, str]:
@@ -242,6 +264,12 @@ def _is_core_file(rel: str) -> bool:
     return any(rel.startswith(p) for p in CORE_PREFIXES)
 
 
+def _is_fe_shared_file(rel: str) -> bool:
+    if not any(rel.startswith(p) for p in FE_SHARED_PREFIXES):
+        return False
+    return not _has_excluded_segment(rel, UI_EXCLUDED_SEGMENTS)
+
+
 def _is_ui_file(rel: str) -> bool:
     if not any(rel.startswith(p) for p in UI_PREFIXES):
         return False
@@ -292,7 +320,15 @@ def compute_fingerprints(
     ch.update(f"files={core_files_hash}\ndirty={core_dirty}\n".encode("ascii"))
     core_fp = ch.hexdigest()
 
-    # Layer 2: Desktop UI + Shell + Tablet Shell
+    # Shared FE fingerprint (packages/core/ + packages/ui/, excluding Electron shell)
+    fe_shared_files = [f for f in all_files if _is_fe_shared_file(f)]
+    fe_shared_files_hash, fe_shared_count = _hash_file_list(repo, fe_shared_files)
+    fe_shared_dirty = _layer_dirty_hash(repo, dirty_lines, _is_fe_shared_file)
+    fsh = hashlib.sha256()
+    fsh.update(f"files={fe_shared_files_hash}\ndirty={fe_shared_dirty}\n".encode("ascii"))
+    fe_shared_fp = fsh.hexdigest()
+
+    # Layer 2: Desktop UI + Shared FE + Electron Shell (preserves desktop_ui layer key)
     ui_files = [f for f in all_files if _is_ui_file(f)]
     ui_files_hash, ui_count = _hash_file_list(repo, ui_files)
     ui_dirty = _layer_dirty_hash(repo, dirty_lines, _is_ui_file)
@@ -301,18 +337,19 @@ def compute_fingerprints(
     uh.update(f"files={ui_files_hash}\ndirty={ui_dirty}\n".encode("ascii"))
     ui_fp = uh.hexdigest()
 
-    # Layer 3: Mobile (Flutter Portable)
+    # Layer 3: Mobile Shells (folds fe_shared_fp ONLY — Electron shell edits do NOT bust mobile_fp!)
     mob_files = [f for f in all_files if _is_mobile_file(f)]
     mob_files_hash, mob_count = _hash_file_list(repo, mob_files)
     mob_dirty = _layer_dirty_hash(repo, dirty_lines, _is_mobile_file)
     mh = hashlib.sha256()
     mh.update(f"global={global_build_fp}\nos={t_os}\narch={t_arch}\nbt={build_type}\n".encode("utf-8"))
+    mh.update(f"fe_shared={fe_shared_fp}\n".encode("ascii"))
     mh.update(f"files={mob_files_hash}\ndirty={mob_dirty}\n".encode("ascii"))
     mobile_fp = mh.hexdigest()
 
     rc_head, git_head = _run_cmd(["git", "rev-parse", "HEAD"], cwd=repo)
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "git_head": git_head if rc_head == 0 else "",
         "target_os": t_os,
         "target_arch": t_arch,
@@ -320,6 +357,9 @@ def compute_fingerprints(
         "toolchain": toolchain,
         "global_build_fp": global_build_fp,
         "global_build_fp12": global_build_fp[:12],
+        "fe_shared_fp": fe_shared_fp,
+        "fe_shared_fp12": fe_shared_fp[:12],
+        "fe_shared_file_count": fe_shared_count,
         "submodules": sub_fps,
         "layers": {
             "core": {

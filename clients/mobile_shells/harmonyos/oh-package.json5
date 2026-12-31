@@ -1,0 +1,8 @@
+{
+  "modelVersion": "6.0.0",
+  "name": "botflow_harmonyos_shell",
+  "version": "3.1.0",
+  "description": "BotFlow Phase 2 Native HarmonyOS NEXT ArkWeb Thin Shell (ZERO DroiTong, ZERO Flutter)",
+  "dependencies": {},
+  "devDependencies": {}
+}

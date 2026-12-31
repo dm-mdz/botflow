@@ -8,8 +8,9 @@
 
 #define DM_LOG_MOD "api.acp.mux"
 
+#include "adapters/bf_acp_adapter.h"
 #include "bf_api_acp_priv.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_dfx_log.h"
 
 #include <dm/crypto.h>
@@ -48,42 +49,12 @@ static bf_acp_proc_st *bf_acp__proc_from_user(dm_in void *pvUser)
 }
 
 /* ========================================================================== */
-/* 5 家 Harness 特异性能力矩阵（基于真实 CLI 实测与协议规范）                  */
+/* Declarative Harness Capability Lookup (backed by bf_vendor_caps_gen.h)      */
 /* ========================================================================== */
-
-static const bf_acp_vendor_caps_st g_astVendorMuxCaps[] = {
-    {"agy", DM_TRUE, DM_TRUE, DM_TRUE, 64u, BF_ACP_STEER_CONCURRENT_PROMPT,
-     "env_fp + turbo(--dangerously-skip-permissions) + extra_flags"},
-    {"claude", DM_TRUE, DM_TRUE, DM_TRUE, 64u, BF_ACP_STEER_CONCURRENT_PROMPT,
-     "env_fp + extra_flags (session-level perms)"},
-    {"codex", DM_TRUE, DM_TRUE, DM_TRUE, 64u, BF_ACP_STEER_RPC,
-     "env_fp + extra_flags (native codex app-server; session-level perms)"},
-    {"gemini", DM_FALSE, DM_TRUE, DM_FALSE, 1u, BF_ACP_STEER_NONE,
-     "conservative per-session isolation + env_fp + yolo(skip_perms) + extra_flags"},
-    {"deepseek", DM_FALSE, DM_FALSE, DM_FALSE, 1u, BF_ACP_STEER_NONE,
-     "per-session isolation + SQLite history recovery fallback (loadSession unsupported)"},
-    {"opencode", DM_TRUE, DM_TRUE, DM_TRUE, 64u, BF_ACP_STEER_RPC,
-     "env_fp + mode(build/plan) + extra_flags"},
-};
 
 int bf_acp_vendor_mux_caps_get(dm_in const char *pcVendor, dm_out bf_acp_vendor_caps_st *pstOut)
 {
-  uint32 u32I = 0u;
-
-  if ((NULL == pcVendor) || ('\0' == pcVendor[0]) || (NULL == pstOut))
-  {
-    return DM_INVALID;
-  }
-  memset(pstOut, 0, sizeof(*pstOut));
-  for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(g_astVendorMuxCaps); u32I++)
-  {
-    if (0 == strcmp(g_astVendorMuxCaps[u32I].acVendor, pcVendor))
-    {
-      *pstOut = g_astVendorMuxCaps[u32I];
-      return DM_OK;
-    }
-  }
-  return BF_CAT_E_VENDOR_UNKNOWN;
+  return bf_acp_adapter_fill_vendor_mux_caps(pcVendor, pstOut);
 }
 
 static uint32 bf_acp__effective_mux_limit(dm_in const bf_acp_vendor_caps_st *pstVCaps)
@@ -200,7 +171,7 @@ void bf_acp__compute_launch_fp_ex(dm_in const bf_acp_cmd_spec_st *pstCmd,
     (void)dm_sha256_update(&stSha, pcResolvedExe, strlen(pcResolvedExe) + 1u);
   }
   (void)dm_sha256_update(&stSha, &u8Skip, 1u);
-  if (0 != strcmp(pstCmd->acVendor, "codex"))
+  if (DM_FALSE == bf_vendor_harness_uses_global_pool(pstCmd->acVendor))
   {
     (void)dm_sha256_update(&stSha, pcUseProf, strlen(pcUseProf) + 1u);
   }
@@ -500,28 +471,16 @@ static void bf_acp__proc_on_init_resp(dm_io bf_acp_proc_st *pstProc,
   pstProc->stCaps.bCapNativeCompact =
       dm_json_bool(pstRoot, "/result/agentCapabilities/nativeCompact",
                    dm_json_bool(pstRoot, "/result/capabilities/compact", DM_FALSE));
-  if (DM_TRUE == bf_acp__is_codex_vendor(pstProc->acVendor))
   {
-    pstProc->stCaps.bCapImage = DM_TRUE;
-    pstProc->stCaps.bCapExtraDirs = DM_TRUE;
-    pstProc->stCaps.bCapResume = DM_TRUE;
-    pstProc->stCaps.bCapLoadSession = DM_TRUE;
-    pstProc->stCaps.bCapNativeCompact = DM_FALSE;
-    pstProc->stCaps.bCapMux = pstProc->bSharedMux;
-    pstProc->stCaps.bCapSteer = DM_TRUE;
-    bf_acp__codex_send_initialized(pstProc);
-  }
-  else
-  {
-    pstProc->stCaps.bCapMux = pstProc->bSharedMux;
-    if (0 == strcmp(pstProc->acVendor, "opencode"))
+    const bf_vendor_harness_caps_st *pstHC = bf_vendor_harness_caps_by_id(pstProc->acVendor);
+    const bf_acp_adapter_vtbl_st *pstAdp = bf_acp_adapter_get(pstProc->acVendor);
+    if ((NULL != pstHC) && (NULL != pstAdp) && (NULL != pstAdp->pfApplyHandshakeCaps))
     {
-      pstProc->stCaps.bCapSteer = dm_json_bool(
-          pstRoot, "/result/_meta/steering/supported",
-          dm_json_bool(pstRoot, "/result/agentCapabilities/_meta/steering/supported", DM_FALSE));
+      pstAdp->pfApplyHandshakeCaps(pstHC, pstProc, pstRoot);
     }
     else
     {
+      pstProc->stCaps.bCapMux = pstProc->bSharedMux;
       pstProc->stCaps.bCapSteer = (BF_ACP_STEER_NONE != stVCaps.eSteerMode) ? DM_TRUE : DM_FALSE;
     }
   }
@@ -1048,6 +1007,7 @@ static void bf_acp__proc_on_exit(dm_in int iExitCode, dm_in int iSig, dm_io void
 
 static int bf_acp__spawn_proc_with_env(dm_io bf_acp_proc_st *pstProc,
                                        dm_in const bf_acp_spawn_req_st *pstReq,
+                                       dm_io bf_acp_spawn_cmd_st *pstSpawnCmd,
                                        dm_io bf_proc_spawn_opt_st *pstOpt)
 {
   const char *apcEnvMerged[64];
@@ -1056,8 +1016,10 @@ static int bf_acp__spawn_proc_with_env(dm_io bf_acp_proc_st *pstProc,
   char acRelayUrl[256];
   char acRelayTok[128];
   char aacProxyEnv[8][800];
-  char aacRelayEnv[6][640];
+  char aacRelayEnv[BF_ACP_RELAY_ENV_MAX][640];
   char acGuardEnv[256];
+  char *pcOpenCodeEnv = NULL;
+  size_t uOpenCodeCap = 0u;
   bool_t bHasProxy = DM_FALSE;
   bool_t bHasRelay = DM_FALSE;
   bool_t bHasGuardEnv = DM_FALSE;
@@ -1073,6 +1035,14 @@ static int bf_acp__spawn_proc_with_env(dm_io bf_acp_proc_st *pstProc,
   bf_acp__guard_resolve_launch(pstProc->acVendor, pstReq->bRestrictSubagents, NULL, NULL, 0u,
                                acGuardEnv, sizeof(acGuardEnv));
   bHasGuardEnv = ('\0' != acGuardEnv[0]) ? DM_TRUE : DM_FALSE;
+  pcOpenCodeEnv = bf_acp__build_opencode_cfg_env(pstProc->acVendor, pstReq->bRestrictSubagents,
+                                                 g_stAcpMgr.stHooks.pfBuildOpenCodeConfig,
+                                                 g_stAcpMgr.stHooks.pvUser, &uOpenCodeCap);
+  if ((NULL != pcOpenCodeEnv) && (DM_TRUE == bHasGuardEnv) &&
+      (0 == strncmp(acGuardEnv, "OPENCODE_CONFIG_CONTENT=", 24u)))
+  {
+    bHasGuardEnv = DM_FALSE;
+  }
 
   if ((NULL != g_stAcpMgr.stHooks.pfGetOutboundProxy) &&
       (DM_TRUE == g_stAcpMgr.stHooks.pfGetOutboundProxy(acProxyUrl, sizeof(acProxyUrl), acNoProxy,
@@ -1092,11 +1062,12 @@ static int bf_acp__spawn_proc_with_env(dm_io bf_acp_proc_st *pstProc,
   }
   pstProc->bViaApiRelay = bHasRelay;
 
-  if ((DM_TRUE == bHasProxy) || (DM_TRUE == bHasRelay) || (DM_TRUE == bHasGuardEnv))
+  if ((DM_TRUE == bHasProxy) || (DM_TRUE == bHasRelay) || (DM_TRUE == bHasGuardEnv) ||
+      (NULL != pcOpenCodeEnv))
   {
     if (NULL != pstReq->ppcEnvAdd)
     {
-      while ((NULL != pstReq->ppcEnvAdd[u32EnvCnt]) && (u32EnvCnt < 45u))
+      while ((NULL != pstReq->ppcEnvAdd[u32EnvCnt]) && (u32EnvCnt < 40u))
       {
         apcEnvMerged[u32EnvCnt] = pstReq->ppcEnvAdd[u32EnvCnt];
         u32EnvCnt++;
@@ -1106,38 +1077,27 @@ static int bf_acp__spawn_proc_with_env(dm_io bf_acp_proc_st *pstProc,
     {
       apcEnvMerged[u32EnvCnt++] = acGuardEnv;
     }
+    if (NULL != pcOpenCodeEnv)
+    {
+      apcEnvMerged[u32EnvCnt++] = pcOpenCodeEnv;
+    }
     if (DM_TRUE == bHasProxy)
     {
-      (void)snprintf(aacProxyEnv[0], sizeof(aacProxyEnv[0]), "HTTP_PROXY=%s", acProxyUrl);
-      (void)snprintf(aacProxyEnv[1], sizeof(aacProxyEnv[1]), "HTTPS_PROXY=%s", acProxyUrl);
-      (void)snprintf(aacProxyEnv[2], sizeof(aacProxyEnv[2]), "ALL_PROXY=%s", acProxyUrl);
-      (void)snprintf(aacProxyEnv[3], sizeof(aacProxyEnv[3]), "http_proxy=%s", acProxyUrl);
-      (void)snprintf(aacProxyEnv[4], sizeof(aacProxyEnv[4]), "https_proxy=%s", acProxyUrl);
-      (void)snprintf(aacProxyEnv[5], sizeof(aacProxyEnv[5]), "all_proxy=%s", acProxyUrl);
-      apcEnvMerged[u32EnvCnt++] = aacProxyEnv[0];
-      apcEnvMerged[u32EnvCnt++] = aacProxyEnv[1];
-      apcEnvMerged[u32EnvCnt++] = aacProxyEnv[2];
-      apcEnvMerged[u32EnvCnt++] = aacProxyEnv[3];
-      apcEnvMerged[u32EnvCnt++] = aacProxyEnv[4];
-      apcEnvMerged[u32EnvCnt++] = aacProxyEnv[5];
-      if ('\0' != acNoProxy[0])
-      {
-        (void)snprintf(aacProxyEnv[6], sizeof(aacProxyEnv[6]), "NO_PROXY=%s", acNoProxy);
-        (void)snprintf(aacProxyEnv[7], sizeof(aacProxyEnv[7]), "no_proxy=%s", acNoProxy);
-        apcEnvMerged[u32EnvCnt++] = aacProxyEnv[6];
-        apcEnvMerged[u32EnvCnt++] = aacProxyEnv[7];
-      }
+      bf_acp__append_proxy_env(acProxyUrl, acNoProxy, aacProxyEnv, apcEnvMerged, &u32EnvCnt);
     }
     if (DM_TRUE == bHasRelay)
     {
-      bf_acp__append_relay_env(pstProc->acVendor, acRelayUrl, acRelayTok, aacRelayEnv, apcEnvMerged,
-                               &u32EnvCnt);
+      bf_acp__append_relay_env(pstProc->acVendor, pstReq->pcModel, acRelayUrl, acRelayTok,
+                               aacRelayEnv, apcEnvMerged, &u32EnvCnt);
+      bf_acp__append_relay_spawn_args(pstProc->acVendor, DM_TRUE, pstSpawnCmd);
+      pstOpt->ppcArgs = (pstSpawnCmd->u32ArgCount > 0u) ? pstSpawnCmd->apcArgs : NULL;
     }
     apcEnvMerged[u32EnvCnt] = NULL;
     pstOpt->ppcEnvAdd = apcEnvMerged;
   }
 
   iRc = proc_spawn_managed(pstOpt, &pstProc->hProc);
+  bf_acp__free_opencode_cfg_env(&pcOpenCodeEnv, uOpenCodeCap);
   if (DM_TRUE == bHasProxy)
   {
     dm_crypto_zero(acProxyUrl, sizeof(acProxyUrl));
@@ -1169,7 +1129,7 @@ int bf_acp__proc_acquire(dm_in const bf_acp_cmd_spec_st *pstCmd,
   bf_proc_spawn_opt_st stOpt;
   char acLabel[48];
   int iRc = DM_OK;
-  bool_t bIsCodex = (0 == strcmp(pstCmd->acVendor, "codex")) ? DM_TRUE : DM_FALSE;
+  bool_t bGlobalPool = bf_vendor_harness_uses_global_pool(pstCmd->acVendor);
 
   *ppstOut = NULL;
   memset(&stVCaps, 0, sizeof(stVCaps));
@@ -1177,10 +1137,10 @@ int bf_acp__proc_acquire(dm_in const bf_acp_cmd_spec_st *pstCmd,
   u32MuxLim = bf_acp__effective_mux_limit(&stVCaps);
 
   /* 1. BF-644 混合项目亲和分池 + 四阶段最少负载路由 + 10 进程硬顶三级退让 + 同池 LRU */
-  if ((u32MuxLim > 1u) || (DM_TRUE == bIsCodex))
+  if ((u32MuxLim > 1u) || (DM_TRUE == bGlobalPool))
   {
     bool_t bCapBlocked = DM_FALSE;
-    i64TargetOwner = (DM_TRUE == bIsCodex)
+    i64TargetOwner = (DM_TRUE == bGlobalPool)
                          ? 0
                          : bf_acp__shard_resolve_owner_proj(pstReq->i64ProjID,
                                                             pstReq->u32ProjActiveBotCount, NULL);
@@ -1210,7 +1170,7 @@ int bf_acp__proc_acquire(dm_in const bf_acp_cmd_spec_st *pstCmd,
   bf_acp__mcp_profile_resolve(pstReq->i64ProjID, pstReq->pcRolePrompt, pstReq->pcMcpProfileOpt,
                               pstProc->acMcpProfile, sizeof(pstProc->acMcpProfile));
   pstProc->bSkipPerms = bf_acp__proc_requires_skip_isolation(pstCmd);
-  pstProc->bSharedMux = ((u32MuxLim > 1u) || (DM_TRUE == bIsCodex)) ? DM_TRUE : DM_FALSE;
+  pstProc->bSharedMux = ((u32MuxLim > 1u) || (DM_TRUE == bGlobalPool)) ? DM_TRUE : DM_FALSE;
   pstProc->i64OwnerProjID = (DM_TRUE == pstProc->bSharedMux) ? i64TargetOwner : 0;
   pstProc->u32AttachedSlots = 1u;
   pstProc->u64LastActiveMonoMs = (uint64)bf_now_mono_ms();
@@ -1240,7 +1200,7 @@ int bf_acp__proc_acquire(dm_in const bf_acp_cmd_spec_st *pstCmd,
     u32ArgCnt = bf_acp__split_extra_flags(acResolvedExtra, aacAllArgs, u32ArgCnt);
     /* BF-740: Codex 全局单进程不在启动期按单角色禁 TOML MCP，改在 thread/start & thread/resume
      * 按槽位 acMcpProfile 下发 config.mcp_servers.<name>.enabled=false，避免压死 QA/Creative。 */
-    if (DM_FALSE == bIsCodex)
+    if (DM_FALSE == bGlobalPool)
     {
       u32ArgCnt = bf_acp__mcp_profile_append_launch_args(pstCmd->acVendor, pstProc->acMcpProfile,
                                                          NULL, aacAllArgs, u32ArgCnt);
@@ -1268,7 +1228,7 @@ int bf_acp__proc_acquire(dm_in const bf_acp_cmd_spec_st *pstCmd,
   stOpt.pfExit = bf_acp__proc_on_exit;
   stOpt.pvUser = bf_acp__proc_pack_user(pstProc->u32ProcID, pstProc->u32Gen);
 
-  iRc = bf_acp__spawn_proc_with_env(pstProc, pstReq, &stOpt);
+  iRc = bf_acp__spawn_proc_with_env(pstProc, pstReq, &stSpawnCmd, &stOpt);
   if (DM_OK != iRc)
   {
     pstProc->eState = BF_ACP_ST_GONE;

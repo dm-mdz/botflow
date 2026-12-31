@@ -1,4 +1,4 @@
-/* GENERATED FROM schema/wire_proto.json sha256:61a6e9f09e485f2d1652c3ca0466ace5dacaead86d4952ffada639788c41428a DO NOT EDIT */
+/* GENERATED FROM schema/wire_proto.json sha256:6c10a0c90142261c1f2878d9ae08173f50a90e89d97a9134090f21e7f80bd310 DO NOT EDIT */
 /**
  ******************************************************************************
  * @file    bf_wire_gen.h
@@ -87,7 +87,8 @@ typedef enum bf_blob_subtype
   BF_BLOB_SUB_UPLOAD_CHUNK = 0x13u,
   BF_BLOB_SUB_UPLOAD_COMMIT = 0x14u,
   BF_BLOB_SUB_UPLOAD_ACK = 0x15u,
-  BF_BLOB_SUB_STREAM_PUSH_CUA = 0x20u
+  BF_BLOB_SUB_STREAM_PUSH_CUA = 0x20u,
+  BF_BLOB_SUB_AFAR_RELAY = 0x21u
 } bf_blob_subtype_et;
 
 /* Authoritative Bot Presence States (0..10) */

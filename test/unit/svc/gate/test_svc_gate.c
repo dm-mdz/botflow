@@ -7,7 +7,7 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_vault_helper.h"
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/frame.h>
@@ -15,7 +15,14 @@
 #include <dm/log.h>
 #include <dm/mem.h>
 
+#include "common/bf_sync_ref_resolver.h"
 #include "svc/sec/bf_svc_sec_ext.h"
+
+extern int gate_vault_seal_envelope(dm_in const char *pcTicketID, dm_in const char *pcTargetPubHex,
+                                    dm_in const char *pcSecretJson, dm_in size_t uSecretLen,
+                                    dm_out char *pcEnvJsonOut, dm_in size_t uEnvCap);
+extern bf_sec_vault_backend_et gate_vault_backend_mode(void);
+extern int gate_vault_isolated_path(dm_out char *pcOut, dm_in size_t uCap);
 #include "svc/sync/bf_svc_sync.h"
 #include "svc/sync/bf_svc_sync_priv.h"
 #include <dm/json.h>
@@ -588,6 +595,8 @@ static void test_tc_svc_017_sensitive_and_x25519(void)
   stHooks.pcDataDir = acDir;
   stHooks.bIsolatedSecrets = DM_TRUE;
   ASSERT_EQ_INT(bf_svc_sec_init(&stHooks), DM_OK);
+  bf_svc_sec_set_local_device_id("dev_bf1020_owner");
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDir), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
   /* ① 缺 0x04 先擦零入站缓冲再返 -202004 */
@@ -663,6 +672,7 @@ static void test_tc_svc_017_sensitive_and_x25519(void)
   ASSERT_EQ_INT(dm_fs_write_atomic(acIso, "CORRUPTED_VAULT_DATA", 20u, 0600), DM_OK);
   ASSERT_TRUE(DM_OK != bf_svc_sec_init(&stHooks));
   ASSERT_TRUE(DM_TRUE == file_contains_bytes(acIso, "CORRUPTED_VAULT_DATA"));
+  bf_test_vault_fini();
 
   (void)dm_fs_rm_rf(acDir);
   printf("[PASS] TC-SVC-017 sensitive_0x04 + X25519 + P0-5 restart/corrupt guard\n");
@@ -695,6 +705,8 @@ static void test_tc_svc_018_and_032_token_and_backend(void)
   stHooks.pcDataDir = acDir;
   stHooks.bIsolatedSecrets = DM_FALSE;
   ASSERT_EQ_INT(bf_svc_sec_init(&stHooks), DM_OK);
+  bf_svc_sec_set_local_device_id("dev_bf1020_owner");
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDir), DM_OK);
   ASSERT_EQ_INT(gate_vault_backend_mode(), BF_SEC_VAULT_BACKEND_HOST);
   memcpy(au8EnvBuf, pcHostPayload, strlen(pcHostPayload));
   ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, au8EnvBuf, strlen(pcHostPayload),
@@ -713,7 +725,7 @@ static void test_tc_svc_018_and_032_token_and_backend(void)
   ASSERT_EQ_INT(bf_svc_sec_init(&stHooks), DM_OK);
   ASSERT_EQ_INT(gate_vault_backend_mode(), BF_SEC_VAULT_BACKEND_ISOLATED);
   ASSERT_EQ_INT(gate_vault_isolated_path(acIso, sizeof(acIso)), DM_OK);
-  ASSERT_TRUE(NULL != strstr(acIso, "isolated_secrets"));
+  ASSERT_TRUE(NULL != strstr(acIso, "vault.bfvs"));
 
   /* TC-SVC-018: 签发/校验/篡改末位/撤销 Bot 内存令牌 */
   ASSERT_EQ_INT(gate_token_issue(42, 77, acTok, sizeof(acTok)), DM_OK);
@@ -757,6 +769,7 @@ static void test_tc_svc_018_and_032_token_and_backend(void)
                 BF_SEC_E_TICKET_USED);
 
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   (void)dm_os_unsetenv("BOTFLOW_NO_NMH_POINTER");
   (void)dm_fs_rm_rf(acDir);
   printf("[PASS] TC-SVC-018 & TC-SVC-032 bot_token_const_eq + vault_backend_switch\n");
@@ -1429,6 +1442,49 @@ static int test__bf618_apply_and_probe_job(dm_in dm_db_st *pstDb, dm_io void *pv
   return DM_OK;
 }
 
+extern bool_t bf_ws_sync_ref_proj_db(dm_db_st *pstDb, int iOp, int64 i64LocalID, const char *pcUid,
+                                     char *pcUidOut, size_t uCap, int64 *pi64LocalIdOut);
+extern bool_t bf_chat_sync_ref_db(dm_db_st *pstDb, bf_sync_ref_kind_et eKind, int iOp,
+                                  int64 i64LocalID, const char *pcUid, char *pcUidOut, size_t uCap,
+                                  int64 *pi64LocalIdOut);
+
+static bool_t test__gate_ref_op(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                dm_in int iOp, dm_in int64 i64Id, dm_in const char *pcUid,
+                                dm_out char *pcUidOut, dm_in size_t uCap, dm_out int64 *pi64IdOut)
+{
+  if (BF_SYNC_REF_PROJ == eKind)
+  {
+    return bf_ws_sync_ref_proj_db(pstDb, iOp, i64Id, pcUid, pcUidOut, uCap, pi64IdOut);
+  }
+  return bf_chat_sync_ref_db(pstDb, eKind, iOp, i64Id, pcUid, pcUidOut, uCap, pi64IdOut);
+}
+
+static bool_t test__gate_ref_ready(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind)
+{
+  return test__gate_ref_op(pstDb, eKind, 0, 0, NULL, NULL, 0u, NULL);
+}
+
+static bool_t test__gate_ref_uid(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                 dm_in int64 i64Id, dm_out char *pcUidOut, dm_in size_t uCap)
+{
+  return test__gate_ref_op(pstDb, eKind, 1, i64Id, NULL, pcUidOut, uCap, NULL);
+}
+
+static bool_t test__gate_ref_id(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                dm_in const char *pcUid, dm_out int64 *pi64IdOut)
+{
+  return test__gate_ref_op(pstDb, eKind, 2, 0, pcUid, NULL, 0u, pi64IdOut);
+}
+
+static bool_t test__gate_ref_exists(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                    dm_in int64 i64Id)
+{
+  return test__gate_ref_op(pstDb, eKind, 3, i64Id, NULL, NULL, 0u, NULL);
+}
+
+static const bf_sync_ref_resolver_vtbl_st g_stTestGateRefRes = {
+    test__gate_ref_ready, test__gate_ref_uid, test__gate_ref_id, test__gate_ref_exists};
+
 static void test_bf618_sec_sync_heterogeneous_uid_remap(void)
 {
   char acWinDir[320], acMacDir[320], acWinDb[384], acMacDb[384];
@@ -1449,6 +1505,7 @@ static void test_bf618_sec_sync_heterogeneous_uid_remap(void)
   (void)snprintf(acMacDb, sizeof(acMacDb), "%s/botflow.db", acMacDir);
 
   /* === 1. Windows 发送端 (proj=2, conv=11, bot=16, turn=77) === */
+  bf_svc_sec_set_ref_resolver(&g_stTestGateRefRes);
   dm_set_init_phase(DM_TRUE);
   ASSERT_EQ_INT(dm_db_open(acWinDb), DM_OK);
   ASSERT_EQ_INT(bf_svc_sync_init(NULL), DM_OK);
@@ -1638,6 +1695,7 @@ static void test_bf618_sec_sync_heterogeneous_uid_remap(void)
   dm_free_tag(pcWinToMacJson);
   dm_free_tag(pcMacToWinJson);
   bf_svc_sec_fini();
+  bf_svc_sec_set_ref_resolver(NULL);
   bf_svc_sync_fini();
   dm_db_close();
   (void)dm_fs_rm_rf(acWinDir);
@@ -1861,6 +1919,7 @@ static void test_t2_sec_sync_orphan_no_warn_spam(void)
   ASSERT_EQ_INT(dm_log_init(acDir, "t2_sec", DM_LOG_LEVEL_DEBUG, 1, 1), DM_OK);
   dm_log_set_console(0);
 
+  bf_svc_sec_set_ref_resolver(&g_stTestGateRefRes);
   dm_set_init_phase(DM_TRUE);
   ASSERT_EQ_INT(dm_db_open(acDb), DM_OK);
   ASSERT_EQ_INT(bf_svc_sync_init(NULL), DM_OK);
@@ -1935,6 +1994,7 @@ static void test_t2_sec_sync_orphan_no_warn_spam(void)
   ASSERT_EQ_INT(stCtx.bHasRxValidPend, DM_TRUE);
 
   bf_svc_sec_fini();
+  bf_svc_sec_set_ref_resolver(NULL);
   bf_svc_sync_fini();
   dm_db_close();
   dm_log_close();
@@ -2039,7 +2099,7 @@ static void test_tc_b1new05_vault_meta_sync_zero_plaintext(void)
   make_temp_dir("b1new05_b", acDirB, sizeof(acDirB));
   (void)snprintf(acDbA, sizeof(acDbA), "%s/botflow.db", acDirA);
   (void)snprintf(acDbB, sizeof(acDbB), "%s/botflow.db", acDirB);
-  (void)snprintf(acEncB, sizeof(acEncB), "%s/vault_secrets.enc", acDirB);
+  (void)snprintf(acEncB, sizeof(acEncB), "%s/vault.bfvs", acDirB);
 
   /* 1. Node A (Primary): 写入含明文凭据的 vault 条目并序列化元数据（严格 5 列 0 明文） */
   dm_set_init_phase(DM_TRUE);
@@ -2049,6 +2109,7 @@ static void test_tc_b1new05_vault_meta_sync_zero_plaintext(void)
   stHooksA.pcDataDir = acDirA;
   stHooksA.bIsolatedSecrets = DM_FALSE;
   ASSERT_EQ_INT(bf_svc_sec_init(&stHooksA), DM_OK);
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDirA), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
   {
@@ -2092,6 +2153,7 @@ static void test_tc_b1new05_vault_meta_sync_zero_plaintext(void)
   dm_free_tag(stCtx.stDig.pcLiveUidsJson);
 
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   bf_svc_sync_fini();
   dm_db_close();
 
@@ -2104,6 +2166,7 @@ static void test_tc_b1new05_vault_meta_sync_zero_plaintext(void)
   stHooksB.pcDataDir = acDirB;
   stHooksB.bIsolatedSecrets = DM_FALSE;
   ASSERT_EQ_INT(bf_svc_sec_init(&stHooksB), DM_OK);
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDirB), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
   memset(&stCtx, 0, sizeof(stCtx));
@@ -2212,11 +2275,205 @@ static void test_tc_b1new05_vault_meta_sync_zero_plaintext(void)
   ASSERT_EQ_INT(u32Cnt, 0);
 
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   bf_svc_sync_fini();
   dm_db_close();
   (void)dm_fs_rm_rf(acDirA);
   (void)dm_fs_rm_rf(acDirB);
   printf("[PASS] TC-B1NEW-05 sec_vault_item meta sync 0 plaintext + LWW + restart + delete\n");
+}
+
+extern void gate_vault_unmount_account(void);
+
+static void test_bf1020_vault_empty_secret_meta_update(void)
+{
+  char acDir[320];
+  char acDb[384];
+  char acStorePath[384];
+  bf_svc_sec_hooks_st stHooks;
+  bf_sec_vault_meta_st stMeta;
+  bf_sec_vault_meta_st astList[8];
+  uint32 u32Cnt = 0u;
+  char acRefOut[65];
+  char acSec[128];
+  size_t uSecLen = 0u;
+  char *pcStoreBefore = NULL;
+  size_t uStoreBeforeLen = 0u;
+  char *pcStoreAfter = NULL;
+  size_t uStoreAfterLen = 0u;
+
+  make_temp_dir("bf1020_vault", acDir, sizeof(acDir));
+  (void)snprintf(acDb, sizeof(acDb), "%s/botflow.db", acDir);
+  (void)snprintf(acStorePath, sizeof(acStorePath), "%s/vault.bfvs", acDir);
+
+  dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(dm_db_open(acDb), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sync_init(NULL), DM_OK);
+  memset(&stHooks, 0, sizeof(stHooks));
+  stHooks.pcDataDir = acDir;
+  stHooks.bIsolatedSecrets = DM_TRUE;
+  ASSERT_EQ_INT(bf_svc_sec_init(&stHooks), DM_OK);
+  bf_svc_sec_set_local_device_id("dev_bf1020_owner");
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDir), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  /* (a) New entry (omitted or empty ref_id) + empty secret -> DM_INVALID */
+  {
+    char acNewOmit[] = "{\"scope\":\"api.example.com\",\"username\":\"alice\",\"secret\":\"\"}";
+    char acNewEmptyRef[] = "{\"ref_id\":\"\",\"scope\":\"api.example.com\",\"username\":\"alice\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acNewOmit,
+                                          strlen(acNewOmit), acRefOut, sizeof(acRefOut)),
+                  DM_INVALID);
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acNewEmptyRef,
+                                          strlen(acNewEmptyRef), acRefOut, sizeof(acRefOut)),
+                  DM_INVALID);
+  }
+
+  /* (b) Nonexistent ref_id + empty secret -> DM_NOT_FOUND */
+  {
+    char acBadRef[] = "{\"ref_id\":\"vref_nonexistent_bf1020\",\"scope\":\"api.example.com\","
+                      "\"username\":\"ghost\",\"secret\":\"\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acBadRef, strlen(acBadRef),
+                                          acRefOut, sizeof(acRefOut)),
+                  DM_NOT_FOUND);
+  }
+
+  /* Seed existing credential with custom secret_kind and meta_json */
+  {
+    char acSeed[] = "{\"ref_id\":\"vref_bf1020_1\",\"scope\":\"api.example.com\","
+                    "\"username\":\"old_user\",\"note\":\"old_note\","
+                    "\"secret_kind\":\"api_token\",\"meta_json\":\"{\\\"env\\\":\\\"prod\\\"}\","
+                    "\"secret\":\"ORIG_SECRET_BF1020_KEEP!\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acSeed, strlen(acSeed),
+                                          acRefOut, sizeof(acRefOut)),
+                  DM_OK);
+    ASSERT_TRUE(0 == strcmp(acRefOut, "vref_bf1020_1"));
+  }
+  bf402_drain_db();
+  ASSERT_EQ_INT(dm_fs_read_file(acStorePath, 0u, &pcStoreBefore, &uStoreBeforeLen), DM_OK);
+  ASSERT_TRUE((NULL != pcStoreBefore) && (uStoreBeforeLen > 0u));
+
+  /* (c) Existing ref_id + empty secret + spoofed owner_device_id -> DM_OK, metadata updated,
+   * owner_device_id spoof ignored (BF-660 R-3), secret_kind/meta_json preserved, vault.bfvs
+   * untouched (including across store reload) */
+  {
+    char acEdit[] = "{\"ref_id\":\"vref_bf1020_1\",\"scope\":\"api.v2.example.com\","
+                    "\"username\":\"new_user\",\"note\":\"updated_note\","
+                    "\"owner_device_id\":\"spoofed_evil_dev\",\"secret\":\"\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acEdit, strlen(acEdit),
+                                          acRefOut, sizeof(acRefOut)),
+                  DM_OK);
+    ASSERT_TRUE(0 == strcmp(acRefOut, "vref_bf1020_1"));
+  }
+  bf402_drain_db();
+
+  ASSERT_EQ_INT(dm_fs_read_file(acStorePath, 0u, &pcStoreAfter, &uStoreAfterLen), DM_OK);
+  ASSERT_EQ_INT(uStoreAfterLen, uStoreBeforeLen);
+  ASSERT_EQ_INT(memcmp(pcStoreBefore, pcStoreAfter, uStoreBeforeLen), 0);
+  dm_free(pcStoreBefore);
+  dm_free(pcStoreAfter);
+
+  memset(&stMeta, 0, sizeof(stMeta));
+  ASSERT_EQ_INT(gate_vault_fetch_meta("vref_bf1020_1", &stMeta), DM_OK);
+  ASSERT_TRUE(0 == strcmp(stMeta.acScope, "api.v2.example.com"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acUsername, "new_user"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acNote, "updated_note"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acSecretKind, "api_token"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acOwnerDeviceID, "dev_bf1020_owner"));
+  ASSERT_TRUE(0 != strcmp(stMeta.acOwnerDeviceID, "spoofed_evil_dev"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acMetaJson, "{\"env\":\"prod\"}"));
+  ASSERT_EQ_INT(stMeta.bHasLocalSecret, DM_TRUE);
+
+  /* Omitted /scope preserves existing scope instead of wiping it to "" */
+  {
+    char acKeepScope[] = "{\"ref_id\":\"vref_bf1020_1\",\"username\":\"new_user\","
+                         "\"note\":\"updated_note_keep_scope\",\"secret\":\"\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acKeepScope,
+                                          strlen(acKeepScope), acRefOut, sizeof(acRefOut)),
+                  DM_OK);
+  }
+  bf402_drain_db();
+  memset(&stMeta, 0, sizeof(stMeta));
+  ASSERT_EQ_INT(gate_vault_fetch_meta("vref_bf1020_1", &stMeta), DM_OK);
+  ASSERT_TRUE(0 == strcmp(stMeta.acScope, "api.v2.example.com"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acNote, "updated_note_keep_scope"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acOwnerDeviceID, "dev_bf1020_owner"));
+
+  memset(astList, 0, sizeof(astList));
+  ASSERT_EQ_INT(gate_vault_list_meta(NULL, astList, 8u, &u32Cnt), DM_OK);
+  ASSERT_EQ_INT(u32Cnt, 1);
+  ASSERT_TRUE(0 == strcmp(astList[0].acScope, "api.v2.example.com"));
+  ASSERT_TRUE(0 == strcmp(astList[0].acUsername, "new_user"));
+  ASSERT_TRUE(0 == strcmp(astList[0].acNote, "updated_note_keep_scope"));
+  ASSERT_TRUE(0 == strcmp(astList[0].acSecretKind, "api_token"));
+  ASSERT_TRUE(0 == strcmp(astList[0].acOwnerDeviceID, "dev_bf1020_owner"));
+
+  memset(acSec, 0, sizeof(acSec));
+  ASSERT_EQ_INT(gate_vault_fetch_for_fill("vref_bf1020_1", acSec, sizeof(acSec), &uSecLen), DM_OK);
+  ASSERT_TRUE(0 == strcmp(acSec, "ORIG_SECRET_BF1020_KEEP!"));
+  dm_crypto_zero(acSec, sizeof(acSec));
+
+  /* Verify metadata update + original owner + original secret survive store reload */
+  bf_svc_sec_fini();
+  dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(bf_svc_sec_init(&stHooks), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  memset(&stMeta, 0, sizeof(stMeta));
+  ASSERT_EQ_INT(gate_vault_fetch_meta("vref_bf1020_1", &stMeta), DM_OK);
+  ASSERT_TRUE(0 == strcmp(stMeta.acScope, "api.v2.example.com"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acUsername, "new_user"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acNote, "updated_note_keep_scope"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acSecretKind, "api_token"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acOwnerDeviceID, "dev_bf1020_owner"));
+  ASSERT_TRUE(0 == strcmp(stMeta.acMetaJson, "{\"env\":\"prod\"}"));
+  memset(acSec, 0, sizeof(acSec));
+  ASSERT_EQ_INT(gate_vault_fetch_for_fill("vref_bf1020_1", acSec, sizeof(acSec), &uSecLen), DM_OK);
+  ASSERT_TRUE(0 == strcmp(acSec, "ORIG_SECRET_BF1020_KEEP!"));
+  dm_crypto_zero(acSec, sizeof(acSec));
+
+  /* (d) Existing ref_id + non-empty new secret -> DM_OK, secret rotated cleanly */
+  {
+    char acRotate[] = "{\"ref_id\":\"vref_bf1020_1\",\"scope\":\"api.v2.example.com\","
+                      "\"username\":\"new_user\",\"note\":\"rotated_note\","
+                      "\"secret_kind\":\"api_token\",\"secret\":\"ROTATED_SECRET_BF1020_NEW!\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acRotate, strlen(acRotate),
+                                          acRefOut, sizeof(acRefOut)),
+                  DM_OK);
+    ASSERT_TRUE(0 == strcmp(acRefOut, "vref_bf1020_1"));
+  }
+  bf402_drain_db();
+
+  memset(&stMeta, 0, sizeof(stMeta));
+  ASSERT_EQ_INT(gate_vault_fetch_meta("vref_bf1020_1", &stMeta), DM_OK);
+  ASSERT_TRUE(0 == strcmp(stMeta.acNote, "rotated_note"));
+  memset(acSec, 0, sizeof(acSec));
+  ASSERT_EQ_INT(gate_vault_fetch_for_fill("vref_bf1020_1", acSec, sizeof(acSec), &uSecLen), DM_OK);
+  ASSERT_TRUE(0 == strcmp(acSec, "ROTATED_SECRET_BF1020_NEW!"));
+  dm_crypto_zero(acSec, sizeof(acSec));
+
+  /* (e) Locked vault rejects empty-secret metadata-only update with BF_SEC_E_VAULT_LOCKED */
+  gate_vault_unmount_account();
+  {
+    char acLocked[] = "{\"ref_id\":\"vref_bf1020_1\",\"note\":\"locked_attempt\",\"secret\":\"\"}";
+    memset(acRefOut, 0, sizeof(acRefOut));
+    ASSERT_EQ_INT(gate_vault_upsert_frame(DM_FRAME_F_SENSITIVE, (uint8 *)acLocked, strlen(acLocked),
+                                          acRefOut, sizeof(acRefOut)),
+                  BF_SEC_E_VAULT_LOCKED);
+  }
+
+  bf_svc_sec_fini();
+  bf_test_vault_fini();
+  bf_svc_sync_fini();
+  dm_db_close();
+  (void)dm_fs_rm_rf(acDir);
+  printf("[PASS] BF-1020 vault empty-secret metadata-only update (4 cases + reload + rotate)\n");
 }
 
 int main(int argc, char **argv)
@@ -2284,6 +2541,10 @@ int main(int argc, char **argv)
   if ((NULL == pcCase) || (0 == strcmp(pcCase, "b1new05_vault_meta_sync")))
   {
     test_tc_b1new05_vault_meta_sync_zero_plaintext();
+  }
+  if ((NULL == pcCase) || (0 == strcmp(pcCase, "bf1020_vault_empty_secret_meta_update")))
+  {
+    test_bf1020_vault_empty_secret_meta_update();
   }
 
   (void)dm_loop_close(dm_default_loop());

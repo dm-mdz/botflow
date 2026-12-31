@@ -420,6 +420,8 @@ void bf_mcp__browser_cdp(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in const dm_
 {
   const char *pcMethod = dm_json_str(pstRoot, "/params/arguments/method", NULL);
   const char *pcUrl = dm_json_str(pstRoot, "/params/arguments/url", NULL);
+  const char *pcPeerID = dm_json_str(pstRoot, "/params/arguments/peer_id", NULL);
+  const char *pcTabID = dm_json_str(pstRoot, "/params/arguments/tab_id", NULL);
   uint32 u32TmoMs = (uint32)dm_json_u64(pstRoot, "/params/arguments/timeout_ms", 5000u);
   uint32 u32SlotIdx = BF_MCP_CDP_WAIT_MAX;
   uint32 u32MyGen = 0u;
@@ -461,7 +463,7 @@ void bf_mcp__browser_cdp(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in const dm_
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, iHttp, pstCtx->acRpcIDRaw, iRc, bf_errno_name(iRc));
     return;
   }
-  if (NULL == g_stMcpSrv.stOpt.pfBrowserCdp)
+  if ((NULL == g_stMcpSrv.stOpt.pfBrowserCdpEx) && (NULL == g_stMcpSrv.stOpt.pfBrowserCdp))
   {
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 503, pstCtx->acRpcIDRaw, DM_LINK_ERR_STATE,
                           "desktop browser host not connected (shell offline)");
@@ -502,9 +504,246 @@ void bf_mcp__browser_cdp(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in const dm_
   pvToken = (void *)(uintptr_t)((u32MyGen << 8u) | (u32SlotIdx & 0xFFu));
 
   pcParamsBuf = bf_mcp__cdp_extract_params(pstCtx, pstRoot);
-  iRc = g_stMcpSrv.stOpt.pfBrowserCdp(pstCtx->i64ProjID, pcMethod, pcUrl,
-                                      (NULL != pcParamsBuf) ? pcParamsBuf : "{}", u32TmoMs,
-                                      bf_mcp__on_cdp_done, pvToken, g_stMcpSrv.stOpt.pvUser);
+  if (NULL != g_stMcpSrv.stOpt.pfBrowserCdpEx)
+  {
+    iRc = g_stMcpSrv.stOpt.pfBrowserCdpEx(pstCtx->i64ProjID, pstCtx->i64BotID, pcMethod, pcUrl,
+                                          pcPeerID, pcTabID,
+                                          (NULL != pcParamsBuf) ? pcParamsBuf : "{}", u32TmoMs,
+                                          bf_mcp__on_cdp_done, pvToken, g_stMcpSrv.stOpt.pvUser);
+  }
+  else
+  {
+    iRc = g_stMcpSrv.stOpt.pfBrowserCdp(pstCtx->i64ProjID, pcMethod, pcUrl,
+                                        (NULL != pcParamsBuf) ? pcParamsBuf : "{}", u32TmoMs,
+                                        bf_mcp__on_cdp_done, pvToken, g_stMcpSrv.stOpt.pvUser);
+  }
+  if (NULL != pcParamsBuf)
+  {
+    dm_free_tag(pcParamsBuf);
+  }
+  if ((DM_OK != iRc) && (DM_TRUE == g_astMcpCdpWaits[u32SlotIdx].bUsed) &&
+      (g_astMcpCdpWaits[u32SlotIdx].u32Gen == u32MyGen))
+  {
+    bf_mcp__on_cdp_done(iRc, NULL, 0u, pvToken);
+  }
+}
+
+static bool_t bf_mcp__act_fill_is_pwd(dm_in const dm_json_val_t *pstRoot)
+{
+  static const char *const s_apcHints[] = {"password", "passwd", "pwd", "secret", "passcode"};
+  const char *apcVals[6];
+  uint32 u32I = 0u;
+
+  if (NULL == pstRoot)
+    return DM_FALSE;
+  if ((DM_TRUE == dm_json_bool(pstRoot, "/params/arguments/is_password", DM_FALSE)) ||
+      (DM_TRUE == dm_json_bool(pstRoot, "/params/arguments/params/is_password", DM_FALSE)))
+    return DM_TRUE;
+  apcVals[0] = dm_json_str(pstRoot, "/params/arguments/selector", NULL);
+  apcVals[1] = dm_json_str(pstRoot, "/params/arguments/params/selector", NULL);
+  apcVals[2] = dm_json_str(pstRoot, "/params/arguments/ref", NULL);
+  apcVals[3] = dm_json_str(pstRoot, "/params/arguments/params/ref", NULL);
+  apcVals[4] = dm_json_str(pstRoot, "/params/arguments/field", NULL);
+  apcVals[5] = dm_json_str(pstRoot, "/params/arguments/params/field", NULL);
+  for (u32I = 0u; u32I < ARRAY_SIZE(apcVals); u32I++)
+  {
+    uint32 u32J = 0u;
+    for (u32J = 0u; u32J < ARRAY_SIZE(s_apcHints); u32J++)
+      if (DM_TRUE == bf_contains_ci(apcVals[u32I], s_apcHints[u32J]))
+        return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+static char *bf_mcp__act_build_params_json(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                           dm_in const dm_json_val_t *pstRoot)
+{
+  char *pcExplicit = bf_mcp__cdp_extract_params(pstCtx, pstRoot);
+  const char *pcRef = dm_json_str(pstRoot, "/params/arguments/ref", NULL);
+  const char *pcSel = dm_json_str(pstRoot, "/params/arguments/selector", NULL);
+  const char *pcField = dm_json_str(pstRoot, "/params/arguments/field", NULL);
+  const char *pcVal = dm_json_str(pstRoot, "/params/arguments/value", NULL);
+  const char *pcTxt = dm_json_str(pstRoot, "/params/arguments/text", NULL);
+  const char *pcExpr = dm_json_str(pstRoot, "/params/arguments/expression", NULL);
+  const char *pcOp = dm_json_str(pstRoot, "/params/arguments/op", NULL);
+  bool_t bPwd = dm_json_bool(pstRoot, "/params/arguments/is_password", DM_FALSE);
+  char *pcOut = NULL;
+  size_t uLen = 0u;
+  size_t uCap = 0u;
+  bool_t bHasField = DM_FALSE;
+
+  (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, "{");
+  if (NULL != pcExplicit)
+  {
+    size_t uS = 0u;
+    size_t uE = strlen(pcExplicit);
+    while ((uS < uE) && (0 != isspace((unsigned char)pcExplicit[uS])))
+      uS++;
+    while ((uE > uS) && (0 != isspace((unsigned char)pcExplicit[uE - 1u])))
+      uE--;
+    if (((uE - uS) >= 2u) && ('{' == pcExplicit[uS]) && ('}' == pcExplicit[uE - 1u]))
+    {
+      size_t uInS = uS + 1u;
+      size_t uInE = uE - 1u;
+      while ((uInS < uInE) && (0 != isspace((unsigned char)pcExplicit[uInS])))
+        uInS++;
+      while ((uInE > uInS) && (0 != isspace((unsigned char)pcExplicit[uInE - 1u])))
+        uInE--;
+      if (uInE > uInS)
+      {
+        pcExplicit[uInE] = '\0';
+        (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, pcExplicit + uInS);
+        bHasField = DM_TRUE;
+      }
+    }
+    dm_free_tag(pcExplicit);
+  }
+  if ((NULL != pcRef) && ('\0' != pcRef[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, bHasField ? ",\"ref\":" : "\"ref\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcRef);
+    bHasField = DM_TRUE;
+  }
+  if ((NULL != pcSel) && ('\0' != pcSel[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap,
+                                 bHasField ? ",\"selector\":" : "\"selector\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcSel);
+    bHasField = DM_TRUE;
+  }
+  if ((NULL != pcField) && ('\0' != pcField[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, bHasField ? ",\"field\":" : "\"field\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcField);
+    bHasField = DM_TRUE;
+  }
+  if ((NULL != pcVal) && ('\0' != pcVal[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, bHasField ? ",\"value\":" : "\"value\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcVal);
+    bHasField = DM_TRUE;
+  }
+  if ((NULL != pcTxt) && ('\0' != pcTxt[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, bHasField ? ",\"text\":" : "\"text\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcTxt);
+    bHasField = DM_TRUE;
+  }
+  if ((NULL != pcExpr) && ('\0' != pcExpr[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap,
+                                 bHasField ? ",\"expression\":" : "\"expression\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcExpr);
+    bHasField = DM_TRUE;
+  }
+  if ((NULL != pcOp) && ('\0' != pcOp[0]))
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, bHasField ? ",\"op\":" : "\"op\":");
+    (void)bf_mcp__sb_append_json_str(&pcOut, &uLen, &uCap, pcOp);
+    bHasField = DM_TRUE;
+  }
+  if (DM_TRUE == bPwd)
+  {
+    (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap,
+                                 bHasField ? ",\"is_password\":true" : "\"is_password\":true");
+  }
+  (void)bf_mcp__sb_append_cstr(&pcOut, &uLen, &uCap, "}");
+  return pcOut;
+}
+
+void bf_mcp__browser_act(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in const dm_json_val_t *pstRoot)
+{
+  const char *pcAction = dm_json_str(pstRoot, "/params/arguments/action", NULL);
+  const char *pcUrl = dm_json_str(pstRoot, "/params/arguments/url",
+                                  dm_json_str(pstRoot, "/params/arguments/params/url", NULL));
+  const char *pcPeerID = dm_json_str(pstRoot, "/params/arguments/peer_id", NULL);
+  const char *pcTabID = dm_json_str(pstRoot, "/params/arguments/tab_id", NULL);
+  uint32 u32TmoMs = (uint32)dm_json_u64(pstRoot, "/params/arguments/timeout_ms", 5000u);
+  uint32 u32SlotIdx = BF_MCP_CDP_WAIT_MAX;
+  uint32 u32MyGen = 0u;
+  uint32 u32I = 0u;
+  char *pcParamsBuf = NULL;
+  void *pvToken = NULL;
+  int iRc = DM_OK;
+
+  if ((NULL == pcAction) || ('\0' == pcAction[0]))
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
+                          "missing action");
+    return;
+  }
+  if ((0 == strcmp(pcAction, "fill")) && (DM_TRUE == bf_mcp__act_fill_is_pwd(pstRoot)))
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 403, pstCtx->acRpcIDRaw, DM_PERM,
+                          "plaintext password fill blocked; use botflow_browser_autofill");
+    return;
+  }
+  if (0u == u32TmoMs)
+  {
+    u32TmoMs = 5000u;
+  }
+  if (u32TmoMs > 30000u)
+  {
+    u32TmoMs = 30000u;
+  }
+  iRc = bf_biz_tool_browser_check_ai_access(pstCtx->i64ProjID, BF_TOOL_BOP_CDP);
+  if ((DM_OK == iRc) && (NULL != pcUrl) && ('\0' != pcUrl[0]))
+  {
+    iRc = bf_biz_tool_browser_acl_check(pstCtx->i64ProjID, pcUrl);
+  }
+  if (DM_OK != iRc)
+  {
+    int iHttp = ((BF_TOOL_E_ACL_DENIED == iRc) || (BF_TOOL_E_BROWSER_LOCKED == iRc) ||
+                 (BF_TOOL_E_TAKEOVER_ACTIVE == iRc) || (DM_PERM == iRc))
+                    ? 403
+                    : bf_mcp__http_status_for_err(iRc);
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, iHttp, pstCtx->acRpcIDRaw, iRc, bf_errno_name(iRc));
+    return;
+  }
+  if (NULL == g_stMcpSrv.stOpt.pfBrowserAct)
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 503, pstCtx->acRpcIDRaw, DM_LINK_ERR_STATE,
+                          "desktop browser host not connected (shell offline)");
+    return;
+  }
+  for (u32I = 0u; u32I < BF_MCP_CDP_WAIT_MAX; u32I++)
+  {
+    if (DM_TRUE != g_astMcpCdpWaits[u32I].bUsed)
+    {
+      u32SlotIdx = u32I;
+      break;
+    }
+  }
+  if (u32SlotIdx >= BF_MCP_CDP_WAIT_MAX)
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 429, pstCtx->acRpcIDRaw, DM_BUSY,
+                          "too many pending browser act requests");
+    return;
+  }
+  g_u32McpCdpGen = (g_u32McpCdpGen + 1u) & 0x00FFFFFFu;
+  if (0u == g_u32McpCdpGen)
+  {
+    g_u32McpCdpGen = 1u;
+  }
+  u32MyGen = g_u32McpCdpGen;
+  memset(&g_astMcpCdpWaits[u32SlotIdx], 0, sizeof(g_astMcpCdpWaits[u32SlotIdx]));
+  g_astMcpCdpWaits[u32SlotIdx].bUsed = DM_TRUE;
+  g_astMcpCdpWaits[u32SlotIdx].u32Gen = u32MyGen;
+  g_astMcpCdpWaits[u32SlotIdx].u64ConnID = pstCtx->u64ConnID;
+  g_astMcpCdpWaits[u32SlotIdx].i64ProjID = pstCtx->i64ProjID;
+  g_astMcpCdpWaits[u32SlotIdx].i64BotID = pstCtx->i64BotID;
+  g_astMcpCdpWaits[u32SlotIdx].u64StartMonoMs = pstCtx->u64StartMonoMs;
+  bf_str_copy(g_astMcpCdpWaits[u32SlotIdx].acMethod, sizeof(g_astMcpCdpWaits[u32SlotIdx].acMethod),
+              pcAction);
+  bf_str_copy(g_astMcpCdpWaits[u32SlotIdx].acRpcIDRaw,
+              sizeof(g_astMcpCdpWaits[u32SlotIdx].acRpcIDRaw), pstCtx->acRpcIDRaw);
+  pvToken = (void *)(uintptr_t)((u32MyGen << 8u) | (u32SlotIdx & 0xFFu));
+
+  pcParamsBuf = bf_mcp__act_build_params_json(pstCtx, pstRoot);
+  iRc =
+      g_stMcpSrv.stOpt.pfBrowserAct(pstCtx->i64ProjID, pstCtx->i64BotID, pcAction, pcUrl, pcPeerID,
+                                    pcTabID, (NULL != pcParamsBuf) ? pcParamsBuf : "{}", u32TmoMs,
+                                    bf_mcp__on_cdp_done, pvToken, g_stMcpSrv.stOpt.pvUser);
   if (NULL != pcParamsBuf)
   {
     dm_free_tag(pcParamsBuf);

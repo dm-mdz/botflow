@@ -22,6 +22,23 @@
 
 #define BF_USAGE_MS_PER_DAY 86400000LL
 
+static bf_sync_ref_resolver_vtbl_st g_stUsageRefRes;
+static bool_t g_bUsageRefResSet = DM_FALSE;
+
+void bf_svc_usage_set_ref_resolver(dm_in const bf_sync_ref_resolver_vtbl_st *pstVtbl)
+{
+  if (NULL != pstVtbl)
+  {
+    g_stUsageRefRes = *pstVtbl;
+    g_bUsageRefResSet = DM_TRUE;
+  }
+  else
+  {
+    memset(&g_stUsageRefRes, 0, sizeof(g_stUsageRefRes));
+    g_bUsageRefResSet = DM_FALSE;
+  }
+}
+
 /* 纯整数 UTC 周期起始毫秒（daily=当日 00:00 UTC，monthly=当月 1 日 00:00 UTC，0 OS 依赖） */
 int64 usage__period_start_ms(dm_in const char *pcPeriod, dm_in int64 i64NowMs)
 {
@@ -519,56 +536,34 @@ static bool_t usage_sync__sb_kv_f64(dm_io char **ppcBuf, dm_io size_t *puLen, dm
              : DM_FALSE;
 }
 
-static bool_t usage_sync__table_exists_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable)
+static bool_t usage_sync__ref_ready_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind)
 {
-  dm_stmt_st *pstS = NULL;
-  bool_t bExists = DM_FALSE;
-
-  if ((NULL == pstDb) || (NULL == pcTable) || ('\0' == pcTable[0]))
+  if ((DM_FALSE == g_bUsageRefResSet) || (NULL == g_stUsageRefRes.pfTableReadyDb) ||
+      (NULL == pstDb))
   {
     return DM_FALSE;
   }
-  if (DM_OK ==
-      dm_db_prep(pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1;", &pstS))
-  {
-    (void)dm_db_bind_text(pstS, 1, pcTable, -1);
-    bExists = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
-    dm_db_finalize(pstS);
-  }
-  return bExists;
+  return g_stUsageRefRes.pfTableReadyDb(pstDb, eKind);
 }
 
-static bool_t usage_sync__uid_by_id_db(dm_in dm_db_st *pstDb, dm_in const char *pcSql,
-                                       dm_in int64 i64ID, dm_out char *pcOut, dm_in size_t uCap)
+static bool_t usage_sync__ref_uid_by_id_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                           dm_in int64 i64ID, dm_out char *pcOut, dm_in size_t uCap)
 {
-  dm_stmt_st *pstS = NULL;
-  bool_t bFound = DM_FALSE;
-
-  if ((NULL == pstDb) || (NULL == pcSql) || (i64ID <= 0) || (NULL == pcOut) || (0u == uCap))
+  if ((NULL != pcOut) && (uCap > 0u))
+  {
+    pcOut[0] = '\0';
+  }
+  if ((DM_FALSE == g_bUsageRefResSet) || (NULL == g_stUsageRefRes.pfUidByIdDb) || (NULL == pstDb) ||
+      (i64ID <= 0) || (NULL == pcOut) || (0u == uCap))
   {
     return DM_FALSE;
   }
-  pcOut[0] = '\0';
-  if (DM_OK == dm_db_prep(pstDb, pcSql, &pstS))
-  {
-    (void)dm_db_bind_int64(pstS, 1, i64ID);
-    if (DM_DB_ROW == dm_db_step(pstS))
-    {
-      const char *pcU = dm_db_col_text(pstS, 0);
-      if ((NULL != pcU) && ('\0' != pcU[0]))
-      {
-        bf_str_copy(pcOut, uCap, pcU);
-        bFound = DM_TRUE;
-      }
-    }
-    dm_db_finalize(pstS);
-  }
-  return bFound;
+  return g_stUsageRefRes.pfUidByIdDb(pstDb, eKind, i64ID, pcOut, uCap);
 }
 
-static int64 usage_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable,
-                                     dm_in const char *pcSelSql, dm_in const char *pcUid,
-                                     dm_in int64 i64RawID, dm_out bool_t *pbMappedOut)
+static int64 usage_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                     dm_in const char *pcUid, dm_in int64 i64RawID,
+                                     dm_out bool_t *pbMappedOut)
 {
   if (NULL != pbMappedOut)
   {
@@ -576,16 +571,10 @@ static int64 usage_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in const char *pc
   }
   if ((NULL != pcUid) && ('\0' != pcUid[0]))
   {
-    dm_stmt_st *pstS = NULL;
     int64 i64Local = 0;
-    if (DM_OK == dm_db_prep(pstDb, pcSelSql, &pstS))
+    if ((DM_TRUE == g_bUsageRefResSet) && (NULL != g_stUsageRefRes.pfIdByUidDb) && (NULL != pstDb))
     {
-      (void)dm_db_bind_text(pstS, 1, pcUid, -1);
-      if (DM_DB_ROW == dm_db_step(pstS))
-      {
-        i64Local = dm_db_col_int64(pstS, 0);
-      }
-      dm_db_finalize(pstS);
+      (void)g_stUsageRefRes.pfIdByUidDb(pstDb, eKind, pcUid, &i64Local);
     }
     if ((i64Local <= 0) && (NULL != pbMappedOut))
     {
@@ -597,7 +586,7 @@ static int64 usage_sync__remap_fk_db(dm_in dm_db_st *pstDb, dm_in const char *pc
   {
     return 0;
   }
-  if (DM_TRUE == usage_sync__table_exists_db(pstDb, pcTable))
+  if (DM_TRUE == usage_sync__ref_ready_db(pstDb, eKind))
   {
     if (NULL != pbMappedOut)
     {
@@ -644,14 +633,14 @@ int usage_sync_usage_serialize_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
     dm_db_finalize(pstS);
     return (DM_OK == iRc) ? DM_NOT_FOUND : iRc;
   }
-  (void)usage_sync__uid_by_id_db(pstDb, "SELECT proj_uid FROM chat_proj WHERE id=?1;",
-                                 dm_db_col_int64(pstS, 2), acProjUid, sizeof(acProjUid));
-  (void)usage_sync__uid_by_id_db(pstDb, "SELECT conv_uid FROM chat_conv WHERE id=?1;",
-                                 dm_db_col_int64(pstS, 3), acConvUid, sizeof(acConvUid));
-  (void)usage_sync__uid_by_id_db(pstDb, "SELECT bot_uid FROM chat_bot WHERE id=?1;",
-                                 dm_db_col_int64(pstS, 4), acBotUid, sizeof(acBotUid));
-  (void)usage_sync__uid_by_id_db(pstDb, "SELECT task_uid FROM task_item WHERE id=?1;",
-                                 dm_db_col_int64(pstS, 5), acTaskUid, sizeof(acTaskUid));
+  (void)usage_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_PROJ, dm_db_col_int64(pstS, 2), acProjUid,
+                                     sizeof(acProjUid));
+  (void)usage_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_CONV, dm_db_col_int64(pstS, 3), acConvUid,
+                                     sizeof(acConvUid));
+  (void)usage_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_BOT, dm_db_col_int64(pstS, 4), acBotUid,
+                                     sizeof(acBotUid));
+  (void)usage_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_TASK, dm_db_col_int64(pstS, 5), acTaskUid,
+                                     sizeof(acTaskUid));
   pcBuf = (char *)dm_malloc_tag(uCap, DM_MEM_TAG_SCENARIO);
   if (NULL == pcBuf)
   {
@@ -761,20 +750,16 @@ int usage_sync_usage_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   if (DM_OK == iRc)
   {
     int64 i64ProjID =
-        usage_sync__remap_fk_db(pstDb, "chat_proj", "SELECT id FROM chat_proj WHERE proj_uid=?1;",
-                                dm_json_str(pstR, "/proj_uid", ""),
+        usage_sync__remap_fk_db(pstDb, BF_SYNC_REF_PROJ, dm_json_str(pstR, "/proj_uid", ""),
                                 usage__clamp_nonneg(dm_json_int(pstR, "/proj_id", 0)), NULL);
     int64 i64ConvID =
-        usage_sync__remap_fk_db(pstDb, "chat_conv", "SELECT id FROM chat_conv WHERE conv_uid=?1;",
-                                dm_json_str(pstR, "/conv_uid", ""),
+        usage_sync__remap_fk_db(pstDb, BF_SYNC_REF_CONV, dm_json_str(pstR, "/conv_uid", ""),
                                 usage__clamp_nonneg(dm_json_int(pstR, "/conv_id", 0)), NULL);
     int64 i64BotID =
-        usage_sync__remap_fk_db(pstDb, "chat_bot", "SELECT id FROM chat_bot WHERE bot_uid=?1;",
-                                dm_json_str(pstR, "/bot_uid", ""),
+        usage_sync__remap_fk_db(pstDb, BF_SYNC_REF_BOT, dm_json_str(pstR, "/bot_uid", ""),
                                 usage__clamp_nonneg(dm_json_int(pstR, "/bot_id", 0)), NULL);
     int64 i64TaskID =
-        usage_sync__remap_fk_db(pstDb, "task_item", "SELECT id FROM task_item WHERE task_uid=?1;",
-                                dm_json_str(pstR, "/task_uid", ""),
+        usage_sync__remap_fk_db(pstDb, BF_SYNC_REF_TASK, dm_json_str(pstR, "/task_uid", ""),
                                 usage__clamp_nonneg(dm_json_int(pstR, "/task_id", 0)), NULL);
     (void)dm_db_bind_int64(pstS, 1, usage__clamp_nonneg(dm_json_int(pstR, "/turn_id", 0)));
     (void)dm_db_bind_text(pstS, 2, pcTurnUid, -1);
@@ -997,8 +982,8 @@ int usage_sync_budget_serialize_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
     char acProjUid[96] = "";
     if ((0 == strcmp(acScope, "project")) && (i64Sid > 0))
     {
-      (void)usage_sync__uid_by_id_db(pstDb, "SELECT proj_uid FROM chat_proj WHERE id=?1;", i64Sid,
-                                     acProjUid, sizeof(acProjUid));
+      (void)usage_sync__ref_uid_by_id_db(pstDb, BF_SYNC_REF_PROJ, i64Sid, acProjUid,
+                                         sizeof(acProjUid));
     }
     pcBuf[0] = '\0';
     bOk = (usage_sync__sb_append(&pcBuf, &uLen, &uCap, "{", 1u) &&
@@ -1071,8 +1056,7 @@ int usage_sync_budget_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
   {
     bool_t bMapped = DM_TRUE;
     i64Sid =
-        usage_sync__remap_fk_db(pstDb, "chat_proj", "SELECT id FROM chat_proj WHERE proj_uid=?1;",
-                                dm_json_str(pstR, "/proj_uid", ""),
+        usage_sync__remap_fk_db(pstDb, BF_SYNC_REF_PROJ, dm_json_str(pstR, "/proj_uid", ""),
                                 usage__clamp_nonneg(dm_json_int(pstR, "/scope_id", 0)), &bMapped);
     if ((DM_FALSE == bMapped) || (i64Sid <= 0))
     {
@@ -1140,6 +1124,7 @@ void usage_sync__notify_budget(dm_in const char *pcScopeType, dm_in int64 i64Sco
 
 typedef struct usage_budget_reload_job
 {
+  uint32 u32Epoch;
   int64 i64NowMs;
   uint32 u32Count;
   bf_usage_budget_slot_st astSlots[BF_USAGE_BUDGET_MAX];
@@ -1188,7 +1173,7 @@ static void usage_sync__reload_budgets_done(dm_in int iRc, dm_io void *pvUser)
 {
   usage_budget_reload_job_st *pstJ = (usage_budget_reload_job_st *)pvUser;
 
-  if ((DM_OK == iRc) && (DM_TRUE == usage__is_inited()))
+  if ((DM_OK == iRc) && (DM_TRUE == usage__is_inited()) && (pstJ->u32Epoch == usage__epoch_get()))
   {
     usage__budgets_replace_mem(pstJ->astSlots, pstJ->u32Count);
   }
@@ -1208,6 +1193,7 @@ void usage_sync_refresh_budgets_async(void)
   {
     return;
   }
+  pstJ->u32Epoch = usage__epoch_get();
   pstJ->i64NowMs = bf_now_utc_ms();
   if (DM_OK != dm_db_submit(usage_sync__reload_budgets_job, usage_sync__reload_budgets_done, pstJ))
   {

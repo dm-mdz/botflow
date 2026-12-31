@@ -94,14 +94,6 @@ static char *bf__rpc_extract_must_read_json(dm_in const dm_json_val_t *pstRoot)
   return stArr.pcBuf;
 }
 
-static bool_t bf__rpc_sess_is_remote_dev(dm_in const char *pcDev)
-{
-  return ((NULL != pcDev) && ('\0' != pcDev[0]) && (0 != strcmp(pcDev, "local")) &&
-          (0 != strcmp(pcDev, g_stLocalRpc.acLocalDeviceID)))
-             ? DM_TRUE
-             : DM_FALSE;
-}
-
 static int bf__rpc_fwd_handoff_remote(dm_in const char *pcExecDev,
                                       dm_in const bf_chat_handoff_trigger_in_st *pstIn,
                                       dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
@@ -274,7 +266,7 @@ static int bf__rpc_h_chat_handoff_trigger(dm_in uint32 u32Role, dm_in const dm_j
     {
       bf_str_copy(acExecDev, sizeof(acExecDev), dm_json_str(pstRoot, "/exec_device_id", ""));
     }
-    if (DM_TRUE == bf__rpc_sess_is_remote_dev(acExecDev))
+    if (DM_TRUE == bf__rpc_is_remote_dev(acExecDev))
     {
       iRc = bf__rpc_fwd_handoff_remote(acExecDev, &stIn, pfDone, pvUser);
       if (NULL != pcMustReadJson)
@@ -310,30 +302,12 @@ static int bf__rpc_h_chat_handoff_trigger(dm_in uint32 u32Role, dm_in const dm_j
   return iRc;
 }
 
-static void bf__rpc_on_session_new_rc(dm_in int iRc, dm_io void *pvUser)
-{
-  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
-  if (NULL == pstW)
-  {
-    return;
-  }
-  if (DM_OK == iRc)
-  {
-    bf__rpc_emit_ok(pstW->pfDone, pstW->pvUser);
-  }
-  else
-  {
-    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, iRc, NULL);
-  }
-  dm_free_tag(pstW);
-}
-
 static void bf__rpc_on_session_new_trigger(dm_in int iRc,
                                            dm_in const bf_chat_handoff_trigger_out_st *pstOut,
                                            dm_io void *pvUser)
 {
   (void)pstOut;
-  bf__rpc_on_session_new_rc(iRc, pvUser);
+  bf__rpc_on_simple_rc(iRc, pvUser);
 }
 
 static int bf__rpc_h_chat_session_new(dm_in const dm_json_val_t *pstRoot,
@@ -392,12 +366,12 @@ static int bf__rpc_h_chat_session_new(dm_in const dm_json_val_t *pstRoot,
   }
   else if ((NULL != pcActionId) && ('\0' != pcActionId[0]))
   {
-    iRc = bf_chat_session_new_ex(i64BotID, 0, bWriteHandoff, pcActionId, bf__rpc_on_session_new_rc,
-                                 pstW);
+    iRc =
+        bf_chat_session_new_ex(i64BotID, 0, bWriteHandoff, pcActionId, bf__rpc_on_simple_rc, pstW);
   }
   else
   {
-    iRc = bf_chat_session_new(i64BotID, 0, bWriteHandoff, bf__rpc_on_session_new_rc, pstW);
+    iRc = bf_chat_session_new(i64BotID, 0, bWriteHandoff, bf__rpc_on_simple_rc, pstW);
   }
   if (DM_OK != iRc)
   {

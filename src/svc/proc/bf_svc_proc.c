@@ -690,6 +690,8 @@ void bf_svc_proc_fini(void)
     pstS->u16Gen = u16Gen;
   }
 
+  /* BF-836 GAP-PROC-2/3: drain async proc_pids.json persist work & close timer before return */
+  bf__proc_pids_persist_drain();
   {
     char acPath[BF__PROC_PATH_CAP];
     if (DM_OK == bf__proc_pids_path(acPath, sizeof(acPath)))
@@ -698,6 +700,10 @@ void bf_svc_proc_fini(void)
     }
   }
   bf__proc_timer_sync();
+  for (u32Idx = 0u; (u32Idx < 16u) && (BF__TIMER_ST_CLOSING == g_stProcMgr.u8TimerState); u32Idx++)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+  }
   g_stProcMgr.pfOnChange = NULL;
   g_stProcMgr.pvUser = NULL;
   memset(g_stProcMgr.acDataDir, 0, sizeof(g_stProcMgr.acDataDir));

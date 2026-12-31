@@ -170,6 +170,30 @@
       "status": "active",
       "issue": "BF-695",
       "note": "Wired via M5 sched_schedule in bf_task_stall_ensure_armed (60s PRIMARY_ONLY, re-armed cleanly on promotion via bf_task_sched_reload_primary)"
+    },
+    {
+      "task_key": "remote.watchdog",
+      "description": "Afar_C remote desktop ticket TTL (60s) & sidecar idle reap (30s/180s) watchdog tick (1s LOCAL_ONLY)",
+      "period_ms": 1000,
+      "scope": "LOCAL_ONLY",
+      "register_file": "src/svc/remote/bf_svc_remote_mgr.c",
+      "register_func": "bf_svc_remote_init",
+      "callback_func": "bf_svc_remote_on_tick",
+      "status": "active",
+      "issue": "BF-652",
+      "note": "Wired via M5 sched_schedule in bf_svc_remote_init (1s LOCAL_ONLY)"
+    },
+    {
+      "task_key": "usage.quota.patrol",
+      "description": "BF-866 single 10-minute vendor quota patrol for ready/authed CLIs with 9m freshness skip (600s LOCAL_ONLY, unref-allowed)",
+      "period_ms": 600000,
+      "scope": "LOCAL_ONLY",
+      "register_file": "src/svc/usage/bf_svc_quota_patrol.c",
+      "register_func": "usage_quota_patrol_start",
+      "callback_func": "usage_quota_patrol_on_tick",
+      "status": "active",
+      "issue": "BF-866",
+      "note": "Wired via M5 sched_schedule in usage_quota_patrol_start (15s boot delay, 600s repeat, bUnrefAllowed=DM_TRUE)"
     }
   ]
 }

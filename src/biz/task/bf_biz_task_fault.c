@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "biz.task.fault"
 
 #include "bf_biz_task_priv.h"
+#include "biz/chat/bf_biz_chat.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "common/bf_dfx_log.h"
 
@@ -745,6 +746,16 @@ int bf_task_on_bot_error_state(dm_in int64 i64BotID, dm_in const char *pcErrorSu
   return iRc;
 }
 
+static bool_t bf__task_pres_is_busy(dm_in bf_bot_presence_state_et eSt)
+{
+  return ((BF_BOT_ST_QUEUED == eSt) || (BF_BOT_ST_STARTING == eSt) ||
+          (BF_BOT_ST_STREAMING == eSt) || (BF_BOT_ST_CANCELLING == eSt) ||
+          (BF_BOT_ST_THINKING == eSt) || (BF_BOT_ST_TOOL_CALLING == eSt) ||
+          (BF_BOT_ST_WAITING_USER == eSt))
+             ? DM_TRUE
+             : DM_FALSE;
+}
+
 void bf_task_on_push_state_change(dm_in int64 i64BotID, dm_in bf_bot_presence_state_et eOldState,
                                   dm_in bf_bot_presence_state_et eNewState,
                                   dm_in const char *pcErrorSummary, dm_io void *pvUser)
@@ -753,5 +764,9 @@ void bf_task_on_push_state_change(dm_in int64 i64BotID, dm_in bf_bot_presence_st
   if ((BF_BOT_ST_ERROR == eNewState) && (BF_BOT_ST_ERROR != eOldState))
   {
     (void)bf_task_on_bot_error_state(i64BotID, pcErrorSummary);
+  }
+  if (bf__task_pres_is_busy(eOldState) != bf__task_pres_is_busy(eNewState))
+  {
+    bf_chat_proj_utilization_on_bot_state_edge(i64BotID);
   }
 }

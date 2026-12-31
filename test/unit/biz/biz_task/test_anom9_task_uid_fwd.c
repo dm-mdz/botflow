@@ -14,7 +14,7 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/frame.h>
@@ -568,6 +568,10 @@ static int a9_primary_peer_tx(dm_in const char *pcPeerID, dm_in uint8 u8ChanID,
     (void)snprintf(acResp, sizeof(acResp),
                    "{\"ok\":true,\"id\":2836,\"reject_count\":2,\"status\":\"DOING\"}");
   }
+  else if (BF_RPC_TASK_SCHEDULE_DELETE == u32LinkID)
+  {
+    (void)snprintf(acResp, sizeof(acResp), "{\"ok\":true}");
+  }
   else
   {
     return DM_OK;
@@ -641,6 +645,30 @@ static void on_scan_done(dm_in int iRc, dm_io void *pvUser)
 {
   (void)pvUser;
   g_stEnv.iRc = iRc;
+  g_stEnv.iPending--;
+}
+
+static void on_sched_upsert_a9(dm_in int iRc, dm_in const bf_task_schedule_upsert_res_st *pstRes,
+                               dm_io void *pvUser)
+{
+  bf_task_schedule_upsert_res_st *pstOut = (bf_task_schedule_upsert_res_st *)pvUser;
+  g_stEnv.iRc = iRc;
+  if ((DM_OK == iRc) && (NULL != pstRes) && (NULL != pstOut))
+  {
+    *pstOut = *pstRes;
+  }
+  g_stEnv.iPending--;
+}
+
+static void on_sched_list_a9(dm_in int iRc, dm_in const bf_task_schedule_list_res_st *pstRes,
+                             dm_io void *pvUser)
+{
+  uint32 *pu32Cnt = (uint32 *)pvUser;
+  g_stEnv.iRc = iRc;
+  if ((DM_OK == iRc) && (NULL != pstRes) && (NULL != pu32Cnt))
+  {
+    *pu32Cnt = pstRes->u32Count;
+  }
   g_stEnv.iPending--;
 }
 
@@ -1095,6 +1123,94 @@ int main(void)
   ASSERT_TRUE(NULL != strstr(stWire.acLastBody, g_stEnv.acProj1UID));
   ASSERT_TRUE(NULL != strstr(stWire.acLastBody, "\"reason\":\"fix primary row\""));
   ASSERT_TRUE(NULL != strstr(acResp, "\"reject_count\":2"));
+
+  /* ==================== BF-904: 6158 & MCP botflow_task_schedule_delete 跨节点测试
+   * ==================== */
+  {
+    bf_task_schedule_upsert_req_st stSReq;
+    bf_task_schedule_upsert_res_st stSB;
+    bf_task_schedule_upsert_res_st stSC;
+    bf_task_schedule_upsert_res_st stSD;
+    bf_api_rpc_resp_st stResp;
+    char acRpcReq[256];
+    uint32 u32Cnt = 99u;
+
+    memset(&stSReq, 0, sizeof(stSReq));
+    stSReq.i64ProjID = g_stEnv.i64Proj1;
+    stSReq.i64BotID = g_stEnv.i64WorkerBotID;
+    stSReq.pcExpr = "every:60s";
+    stSReq.pcPrompt = "bf904 fwd sched B";
+    stSReq.bEnabled = DM_TRUE;
+
+    memset(&stSB, 0, sizeof(stSB));
+    g_stEnv.iPending = 1;
+    ASSERT_EQ(bf_task_schedule_upsert(&stSReq, on_sched_upsert_a9, &stSB), DM_OK);
+    wait_pending(&g_stEnv.iPending);
+    ASSERT_EQ(g_stEnv.iRc, DM_OK);
+
+    stSReq.pcPrompt = "bf904 fwd sched C";
+    memset(&stSC, 0, sizeof(stSC));
+    g_stEnv.iPending = 1;
+    ASSERT_EQ(bf_task_schedule_upsert(&stSReq, on_sched_upsert_a9, &stSC), DM_OK);
+    wait_pending(&g_stEnv.iPending);
+    ASSERT_EQ(g_stEnv.iRc, DM_OK);
+
+    /* Follower + Primary online: MCP delete by id -> forwards sched_uid+proj_uid & cleans local */
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":9044,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_task_schedule_delete\","
+                   "\"arguments\":{\"id\":%lld}}}",
+                   (long long)stSB.i64ID);
+    ASSERT_EQ(http_do_post(u16Port, acTokMgr, acReq, &iStatus, acResp, sizeof(acResp)), DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_EQ(stWire.u32TotalCalls, 4u);
+    ASSERT_EQ(stWire.u32LastLinkID, BF_RPC_TASK_SCHEDULE_DELETE);
+    ASSERT_TRUE(NULL != strstr(stWire.acLastBody, stSB.acSchedUID));
+    ASSERT_TRUE(NULL != strstr(stWire.acLastBody, g_stEnv.acProj1UID));
+
+    /* Follower + Primary online: RPC 6158 by sched_uid -> forwards & cleans local */
+    (void)snprintf(acRpcReq, sizeof(acRpcReq), "{\"sched_uid\":\"%s\"}", stSC.acSchedUID);
+    memset(&stResp, 0, sizeof(stResp));
+    ASSERT_EQ(bf_api_local_rpc_dispatch(DM_ROLE_UI, 0u, BF_RPC_TASK_SCHEDULE_DELETE, acRpcReq,
+                                        strlen(acRpcReq), &stResp),
+              DM_OK);
+    ASSERT_EQ(stResp.iCode, DM_OK);
+    bf_api_local_rpc_resp_free(&stResp);
+    ASSERT_EQ(stWire.u32TotalCalls, 5u);
+    ASSERT_EQ(stWire.u32LastLinkID, BF_RPC_TASK_SCHEDULE_DELETE);
+    ASSERT_TRUE(NULL != strstr(stWire.acLastBody, stSC.acSchedUID));
+    ASSERT_TRUE(NULL != strstr(stWire.acLastBody, g_stEnv.acProj1UID));
+
+    g_stEnv.iPending = 1;
+    ASSERT_EQ(bf_task_schedule_list(g_stEnv.i64Proj1, 0, on_sched_list_a9, &u32Cnt), DM_OK);
+    wait_pending(&g_stEnv.iPending);
+    ASSERT_EQ(u32Cnt, 0u);
+
+    /* Follower + Primary offline: MCP delete by sched_uid falls back to local tombstone delete */
+    sync_peer_set_authed("dev_primary_a9", DM_FALSE);
+    stSReq.pcPrompt = "bf904 offline fallback D";
+    memset(&stSD, 0, sizeof(stSD));
+    g_stEnv.iPending = 1;
+    ASSERT_EQ(bf_task_schedule_upsert(&stSReq, on_sched_upsert_a9, &stSD), DM_OK);
+    wait_pending(&g_stEnv.iPending);
+    ASSERT_EQ(g_stEnv.iRc, DM_OK);
+
+    g_stEnv.u64FakeMonoMs += 2000ull;
+    (void)snprintf(acReq, sizeof(acReq),
+                   "{\"jsonrpc\":\"2.0\",\"id\":9045,\"method\":\"tools/call\","
+                   "\"params\":{\"name\":\"botflow_task_schedule_delete\","
+                   "\"arguments\":{\"sched_uid\":\"%s\"}}}",
+                   stSD.acSchedUID);
+    ASSERT_EQ(http_do_post(u16Port, acTokMgr, acReq, &iStatus, acResp, sizeof(acResp)), DM_OK);
+    ASSERT_EQ(iStatus, 200);
+    ASSERT_EQ(stWire.u32TotalCalls, 5u);
+
+    g_stEnv.iPending = 1;
+    ASSERT_EQ(bf_task_schedule_list(g_stEnv.i64Proj1, 0, on_sched_list_a9, &u32Cnt), DM_OK);
+    wait_pending(&g_stEnv.iPending);
+    ASSERT_EQ(u32Cnt, 0u);
+  }
 
   /* 清理与 0 内存泄漏断言 */
   bf_svc_sync_transport_stop();

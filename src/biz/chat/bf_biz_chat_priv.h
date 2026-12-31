@@ -53,10 +53,15 @@ typedef struct bf_chat_rt_snap
   bool_t bDevSnapTruncated;
   uint32 u32DevCount;
   bool_t bHasLiveTurnSnap;
+  bool_t bHasRemoteLiveSnap;
+  bool_t bRemoteLiveSnapTruncated;
   bool_t bHasSteerHook;
   bool_t bHasInterruptHook;
   uint32 u32LiveTurnCount;
+  uint32 u32RemoteLiveTurnCount;
   int64 ai64LiveTurnIDs[32];
+  int64 ai64RemoteLiveTurnIDs[32];
+  int64 i64TargetTurnStartedMs;
   bf_chat_bot_snap_ent_st astBots[BF_CHAT_BOT_CACHE_MAX];
   bf_chat_dev_snap_ent_st astDevs[BF_CHAT_DEV_SNAP_MAX];
 } bf_chat_rt_snap_st;
@@ -218,6 +223,8 @@ void bf_chat__resume_collect_candidates_db(dm_in dm_db_st *pstDb, dm_in const ch
 int bf_chat__db_has_active_turn_reap(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
                                      dm_in const bf_chat_rt_snap_st *pstSnap, dm_in int64 i64NowMs,
                                      dm_out int64 *pi64ActiveTurnID);
+void bf_chat__db_settle_reaped_turn_stream(dm_in dm_db_st *pstDb, dm_in int64 i64TurnID,
+                                           dm_in const char *pcStatus, dm_in int64 i64NowMs);
 int bf_chat__db_resolve_group_targets(dm_in dm_db_st *pstDb, dm_in const char *pcKind,
                                       dm_in int64 i64ConvID, dm_in int64 i64SenderBotID,
                                       dm_in const char *pcBodyText,
@@ -281,6 +288,7 @@ typedef struct bf_chat_finish_push_meta
   int64 i64ReplySeq;
   int64 i64BotID;
   int64 i64ReplyToMsgID;
+  int64 i64ReplacedMsgID;
   int64 i64TurnID;
   const char *pcTurnUid;
   int64 i64CreatedMs;
@@ -317,8 +325,9 @@ void bf_chat__timeline_extract_err(dm_in const char *pcStatus, dm_in const char 
 void bf_chat__timeline_emit_turn_finish_stream(
     dm_in int64 i64ConvID, dm_in int64 i64BotID, dm_in int64 i64TurnID,
     dm_in const char *pcTurnUidOpt, dm_in int64 i64ReplyMsgID, dm_in int64 i64ReplySeq,
-    dm_in int64 i64FinishedAtMs, dm_in int64 i64ThinkingMs, dm_in const char *pcStatus,
-    dm_in const char *pcReplyText, dm_in const bf_chat_finish_usage_parsed_st *pstU);
+    dm_in int64 i64ReplacedMsgID, dm_in int64 i64FinishedAtMs, dm_in int64 i64ThinkingMs,
+    dm_in const char *pcStatus, dm_in const char *pcReplyText,
+    dm_in const bf_chat_finish_usage_parsed_st *pstU);
 
 /* BF-639 P0-12: Primary Per-Bot Actor Mailbox（全集群单 Bot 串行入站与唤醒队列合并） */
 typedef enum bf_chat_mb_intent
@@ -383,6 +392,9 @@ int bf_chat_mailbox_admit_db(dm_in dm_db_st *pstDb, dm_in const bf_chat_rt_snap_
                              dm_in bf_chat_mb_intent_en eIntent,
                              dm_in const char *pcTargetTurnUidOpt, dm_in int64 i64NowMs,
                              dm_out bf_chat_mb_admit_out_st *pstOut);
+bool_t bf_chat__db_target_turn_superseded(dm_in dm_db_st *pstDb,
+                                          dm_in const bf_chat_rt_snap_st *pstSnap,
+                                          dm_in int64 i64ConvID, dm_in const char *pcTargetTurnUid);
 int bf_chat_msg_continue_ex(dm_in int64 i64ConvID, dm_in int64 i64BotID,
                             dm_in const char *pcTargetTurnUidOpt, dm_in bf_chat_dispatch_cb pfDone,
                             dm_io void *pvUser);
@@ -418,6 +430,11 @@ int bf_chat__db_find_bot_queued_conv_for_bot(dm_in dm_db_st *pstDb, dm_in int64 
                                              dm_in bool_t bIncludeUnread,
                                              dm_out int64 *pi64ConvIDOut,
                                              dm_out int64 *pi64ProjIDOut);
+bool_t bf_chat__db_find_dm_human_queued_conv(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
+                                             dm_out int64 *pi64ConvIDOut,
+                                             dm_out int64 *pi64ProjIDOut);
+int bf_chat__db_count_conv_queued(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                  dm_out int64 *pi64CntOut);
 
 /* 内部动态缓冲区（复用 common/bf_jbuf.h DM SLUB 账本） */
 typedef bf_jbuf_st bf_chat_strbuf_st;
@@ -717,7 +734,10 @@ int bf_chat__db_append_fed_msg_ids(dm_in dm_db_st *pstDb, dm_in int64 i64TurnID,
 bool_t bf_chat__db_turn_is_steerable(dm_in dm_db_st *pstDb, dm_in int64 i64TurnID,
                                      dm_in int64 i64BotBindEpoch);
 void bf_chat__requeue_failed_steer(dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                   dm_in int64 i64SteerTurnID, dm_in int iSteerRc,
                                    dm_in const int64 *pi64MsgIDs, dm_in uint32 u32Count);
+void bf_chat__handle_interrupt_send_fail(dm_in int iIntRc, dm_in int64 i64TurnID,
+                                         dm_in int64 i64BotID, dm_in int64 i64ConvID);
 
 /* 派发共享 DB 助手（bf_biz_chat_dispatch.c，供 queue.c 与 dispatch.c 共用） */
 bool_t bf_chat__db_is_first_session_turn(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
@@ -798,5 +818,104 @@ int bf_chat__db_insert_system_msg_ex(dm_in dm_db_st *pstDb,
 int bf_chat__index_attach_json_checked_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID,
                                           dm_in int64 i64BotID, dm_in int64 i64ConvID,
                                           dm_in const char *pcAttachmentsJson);
+
+/* BF-846: 会话消息序号时序受约束解析、原子双遍平移与启动幂等自愈（bf_biz_chat_seq.c） */
+int bf_chat__sync_resolve_msg_seq_db(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                     dm_in const char *pcUid, dm_in int64 i64WantSeq,
+                                     dm_in int64 i64CreatedMs, dm_out int64 *pi64SeqOut,
+                                     dm_out bool_t *pbShiftedOut);
+int bf_chat__repair_inverted_conv_seq_init(dm_in dm_db_st *pstDb);
+
+/* BF-1104 / BF-1106: 重启唤醒持久化续跑与空闲边界无感自动换班（bf_biz_chat_wake_replay.c） */
+#define BF_WAKE_REPLAY_MAX_BOOT 16u
+#define BF_WAKE_INTENT_TTL_MS 1800000LL
+#define BF_WAKE_INTENT_MAX_RETRIES 2u
+
+typedef struct bf_chat_wake_intent_in
+{
+  const char *pcIntentUidOpt;
+  int64 i64ConvID;
+  int64 i64BotID;
+  const char *pcKind;
+  const char *pcPayloadHashOpt;
+  int64 i64TaskID;
+  int64 i64NowMs;
+  int64 i64TtlMsOpt;
+  uint32 u32MaxRetriesOpt;
+} bf_chat_wake_intent_in_st;
+
+typedef struct bf_chat_wake_replay_cand
+{
+  int64 i64ConvID;
+  int64 i64BotID;
+  int64 i64TaskID;
+  int64 i64MsgID;
+  char acIntentUid[96];
+  char acBotUID[BF_CHAT_UID_CAP];
+  char acConvUID[BF_CHAT_UID_CAP];
+  char acExecDeviceID[BF_CHAT_DEV_CAP];
+  char acKind[32];
+  char acFedIdsJson[256];
+} bf_chat_wake_replay_cand_st;
+
+typedef struct bf_chat_handoff_idle_ev
+{
+  int64 i64BotID;
+  int64 i64ConvID;
+  uint32 u32ContextPct;
+  uint32 u32CompactCount;
+  uint64 u64UsedTokens;
+  uint64 u64ContextWindow;
+  uint32 u32RedPctStreak;
+  bool_t bForceEval;
+  char acReason[48];
+  char acOldSessID[128];
+} bf_chat_handoff_idle_ev_st;
+
+void bf_chat__wake_replay_reset_mem(void);
+int bf_chat__wake_intent_ensure_table_db(dm_in dm_db_st *pstDb);
+int bf_chat__wake_intent_record_db(dm_in dm_db_st *pstDb,
+                                   dm_in const bf_chat_wake_intent_in_st *pstIn);
+void bf_chat__wake_intent_ack_db(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                 dm_in int64 i64BotID);
+void bf_chat__wake_intent_on_admit_db(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                      dm_in int64 i64BotID, dm_in bf_chat_mb_intent_en eIntent,
+                                      dm_in bf_chat_mb_action_en eAct);
+bool_t bf_chat__wake_replay_task_is_terminal_db(dm_in dm_db_st *pstDb, dm_in int64 i64TaskID);
+uint32 bf_chat__wake_replay_collect_db(dm_in dm_db_st *pstDb, dm_in int64 i64NowMs,
+                                       dm_out bf_chat_wake_replay_cand_st *pastOut,
+                                       dm_in uint32 u32Cap);
+bool_t bf_chat__wake_replay_claim_db(dm_in dm_db_st *pstDb, dm_in const char *pcIntentUid,
+                                     dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                     dm_in int64 i64NowMs);
+bool_t bf_chat__handoff_db_can_auto_idle(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
+                                         dm_in int64 i64ConvID);
+void bf_chat__handoff_on_idle_settled(dm_in int64 i64BotID, dm_in int64 i64ConvID);
+void bf_chat__handoff_on_boundary_ev(dm_in const bf_chat_handoff_idle_ev_st *pstEv);
+void bf_chat__handoff_sync_metrics(dm_in int64 i64BotID, dm_in int64 i64ConvID, dm_in uint32 u32Pct,
+                                   dm_in uint32 u32CompactCnt, dm_in uint32 u32RedStreak);
+void bf_chat__handoff_trigger_idle_eval(dm_in int64 i64BotID, dm_in int64 i64ConvID,
+                                        dm_in uint64 u64UsedTok, dm_in uint64 u64CtxWin,
+                                        dm_in const char *pcReasonOpt);
+
+/* BF-1170 Option A: 瞬态错误后有界跨会话唤醒重放（<=2次, 5s/15s 单次 sched 定时器） */
+typedef struct bf_chat_wake_err_retry_req
+{
+  int64 i64BotID;
+  int64 i64ConvID;
+  int64 i64ErroredConvID;
+  uint32 u32Attempt;
+  char acIntentUid[96];
+} bf_chat_wake_err_retry_req_st;
+
+bool_t bf_chat__is_transient_turn_error(dm_in const char *pcErrText);
+bool_t bf_chat__wake_err_find_pending_db(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
+                                         dm_in int64 i64ErroredConvID, dm_in int64 i64NowMs,
+                                         dm_out bf_chat_wake_err_retry_req_st *pstOut);
+void bf_chat__wake_err_retry_arm(dm_in const bf_chat_wake_err_retry_req_st *pstReq);
+void bf_chat__wake_err_retry_cancel(dm_in int64 i64BotID);
+void bf_chat__wake_err_retry_reset_bot(dm_in int64 i64BotID);
+void bf_chat__wake_err_retry_cancel_all(void);
+void bf_chat__wake_err_retry_set_backoff_ms(dm_in uint32 u32FirstMs, dm_in uint32 u32SecondMs);
 
 #endif /* BF_BIZ_CHAT_PRIV_H */

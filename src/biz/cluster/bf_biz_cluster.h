@@ -341,6 +341,22 @@ typedef int (*bf_cluster_bot_commit_switch_fn)(dm_in int64 i64BotID,
                                                dm_in bool_t bHasExpectedEpoch,
                                                dm_in int64 i64ExpectedEpoch,
                                                dm_out int64 *pi64NewEpoch, dm_io void *pvUser);
+typedef void (*bf_cluster_bot_commit_done_fn)(dm_in int iRc, dm_in int64 i64NewEpoch,
+                                              dm_io void *pvUser);
+typedef int (*bf_cluster_bot_commit_switch_async_fn)(dm_in int64 i64BotID,
+                                                     dm_in const char *pcTargetDevID,
+                                                     dm_in bool_t bHasExpectedEpoch,
+                                                     dm_in int64 i64ExpectedEpoch,
+                                                     dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                                     dm_io void *pvDoneUser, dm_io void *pvUser);
+typedef int (*bf_cluster_bot_mirror_commit_fn)(dm_in int64 i64BotID,
+                                               dm_in const char *pcTargetDevID,
+                                               dm_in int64 i64BindEpoch,
+                                               dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                               dm_io void *pvDoneUser, dm_io void *pvUser);
+typedef void (*bf_cluster_sync_flush_done_fn)(dm_in int iRc, dm_io void *pvUser);
+typedef int (*bf_cluster_sync_flush_all_fn)(dm_in bf_cluster_sync_flush_done_fn pfDone,
+                                            dm_io void *pvDoneUser, dm_io void *pvUser);
 typedef int (*bf_cluster_bot_wake_queued_fn)(dm_in int64 i64BotID, dm_out uint32 *pu32Dispatched,
                                              dm_io void *pvUser);
 typedef int (*bf_cluster_turn_cancel_fn)(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
@@ -377,6 +393,9 @@ typedef struct bf_biz_cluster_opt
   bf_cluster_role_et eInitialRole;
   bf_cluster_bot_get_fn pfBotGetInfo;
   bf_cluster_bot_commit_switch_fn pfBotCommitSwitch;
+  bf_cluster_bot_commit_switch_async_fn pfBotCommitSwitchAsync;
+  bf_cluster_bot_mirror_commit_fn pfBotMirrorCommit;
+  bf_cluster_sync_flush_all_fn pfFlushSyncAll;
   bf_cluster_bot_wake_queued_fn pfBotWakeQueued;
   bf_cluster_turn_cancel_fn pfTurnCancel;
   bf_cluster_discard_slot_fn pfDiscardSlot;
@@ -424,6 +443,10 @@ int bf_cluster_local_harnesses_update(dm_in const char *pcHarnessesJson);
 int bf_cluster_node_get(dm_in const char *pcDeviceID, dm_out bf_cluster_node_st *pstOut);
 int bf_cluster_node_list(dm_in int64 i64BotIDOpt, dm_out bf_bot_managed_dev_view_st *pastOut,
                          dm_in uint32 u32MaxOut, dm_out uint32 *pu32OutCount);
+struct bf_jbuf;
+int bf_cluster_node_list_json_append(dm_in int64 i64BotIDOpt, dm_in bool_t bWithEnvelope,
+                                     dm_io struct bf_jbuf *pstOut);
+int bf_cluster_app_update_check_json(dm_in bool_t bForce, dm_io struct bf_jbuf *pstOut);
 
 int bf_cluster_status_get(dm_out bf_cluster_status_st *pstOut);
 int bf_cluster_policy_set(dm_in const bf_cluster_policy_st *pstPolicy);
@@ -456,6 +479,7 @@ int bf_cluster_enroll_verify_client(dm_in uint8 u8FrameFlags, dm_io char *pcReqJ
                                     dm_in size_t uPubCap);
 int bf_cluster_get_local_ed25519_pub_hex(dm_out char *pcHexOut, dm_in size_t uCap);
 int bf_cluster_account_get(dm_out bf_cluster_account_st *pstOut);
+int bf_cluster_account_vault_sync_on_unlock(void);
 int bf_cluster_issue_qr(dm_out bf_cluster_qr_st *pstOut);
 int bf_cluster_verify_qr(dm_in const char *pcQrUri, dm_in int64 i64NowMs);
 int bf_cluster_avatar_set(dm_in const char *pcAvatarJson, dm_in size_t uLen);
@@ -471,6 +495,9 @@ int bf_cluster_session_token_issue(dm_in const char *pcDeviceIDOpt,
                                    dm_out char *pcTokenOut, dm_in size_t uTokenCap,
                                    dm_out char *pcDevIdOutOpt, dm_in size_t uDevIdCap);
 bool_t bf_cluster_session_token_verify(dm_in const char *pcToken);
+bool_t bf_cluster_session_token_verify_dev(dm_in const char *pcToken, dm_out char *pcDevIdOutOpt,
+                                           dm_in size_t uDevIdCap);
+void bf_cluster_mobile_session_set(dm_in const char *pcDeviceID, dm_in bool_t bConnected);
 int bf_cluster_session_token_revoke_by_token(dm_in const char *pcToken);
 
 /* 6412 dev.remote_control.policy（MOBILE 调 set 硬拦返 DM_PERM） */
@@ -493,11 +520,25 @@ bool_t bf_cluster_node_has_harness(dm_in const bf_cluster_node_st *pstNode,
 bf_bot_dev_cap_et bf_cluster_eval_bot_dev_cap(dm_in const bf_cluster_node_st *pstNode,
                                               dm_in const char *pcBotVendor);
 
-/* 6427 bot.exec_device.switch */
+/* 6427 bot.exec_device.switch（同步兼容 + 异步原子提交 + F2 wait_idle 唤醒门控） */
+typedef void (*bf_cluster_bot_exec_switch_done_cb)(dm_in int iRc,
+                                                   dm_in const bf_bot_exec_switch_resp_st *pstResp,
+                                                   dm_io void *pvUser);
+typedef void (*bf_cluster_bot_idle_done_fn)(dm_in int iRc, dm_in bool_t bSwitchedAndWoke,
+                                            dm_io void *pvUser);
 int bf_cluster_bot_exec_device_switch(dm_in const bf_bot_exec_switch_req_st *pstReq,
                                       dm_out bf_bot_exec_switch_resp_st *pstResp);
+int bf_cluster_bot_exec_device_switch_async(dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                            dm_in bf_cluster_bot_exec_switch_done_cb pfDone,
+                                            dm_io void *pvUser);
 int bf_cluster_on_bot_turn_idle(dm_in int64 i64BotID,
                                 dm_out bf_bot_exec_switch_resp_st *pstRespOpt);
+int bf_cluster_on_bot_turn_idle_async(dm_in int64 i64BotID, dm_in bool_t bAllowAutoDispatch,
+                                      dm_in bf_cluster_bot_idle_done_fn pfDone, dm_io void *pvUser);
+int bf_cluster_bot_apply_remote_commit(dm_in int64 i64BotID, dm_in const char *pcExecDeviceID,
+                                       dm_in int64 i64BindEpoch,
+                                       dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                       dm_io void *pvUser);
 int bf_cluster_verify_bot_bind_epoch(dm_in int64 i64BotID, dm_in int64 i64FrameBindEpoch);
 
 /* 6428 / 6429 bot.managed_devices.list/set */
@@ -583,6 +624,7 @@ typedef struct bf_cluster_rturn_finish_in
   int64 i64OriginTurnID;
   int64 i64OriginConvID;
   int64 i64OriginBotID;
+  int64 i64BindEpoch;   /* F1: >0 显式原始 6409 bind_epoch；0=从入站槽读取 */
   const char *pcStatus; /* "done" | "error" | "aborted" */
   const char *pcReplyText;
   const char *pcThinkingText;
@@ -635,6 +677,8 @@ void bf_cluster_rturn_note_stream_activity(dm_in int64 i64TurnID, dm_in const ch
                                            dm_in const char *pcPayloadJsonOpt);
 bool_t bf_cluster_rturn_take_out_meta(dm_in int64 i64TurnID,
                                       dm_out bf_cluster_rturn_out_meta_st *pstOutOpt);
+uint32 bf_cluster_rturn_list_out_turns(dm_out int64 *pi64TurnIDs, dm_in uint32 u32Cap,
+                                       dm_io void *pvUser);
 
 void bf_cluster_cooldown_set_cfg(dm_in const bf_cluster_cooldown_cfg_st *pstCfg);
 void bf_cluster_cooldown_get_cfg(dm_out bf_cluster_cooldown_cfg_st *pstOut);
@@ -647,11 +691,51 @@ bool_t bf_cluster_cooldown_check(dm_in const char *pcDeviceID, dm_in const char 
 uint32 bf_cluster_cooldown_clear(dm_in const char *pcDeviceID, dm_in const char *pcVendorOpt);
 uint32 bf_cluster_cooldown_list(dm_out bf_cluster_cooldown_info_st *pastOut, dm_in uint32 u32Cap);
 void bf_cluster_cooldown_reset_all(void);
-void bf_cluster_rturn_on_incoming(dm_in const char *pcOriginDeviceID, dm_in int64 i64TurnID,
-                                  dm_in int64 i64ConvID, dm_in int64 i64BotID,
-                                  dm_in const char *pcBotUid, dm_in const char *pcConvUid,
-                                  dm_in const char *pcPrompt, dm_in const char *pcAttachJson,
-                                  dm_in bf_cluster_rturn_local_exec_fn pfExec, dm_io void *pvUser);
+int bf_cluster_rturn_on_incoming_epoch(dm_in const char *pcOriginDeviceID, dm_in int64 i64TurnID,
+                                       dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                       dm_in int64 i64BindEpoch, dm_in const char *pcBotUid,
+                                       dm_in const char *pcConvUid, dm_in const char *pcPrompt,
+                                       dm_in const char *pcAttachJson,
+                                       dm_in bf_cluster_rturn_local_exec_fn pfExec,
+                                       dm_io void *pvUser);
+static inline void
+bf_cluster_rturn_on_incoming(dm_in const char *pcOriginDeviceID, dm_in int64 i64TurnID,
+                             dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                             dm_in const char *pcBotUid, dm_in const char *pcConvUid,
+                             dm_in const char *pcPrompt, dm_in const char *pcAttachJson,
+                             dm_in bf_cluster_rturn_local_exec_fn pfExec, dm_io void *pvUser)
+{
+  (void)bf_cluster_rturn_on_incoming_epoch(pcOriginDeviceID, i64TurnID, i64ConvID, i64BotID, 0,
+                                           pcBotUid, pcConvUid, pcPrompt, pcAttachJson, pfExec,
+                                           pvUser);
+}
+typedef void (*bf_cluster_rturn_reconcile_done_cb)(dm_in int iRc, dm_in bool_t bAlreadyTerminal,
+                                                   dm_io void *pvUser);
+typedef struct bf_cluster_rturn_reconcile_in
+{
+  int64 i64TurnID;
+  int64 i64ConvID;
+  int64 i64BotID;
+  const char *pcStatus;
+  const char *pcReplyText;
+  const char *pcThinkingText;
+  int64 i64ThinkingMs;
+  const char *pcUsageJson;
+  const char *pcExecDev;
+  const char *pcVendor;
+  const char *pcErrCode;
+  uint32 u32CooldownSec;
+  int64 i64CooldownResetAtMs;
+  const char *pcTtlSource;
+} bf_cluster_rturn_reconcile_in_st;
+int bf_cluster_rturn_reconcile_finish_async(dm_in const bf_cluster_rturn_reconcile_in_st *pstIn,
+                                            dm_in bf_cluster_rturn_reconcile_done_cb pfDone,
+                                            dm_io void *pvUser);
+bool_t bf_cluster_rturn_is_faulted(dm_in int64 i64TurnID);
+bool_t bf_cluster_rturn_claim_fault_once(dm_in int64 i64TurnID);
+void bf_cluster_rturn_format_user_err_zh(dm_in int iRc, dm_in const char *pcErrCode,
+                                         dm_in uint32 u32ExtraSec, dm_out char *pcOut,
+                                         dm_in size_t uCap);
 void bf_cluster_rturn_stream(dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
                              dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID,
                              dm_in const char *pcTag, dm_in const char *pcPayloadJson,
@@ -684,6 +768,49 @@ int bf_cluster_primary_force_promote_accept(dm_in const char *pcTargetDevID,
                                             dm_out bf_cluster_handover_resp_st *pstResp);
 int bf_cluster_sync_remote_epoch_from(dm_in const char *pcSenderDevID, dm_in uint64 u64RemoteEpoch,
                                       dm_in const char *pcRemotePrimary);
+
+/* BF-701: 6417 跨机受控工具执行审计落库与 6435 dev.tool.exec.audit.list 游标分页查询 */
+typedef struct bf_exec_audit_item
+{
+  int64 i64AuditID;
+  int64 i64TsMs;
+  int64 i64BotID;
+  int64 i64ProjID;
+  char acCallerDeviceID[BF_CLUSTER_DEV_ID_CAP];
+  char acTargetDeviceID[BF_CLUSTER_DEV_ID_CAP];
+  char acOp[32];
+  char acCmdSummary[257];
+  int32 i32ExitCode;
+  int64 i64DurationMs;
+  char acStatus[24];
+  int32 i32ErrorCode;
+  char acTodoID[65];
+} bf_exec_audit_item_st;
+
+typedef struct bf_exec_audit_filter
+{
+  int64 i64BotID;
+  char acTargetDeviceID[BF_CLUSTER_DEV_ID_CAP];
+  char acStatus[24];
+  int64 i64SinceMs;
+  int64 i64BeforeAuditID;
+  uint32 u32Limit;
+} bf_exec_audit_filter_st;
+
+typedef struct bf_exec_audit_list_res
+{
+  bf_exec_audit_item_st *pstItems;
+  uint32 u32Count;
+  int64 i64NextBeforeAuditID;
+  bool_t bHasMore;
+} bf_exec_audit_list_res_st;
+
+typedef void (*bf_exec_audit_list_cb)(dm_in int iRc, dm_in const bf_exec_audit_list_res_st *pstRes,
+                                      dm_io void *pvUser);
+
+int bf_cluster_exec_audit_record(dm_in const bf_exec_audit_item_st *pstRec);
+int bf_cluster_exec_audit_list(dm_in const bf_exec_audit_filter_st *pstFilter,
+                               dm_in bf_exec_audit_list_cb pfDone, dm_io void *pvUser);
 
 #ifdef __cplusplus
 }

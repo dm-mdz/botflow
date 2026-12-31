@@ -27,7 +27,7 @@ extern "C"
 /* 常量与工具权限级别（对齐 05 册 §3.3）                                       */
 /* ========================================================================== */
 
-#define BF_MCP_BUILTIN_TOOL_COUNT 45u
+#define BF_MCP_BUILTIN_TOOL_COUNT 54u
 #define BF_MCP_DEFAULT_RATE_LIMIT_PER_SEC 60u
 #define BF_MCP_SSE_MAX_CONNS 128u
 #define BF_MCP_PATH_DEFAULT "/mcp"
@@ -42,6 +42,9 @@ extern "C"
 #define BF_MCP_RM_VAULT_TERM (1u << 6u)
 #define BF_MCP_RM_VAULT_BROWSER (1u << 7u)
 #define BF_MCP_RM_VAULT (BF_MCP_RM_VAULT_TERM | BF_MCP_RM_VAULT_BROWSER)
+#define BF_MCP_RM_BROWSER (1u << 8u)    /* Train 2-0A: browser tools */
+#define BF_MCP_RM_VAULT_RUN (1u << 9u)  /* Train 2-2B: vault_run/autofill/term_write_secret */
+#define BF_MCP_RM_TOOL_EXEC (1u << 10u) /* Train 2-2B: dynamic on 6428/6429 managed_count > 0 */
 
 typedef enum bf_mcp_perm_level
 {
@@ -94,6 +97,22 @@ typedef int (*bf_mcp_browser_cdp_fn)(dm_in int64 i64ProjID, dm_in const char *pc
                                      dm_in const char *pcUrlOpt, dm_in const char *pcParamsJsonOpt,
                                      dm_in uint32 u32TimeoutMs, dm_in bf_mcp_rpc_done_cb pfDone,
                                      dm_io void *pvDoneUser, dm_io void *pvUser);
+typedef int (*bf_mcp_browser_cdp_ex_fn)(dm_in int64 i64ProjID, dm_in int64 i64BotIdOpt,
+                                        dm_in const char *pcMethod, dm_in const char *pcUrlOpt,
+                                        dm_in const char *pcPeerIdOpt, dm_in const char *pcTabIdOpt,
+                                        dm_in const char *pcParamsJsonOpt,
+                                        dm_in uint32 u32TimeoutMs, dm_in bf_mcp_rpc_done_cb pfDone,
+                                        dm_io void *pvDoneUser, dm_io void *pvUser);
+typedef int (*bf_mcp_browser_act_fn)(dm_in int64 i64ProjID, dm_in int64 i64BotIdOpt,
+                                     dm_in const char *pcAction, dm_in const char *pcUrlOpt,
+                                     dm_in const char *pcPeerIdOpt, dm_in const char *pcTabIdOpt,
+                                     dm_in const char *pcParamsJsonOpt, dm_in uint32 u32TimeoutMs,
+                                     dm_in bf_mcp_rpc_done_cb pfDone, dm_io void *pvDoneUser,
+                                     dm_io void *pvUser);
+typedef int (*bf_mcp_semantic_judge_fn)(dm_in uint32 u32Role, dm_in uint8 u8Flags,
+                                        dm_in uint32 u32LinkID, dm_in const char *pcReqJson,
+                                        dm_in size_t uReqLen, dm_in bf_mcp_rpc_done_cb pfDone,
+                                        dm_io void *pvDoneUser, dm_io void *pvExtUser);
 
 typedef struct bf_api_mcp_opt
 {
@@ -106,6 +125,9 @@ typedef struct bf_api_mcp_opt
   bf_mcp_on_exec_switched_fn pfOnExecSwitched;
   bf_mcp_browser_autofill_fn pfBrowserAutofill;
   bf_mcp_browser_cdp_fn pfBrowserCdp;
+  bf_mcp_browser_cdp_ex_fn pfBrowserCdpEx;
+  bf_mcp_browser_act_fn pfBrowserAct;
+  bf_mcp_semantic_judge_fn pfSemanticJudge;
   bf_mcp_mono_ms_fn pfNowMonoMs; /* 可选测试可控单调时钟 */
   void *pvUser;
 } bf_api_mcp_opt_st;
@@ -119,7 +141,7 @@ void bf_api_mcp_stop(void);
 bool_t bf_api_mcp_is_running(void);
 uint16 bf_api_mcp_port(void);
 
-/* 列出 45 项内置 MCP 工具元数据（供 mcp.tools.list 5124 与单测核验） */
+/* 列出 48 项内置 MCP 工具元数据（供 mcp.tools.list 5124 与单测核验） */
 int bf_mcp_tools_list(dm_out bf_mcp_tool_meta_st *pastOut, dm_in uint32 u32Cap,
                       dm_out uint32 *pu32Count);
 

@@ -1081,11 +1081,12 @@ static int on_p1_push_send(dm_in dm_conn_id_t u64ConnID, dm_in uint16 u16TopicID
     return DM_OK;
   }
   pstR = dm_json_doc_root(pstDoc);
-  pcKind = dm_json_str(pstR, "/kind", "");
-  if (0 == strcmp(pcKind, "delta"))
+  pcKind = dm_json_str(pstR, "/event", "");
+  if ((0 == strcmp(pcKind, "turn_delta")) &&
+      (0 == strcmp(dm_json_str(pstR, "/delta_kind", ""), "text")))
   {
     i64MsgID = dm_json_int(pstR, "/msg_id", 0);
-    pcDelta = dm_json_str(pstR, "/delta", "");
+    pcDelta = dm_json_str(pstR, "/text", "");
     g_u32P1ChunkCnt++;
     if (i64MsgID <= 0)
     {

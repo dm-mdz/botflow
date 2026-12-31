@@ -12,14 +12,13 @@
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include "api/agent_acp/bf_api_acp.h"
 #include "api/agent_acp/bf_api_acp_priv.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "common/bf_common_util.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/usage/bf_svc_usage.h"
 #include "svc/usage/bf_svc_usage_ext.h"

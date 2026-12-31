@@ -210,6 +210,13 @@ DM_API int dm_os_argv_utf8(dm_in int iArgc, dm_in char **ppcArgv, dm_out int *pi
  */
 DM_API void dm_os_argv_free(dm_in int iArgc, dm_io char **ppcArgv);
 
+/**
+ * @brief 返回当前运行平台的小写规范标签（零堆分配、全线程安全、隔离 OS 编译宏）。
+ *        线程约束：可在任意线程调用，返回进程生命周期内有效的静态常量只读字符串。
+ * @return 平台标签常量："windows" / "macos" / "linux" / "unknown"（永不返回 NULL）。
+ */
+DM_API const char *dm_os_platform_tag(void);
+
 /*
  * uv_loop_configure 是 libuv 唯一变参函数,C 无法前向 `...`,
  * 生成器跳过它,在 dm.c 手工适配(读取变参后按选项分发)。

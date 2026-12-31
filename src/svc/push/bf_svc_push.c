@@ -14,6 +14,7 @@
 #include "../sched/bf_svc_sched.h"
 
 #include <dm.h>
+#include <dm/crypto.h>
 #include <dm/log.h>
 #include <dm/mem.h>
 
@@ -34,7 +35,8 @@ uint64 bf__push_now_mono_ms(void)
 
 static bool_t bf__push_is_stream_topic(dm_in uint16 u16TopicID)
 {
-  return ((BF_PUSH__TOPIC_TURN_STREAM == u16TopicID) || (BF_PUSH__TOPIC_TERM_STREAM == u16TopicID))
+  return ((BF_PUSH__TOPIC_TURN_STREAM == u16TopicID) ||
+          (BF_PUSH__TOPIC_TERM_STREAM == u16TopicID) || (BF_PUSH__TOPIC_VOICE == u16TopicID))
              ? DM_TRUE
              : DM_FALSE;
 }
@@ -112,6 +114,7 @@ static int bf__push_sub_enq_reliable(dm_io bf__push_sub_st *pstSub, dm_in uint16
   pu8Copy[u32Len] = '\0';
 
   pstSlot = &pstSub->astRelQ[pstSub->u32RelTail];
+  pstSlot->u64GlobalSeq = g_stPush.u64CurrentEmitSeq;
   pstSlot->u16TopicID = u16TopicID;
   pstSlot->u32Len = u32Len;
   pstSlot->pu8Json = pu8Copy;
@@ -133,6 +136,77 @@ static void bf__push_on_sweep_fire(dm_in const bf_sched_fire_ctx_st *pstCtx, dm_
 uint64 push_get_boot_epoch(void)
 {
   return g_stPush.u64BootEpoch;
+}
+
+uint64 push_get_global_seq(void)
+{
+  return (DM_TRUE == g_stPush.bInit) ? g_stPush.u64GlobalSeq : 0u;
+}
+
+uint64 push_get_current_emit_seq(void)
+{
+  return (DM_TRUE == g_stPush.bInit) ? g_stPush.u64CurrentEmitSeq : 0u;
+}
+
+int push_check_replay_range(dm_in uint64 u64LastSeq, dm_out bool_t *pbNeedSnapshotOut,
+                            dm_out uint32 *pu32PendingCountOut)
+{
+  uint64 u64Cur = 0u;
+  uint64 u64Oldest = 1u;
+  uint32 u32Idx = 0u;
+
+  if (NULL != pbNeedSnapshotOut)
+  {
+    *pbNeedSnapshotOut = DM_FALSE;
+  }
+  if (NULL != pu32PendingCountOut)
+  {
+    *pu32PendingCountOut = 0u;
+  }
+  if (DM_FALSE == g_stPush.bInit)
+  {
+    return DM_INVALID;
+  }
+  u64Cur = g_stPush.u64GlobalSeq;
+  if (u64LastSeq == u64Cur)
+  {
+    return DM_OK;
+  }
+  if (u64LastSeq > u64Cur)
+  {
+    if (NULL != pbNeedSnapshotOut)
+    {
+      *pbNeedSnapshotOut = DM_TRUE;
+    }
+    return DM_OK;
+  }
+  if (u64Cur > (uint64)BF_PUSH_RING_CAP)
+  {
+    u64Oldest = u64Cur - (uint64)BF_PUSH_RING_CAP + 1u;
+  }
+  if ((u64LastSeq + 1u) < u64Oldest)
+  {
+    if (NULL != pbNeedSnapshotOut)
+    {
+      *pbNeedSnapshotOut = DM_TRUE;
+    }
+    return DM_OK;
+  }
+  u32Idx = (uint32)(u64LastSeq & (BF_PUSH_RING_CAP - 1u));
+  if ((g_stPush.astRing[u32Idx].u64GlobalSeq != (u64LastSeq + 1u)) ||
+      (NULL == g_stPush.astRing[u32Idx].pu8Payload))
+  {
+    if (NULL != pbNeedSnapshotOut)
+    {
+      *pbNeedSnapshotOut = DM_TRUE;
+    }
+    return DM_OK;
+  }
+  if (NULL != pu32PendingCountOut)
+  {
+    *pu32PendingCountOut = (uint32)(u64Cur - u64LastSeq);
+  }
+  return DM_OK;
 }
 
 int bf_svc_push_init(dm_in const bf_svc_push_hooks_st *pstHooks)
@@ -171,10 +245,42 @@ int bf_svc_push_init(dm_in const bf_svc_push_hooks_st *pstHooks)
   return DM_OK;
 }
 
-void bf_svc_push_fini(void)
+void bf_svc_push_reset_account_session(void)
 {
   uint32 u32I = 0u;
 
+  if (DM_FALSE == g_stPush.bInit)
+  {
+    return;
+  }
+  for (u32I = 0u; u32I < BF_PUSH_RING_CAP; u32I++)
+  {
+    if (NULL != g_stPush.astRing[u32I].pu8Payload)
+    {
+      dm_crypto_zero(g_stPush.astRing[u32I].pu8Payload, g_stPush.astRing[u32I].u32PayloadLen + 1u);
+      dm_free_tag(g_stPush.astRing[u32I].pu8Payload);
+      g_stPush.astRing[u32I].pu8Payload = NULL;
+    }
+    g_stPush.astRing[u32I].u64GlobalSeq = 0u;
+    g_stPush.astRing[u32I].u16TopicID = 0u;
+    g_stPush.astRing[u32I].u32PayloadLen = 0u;
+  }
+  for (u32I = 0u; u32I < BF_PUSH__SUB_MAX; u32I++)
+  {
+    if (DM_TRUE == g_stPush.astSubs[u32I].bUsed)
+    {
+      bf__push_sub_clear_relq(&g_stPush.astSubs[u32I]);
+      g_stPush.astSubs[u32I].bUsed = DM_FALSE;
+    }
+  }
+  memset(g_stPush.astBots, 0, sizeof(g_stPush.astBots));
+  g_stPush.u64CurrentEmitSeq = 0u;
+  g_stPush.u64BootEpoch++;
+  g_stPush.u64GlobalSeq += 4096u;
+}
+
+void bf_svc_push_fini(void)
+{
   if (DM_FALSE == g_stPush.bInit)
   {
     return;
@@ -184,21 +290,7 @@ void bf_svc_push_fini(void)
     (void)sched_cancel(g_stPush.u32SweepJobID);
     g_stPush.u32SweepJobID = 0u;
   }
-  for (u32I = 0u; u32I < BF_PUSH_RING_CAP; u32I++)
-  {
-    if (NULL != g_stPush.astRing[u32I].pu8Payload)
-    {
-      dm_free_tag(g_stPush.astRing[u32I].pu8Payload);
-      g_stPush.astRing[u32I].pu8Payload = NULL;
-    }
-  }
-  for (u32I = 0u; u32I < BF_PUSH__SUB_MAX; u32I++)
-  {
-    if (DM_TRUE == g_stPush.astSubs[u32I].bUsed)
-    {
-      bf__push_sub_clear_relq(&g_stPush.astSubs[u32I]);
-    }
-  }
+  bf_svc_push_reset_account_session();
   memset(&g_stPush, 0, sizeof(g_stPush));
   memset(&g_stPushBpRlBkt, 0, sizeof(g_stPushBpRlBkt));
   memset(&g_stPushRelDropRlBkt, 0, sizeof(g_stPushRelDropRlBkt));
@@ -341,8 +433,14 @@ static int bf__push_flush_sub_relq(dm_io bf__push_sub_st *pstSub, dm_in dm_conn_
 
     if (NULL != g_stPush.stHooks.pfSend)
     {
+      uint64 u64SavedSeq = g_stPush.u64CurrentEmitSeq;
+      g_stPush.u64CurrentEmitSeq = stItem.u64GlobalSeq;
       iRc = g_stPush.stHooks.pfSend(u64ConnID, stItem.u16TopicID, stItem.pu8Json, stItem.u32Len,
                                     g_stPush.stHooks.pvUser);
+      if (DM_TRUE == g_stPush.bInit)
+      {
+        g_stPush.u64CurrentEmitSeq = u64SavedSeq;
+      }
     }
 
     if ((DM_FALSE == g_stPush.bInit) || (DM_FALSE == pstSub->bUsed) ||
@@ -536,27 +634,39 @@ int bf__push_emit_internal(dm_in uint16 u16TopicID, dm_in const char *pcKey,
     }
   }
 
-  /* 1:N 推送给全部订阅连接；慢连接流式帧降级丢弃返 -202102，绝不拖垮健康客户端 */
-  for (u32I = 0u; u32I < BF_PUSH__SUB_MAX; u32I++)
   {
-    bf__push_sub_st *pstSub = &g_stPush.astSubs[u32I];
+    uint64 u64SavedSeq = g_stPush.u64CurrentEmitSeq;
+    g_stPush.u64CurrentEmitSeq = (DM_FALSE == bStream) ? g_stPush.u64GlobalSeq : 0u;
+    /* 1:N 推送给全部订阅连接；慢连接流式帧降级丢弃返 -202102，绝不拖垮健康客户端 */
+    for (u32I = 0u; u32I < BF_PUSH__SUB_MAX; u32I++)
+    {
+      bf__push_sub_st *pstSub = &g_stPush.astSubs[u32I];
 
-    if (DM_FALSE == pstSub->bUsed)
-    {
-      continue;
+      if (DM_FALSE == pstSub->bUsed)
+      {
+        continue;
+      }
+      if ((DM_TRUE == bRemoteOrigin) && (DM_TRUE == pstSub->bLocalOnly))
+      {
+        continue;
+      }
+      if ((0u != pstSub->u32TopicMask) && (u16TopicID < 32u) &&
+          (0u == (pstSub->u32TopicMask & (1u << u16TopicID))))
+      {
+        continue;
+      }
+      if (DM_TRUE == bf__push_deliver_sub(pstSub, bStream, u16TopicID, pvJson, u32Len, u64Now))
+      {
+        bHadBackpressure = DM_TRUE;
+      }
+      if (DM_FALSE == g_stPush.bInit)
+      {
+        break;
+      }
     }
-    if ((DM_TRUE == bRemoteOrigin) && (DM_TRUE == pstSub->bLocalOnly))
+    if (DM_TRUE == g_stPush.bInit)
     {
-      continue;
-    }
-    if ((0u != pstSub->u32TopicMask) && (u16TopicID < 32u) &&
-        (0u == (pstSub->u32TopicMask & (1u << u16TopicID))))
-    {
-      continue;
-    }
-    if (DM_TRUE == bf__push_deliver_sub(pstSub, bStream, u16TopicID, pvJson, u32Len, u64Now))
-    {
-      bHadBackpressure = DM_TRUE;
+      g_stPush.u64CurrentEmitSeq = u64SavedSeq;
     }
   }
 
@@ -620,19 +730,30 @@ int push_replay_since(dm_in dm_conn_id_t u64ConnID, dm_in uint64 u64LastSeq,
 
     if ((pstEnt->u64GlobalSeq != u64Seq) || (NULL == pstEnt->pu8Payload))
     {
+      if (NULL != pu32Replayed)
+      {
+        *pu32Replayed = u32Sent;
+      }
       return BF_PUSH__E_REPLAY_GAP;
     }
     if (NULL != g_stPush.stHooks.pfSend)
     {
-      int iRc = g_stPush.stHooks.pfSend(u64ConnID, pstEnt->u16TopicID, pstEnt->pu8Payload,
-                                        pstEnt->u32PayloadLen, g_stPush.stHooks.pvUser);
-      if (DM_OK != iRc)
+      uint64 u64SavedSeq = g_stPush.u64CurrentEmitSeq;
+      int iRc = DM_OK;
+      g_stPush.u64CurrentEmitSeq = u64Seq;
+      iRc = g_stPush.stHooks.pfSend(u64ConnID, pstEnt->u16TopicID, pstEnt->pu8Payload,
+                                    pstEnt->u32PayloadLen, g_stPush.stHooks.pvUser);
+      if (DM_TRUE == g_stPush.bInit)
+      {
+        g_stPush.u64CurrentEmitSeq = u64SavedSeq;
+      }
+      if ((DM_OK != iRc) || (DM_FALSE == g_stPush.bInit))
       {
         if (NULL != pu32Replayed)
         {
           *pu32Replayed = u32Sent;
         }
-        return iRc;
+        return (DM_OK != iRc) ? iRc : DM_LINK_ERR_STATE;
       }
     }
     u32Sent++;

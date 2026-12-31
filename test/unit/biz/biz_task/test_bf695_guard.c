@@ -28,8 +28,8 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -248,14 +248,16 @@ static void t695__fini_env(dm_in bool_t bWithCluster)
 
 static int tc_bf695_01_rebind_and_error_escalation(void)
 {
-  const char *pcDb = "/tmp/test_bf695_01.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   bf_svc_push_hooks_st stRebind;
   bf_push_presence_set_st stPres;
 
-  (void)remove(pcDb);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf695_01", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf695_01.sqlite", acDir);
   memset(&g_stDisp, 0, sizeof(g_stDisp));
   g_u32PushSendCnt = 0u;
-  CHECK_EQ(t695__init_env(pcDb, DM_FALSE, "dev_local"), DM_OK);
+  CHECK_EQ(t695__init_env(acDb, DM_FALSE, "dev_local"), DM_OK);
 
   /* P1-1: Simulate bf_rpc_server.c:873-876 transport rebind */
   memset(&stRebind, 0, sizeof(stRebind));
@@ -301,26 +303,28 @@ static int tc_bf695_01_rebind_and_error_escalation(void)
   CHECK_EQ(g_stDisp.u32ErrEsc, 1u);
 
   t695__fini_env(DM_FALSE);
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
 static int tc_bf695_02_cold_follower_and_rearm_cycles(void)
 {
-  const char *pcDb = "/tmp/test_bf695_02.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   bf_cluster_status_st stCl;
   uint32 u32Cycle = 0u;
 
-  (void)remove(pcDb);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf695_02", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf695_02.sqlite", acDir);
   /* Boot once to create cluster tables and persist follower epoch=4, primary=dev_remote */
-  CHECK_EQ(t695__init_env(pcDb, DM_TRUE, "dev_node_a"), DM_OK);
+  CHECK_EQ(t695__init_env(acDb, DM_TRUE, "dev_node_a"), DM_OK);
   CHECK_EQ(t695__exec_sql(
                "UPDATE dev_cluster_state SET cluster_epoch=4, primary_device_id='dev_node_b';"),
            DM_OK);
   t695__fini_env(DM_TRUE);
 
   /* Cold-boot persisted Follower: bf_biz_cluster_init must align role & cancel PRIMARY_ONLY */
-  CHECK_EQ(t695__init_env(pcDb, DM_TRUE, "dev_node_a"), DM_OK);
+  CHECK_EQ(t695__init_env(acDb, DM_TRUE, "dev_node_a"), DM_OK);
   memset(&stCl, 0, sizeof(stCl));
   CHECK_EQ(bf_cluster_status_get(&stCl), DM_OK);
   CHECK_EQ(stCl.eRole, BF_CROLE_FOLLOWER_SYNCED);
@@ -340,19 +344,21 @@ static int tc_bf695_02_cold_follower_and_rearm_cycles(void)
   }
 
   t695__fini_env(DM_TRUE);
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
 static int tc_bf695_03_stall_guard_conditions_and_dedup(void)
 {
-  const char *pcDb = "/tmp/test_bf695_03.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   char acSql[2048];
   int64 i64OldWall = bf_now_utc_ms() - 5000LL;
 
-  (void)remove(pcDb);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf695_03", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf695_03.sqlite", acDir);
   memset(&g_stDisp, 0, sizeof(g_stDisp));
-  CHECK_EQ(t695__init_env(pcDb, DM_FALSE, "dev_local"), DM_OK);
+  CHECK_EQ(t695__init_env(acDb, DM_FALSE, "dev_local"), DM_OK);
   bf_task_stall_configure(40u, 60000u);
 
   /* 0 TODO tasks -> silent */
@@ -400,7 +406,7 @@ static int tc_bf695_03_stall_guard_conditions_and_dedup(void)
   CHECK_EQ(g_stDisp.u32StallGuard, 1u);
 
   t695__fini_env(DM_FALSE);
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 

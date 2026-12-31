@@ -212,6 +212,7 @@ describe('BrowserViewHost (P1-1 atomic autofill) & PluginHost (P0-3 hardening)',
       },
     };
     const host = new BrowserViewHost(win, () => view, 35);
+    host.setActiveAccount('acct_test');
     host.showAndSyncBounds(1, { x: 0, y: 0, width: 300, height: 200 });
     expect((await host.navigate(1, 'javascript:alert(1)')).ok).toBe(false);
     expect((await host.navigate(1, 'https://vault.example.com')).ok).toBe(true);
@@ -435,7 +436,7 @@ describe('P0-2/P0-4 Bridge, P1-3 Linux, P2-5 Win/Mac Platform Checks', () => {
       expect(registered.has(ch), `preload-entry.cjs channel ${key} -> ${ch} missing from IPC_CHANNELS`).toBe(true);
       expect(IPC_CHANNELS[key as keyof typeof IPC_CHANNELS]).toBe(ch);
     }
-    const allowedNonInvoke = new Set(['bf:host-meta-sync', 'bf:read-clipboard-file-paths-sync', 'bf:mac-fullscreen', 'bf:fullscreen-change', 'bf:browserViewEvent', 'bf:core-state', 'bf:voiceHotkeyTriggered', 'bf:power-visibility']);
+    const allowedNonInvoke = new Set(['bf:host-meta-sync', 'bf:read-clipboard-file-paths-sync', 'bf:mac-fullscreen', 'bf:fullscreen-change', 'bf:browserViewEvent', 'bf:core-state', 'bf:voiceHotkeyTriggered', 'bf:power-visibility', 'bf:cua-border-toast', 'bf:memory-pressure', 'bf:remoteDesk:metrics', 'bf:remoteDesk:fatalError', 'bf:remoteDesk:ready', 'bf:remoteDesk:state', 'bf:remoteDesk:presentationRequested', 'bf:remoteDesk:displaySetRequested', 'bf:remoteDesk:exitRequested']);
     for (const [, ch] of preloadSrc.matchAll(/'(bf:[^']+)'/g)) {
       expect(registered.has(ch) || allowedNonInvoke.has(ch), `unexpected bf:* channel ${ch} in preload-entry.cjs`).toBe(true);
     }

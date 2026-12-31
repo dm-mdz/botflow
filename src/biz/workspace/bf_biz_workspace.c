@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "biz.workspace"
 
 #include "bf_biz_workspace_priv.h"
+#include "common/bf_jbuf.h"
 
 #ifndef BF_CHAT_E_MANAGER_PROTECTED
 #define BF_CHAT_E_MANAGER_PROTECTED (-207006)
@@ -17,6 +18,8 @@
 #include "../../svc/push/bf_svc_push.h"
 #include "../../svc/sync/bf_svc_sync.h"
 #include "../../svc/usage/bf_svc_usage_ext.h"
+
+#include <dm/uuid.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -115,18 +118,7 @@ size_t ws__trim_copy(dm_out char *pcDst, dm_in size_t uCap, dm_in const char *pc
 
 void ws__gen_uuid_v4(dm_out char *pcOut, dm_in size_t uCap)
 {
-  uint8 au8B[16];
-
-  memset(au8B, 0, sizeof(au8B));
-  (void)dm_crypto_random(au8B, sizeof(au8B));
-  au8B[6] = (uint8)((au8B[6] & 0x0Fu) | 0x40u);
-  au8B[8] = (uint8)((au8B[8] & 0x3Fu) | 0x80u);
-  (void)snprintf(pcOut, uCap,
-                 "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                 (unsigned)au8B[0], (unsigned)au8B[1], (unsigned)au8B[2], (unsigned)au8B[3],
-                 (unsigned)au8B[4], (unsigned)au8B[5], (unsigned)au8B[6], (unsigned)au8B[7],
-                 (unsigned)au8B[8], (unsigned)au8B[9], (unsigned)au8B[10], (unsigned)au8B[11],
-                 (unsigned)au8B[12], (unsigned)au8B[13], (unsigned)au8B[14], (unsigned)au8B[15]);
+  (void)dm_uuid_v4(pcOut, uCap);
 }
 
 static bool_t ws__vendor_valid(dm_in const char *pcVendor)
@@ -339,6 +331,30 @@ static int ws__apply_hooks(dm_in const bf_biz_workspace_hooks_st *pstHooks)
   return DM_OK;
 }
 
+static bool_t ws__table_has_col_init(dm_in dm_db_st *pstDb, dm_in const char *pcTable,
+                                     dm_in const char *pcCol)
+{
+  char acSql[128];
+  dm_stmt_st *pstS = NULL;
+  bool_t bHas = DM_FALSE;
+
+  (void)snprintf(acSql, sizeof(acSql), "PRAGMA table_info(%s);", pcTable);
+  if (DM_OK == dm_db_prep(pstDb, acSql, &pstS))
+  {
+    while (DM_DB_ROW == dm_db_step(pstS))
+    {
+      const char *pcName = dm_db_col_text(pstS, 1);
+      if ((NULL != pcName) && (0 == strcmp(pcName, pcCol)))
+      {
+        bHas = DM_TRUE;
+        break;
+      }
+    }
+    dm_db_finalize(pstS);
+  }
+  return bHas;
+}
+
 int bf_biz_workspace_init(dm_in const bf_biz_workspace_hooks_st *pstHooks)
 {
   dm_db_st *pstInitDb = NULL;
@@ -376,11 +392,29 @@ int bf_biz_workspace_init(dm_in const bf_biz_workspace_hooks_st *pstHooks)
       }
       return iRc;
     }
-    /* BF-620 ANOM-11: 幂等迁移项目允许执行机白名单列（已存在则忽略） */
-    (void)dm_db_exec(pstInitDb,
-                     "ALTER TABLE chat_proj ADD COLUMN allowed_exec_devices_json TEXT NOT NULL "
-                     "DEFAULT '';");
+    /* BF-620 ANOM-11 / BE-AUD-03: PRAGMA table_info 幂等迁移，杜绝重复列报错日志 */
+    if (DM_FALSE == ws__table_has_col_init(pstInitDb, "chat_proj", "allowed_exec_devices_json"))
+    {
+      (void)dm_db_exec(pstInitDb,
+                       "ALTER TABLE chat_proj ADD COLUMN allowed_exec_devices_json TEXT NOT NULL "
+                       "DEFAULT '';");
+    }
+    /* T4-ISS-06 / BE-AUD-03: PRAGMA table_info 幂等迁移 proj_ui_pref 负载率白名单列 */
+    if (DM_FALSE == ws__table_has_col_init(pstInitDb, "proj_ui_pref", "util_whitelist_json"))
+    {
+      (void)dm_db_exec(pstInitDb,
+                       "ALTER TABLE proj_ui_pref ADD COLUMN util_whitelist_json TEXT NOT NULL "
+                       "DEFAULT '{\"excluded_roles\":[],\"excluded_bot_ids\":[]}';");
+    }
+    if (DM_FALSE == ws__table_has_col_init(pstInitDb, "proj_ui_pref", "util_whitelist_updated_ms"))
+    {
+      (void)dm_db_exec(pstInitDb,
+                       "ALTER TABLE proj_ui_pref ADD COLUMN util_whitelist_updated_ms INTEGER "
+                       "NOT NULL DEFAULT 0;");
+    }
     iRc = ws__init_migrate_and_preload(pstInitDb);
+    if (DM_OK == iRc)
+      iRc = ws__groups_init_ddl_db(pstInitDb);
     if (DM_OK != iRc)
     {
       if (DM_TRUE == g_stWsMgr.bCacheMuInited)
@@ -460,14 +494,10 @@ int bf_ws_list_extra_dirs(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
   uint32 u32Cnt = 0u;
 
   if ((i64BotID <= 0) || (NULL == aacDirs) || (NULL == pu32Count))
-  {
     return DM_INVALID;
-  }
   *pu32Count = 0u;
   if (DM_TRUE == g_stWsMgr.bCacheMuInited)
-  {
     dm_mutex_lock(&g_stWsMgr.stCacheMu);
-  }
   for (u32I = 0u; (u32I < BF_WS__CACHE_EXTRA_MAX) && (u32Cnt < BF_WS_EXTRA_DIR_MAX); u32I++)
   {
     const bf__ws_extra_cache_ent_st *pstE = &g_stWsMgr.astExtraCache[u32I];
@@ -479,9 +509,7 @@ int bf_ws_list_extra_dirs(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
     }
   }
   if (DM_TRUE == g_stWsMgr.bCacheMuInited)
-  {
     dm_mutex_unlock(&g_stWsMgr.stCacheMu);
-  }
   *pu32Count = u32Cnt;
   return DM_OK;
 }
@@ -692,8 +720,9 @@ static int ws__proj_create_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   pstJ->stRes.bPathExists = pstJ->bPathExists;
 
   iRc = dm_db_prep(pstDb,
-                   "INSERT OR REPLACE INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) "
-                   "VALUES(?1, ?2, ?3);",
+                   "INSERT INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) "
+                   "VALUES(?1, ?2, ?3) ON CONFLICT(proj_uid) DO UPDATE SET "
+                   "home_modules_json=excluded.home_modules_json, updated_ms=excluded.updated_ms;",
                    &pstStmt);
   if (DM_OK == iRc)
   {
@@ -1116,14 +1145,14 @@ static int ws__proj_update_home_modules_db(dm_in dm_db_st *pstDb, dm_in const ch
                                            dm_in int64 i64NowMs)
 {
   dm_stmt_st *pstStmt = NULL;
-  int iRc = dm_db_prep(pstDb,
-                       "INSERT OR REPLACE INTO proj_ui_pref(proj_uid, home_modules_json, "
-                       "updated_ms) VALUES(?1, ?2, ?3);",
-                       &pstStmt);
+  int iRc = dm_db_prep(
+      pstDb,
+      "INSERT INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) VALUES(?1, ?2, ?3) "
+      "ON CONFLICT(proj_uid) DO UPDATE SET home_modules_json=excluded.home_modules_json, "
+      "updated_ms=excluded.updated_ms;",
+      &pstStmt);
   if (DM_OK != iRc)
-  {
     return iRc;
-  }
   (void)dm_db_bind_text(pstStmt, 1, pcProjUID, -1);
   (void)dm_db_bind_text(pstStmt, 2, pcHomeModulesJson, -1);
   (void)dm_db_bind_int64(pstStmt, 3, i64NowMs);
@@ -1358,27 +1387,21 @@ int bf_ws_proj_update(dm_in const bf_ws_proj_update_req_st *pstReq, dm_in bf_ws_
     pstJ->i64ManagerBotID = pstReq->i64ManagerBotID;
   }
   if (0u != (pstReq->u32Mask & BF_PROJ_PATCH_EXT_DIRECTOR))
-  {
     pstJ->bExtDirector = pstReq->bExtDirector;
-  }
   if (0u != (pstReq->u32Mask & BF_PROJ_PATCH_SORT_ORDER))
-  {
     pstJ->i32SortOrder = pstReq->i32SortOrder;
-  }
-  if (0u != (pstReq->u32Mask & BF_PROJ_PATCH_WORK_DIR))
+  if ((0u != (pstReq->u32Mask & BF_PROJ_PATCH_WORK_DIR)) && (NULL != pstReq->pcWorkDir) &&
+      ('\0' != pstReq->pcWorkDir[0]))
   {
-    if ((NULL != pstReq->pcWorkDir) && ('\0' != pstReq->pcWorkDir[0]))
+    bf_ws_check_res_st stChk;
+    iRc = bf_ws_validate_and_norm_dir(pstReq->pcWorkDir, g_stWsMgr.acLocalOs, &stChk);
+    if (DM_OK != iRc)
     {
-      bf_ws_check_res_st stChk;
-      iRc = bf_ws_validate_and_norm_dir(pstReq->pcWorkDir, g_stWsMgr.acLocalOs, &stChk);
-      if (DM_OK != iRc)
-      {
-        dm_free_tag(pstJ);
-        return iRc;
-      }
-      bf_str_copy(pstJ->acWorkDir, sizeof(pstJ->acWorkDir), stChk.acNormPath);
-      pstJ->bPathExists = stChk.bExists;
+      dm_free_tag(pstJ);
+      return iRc;
     }
+    bf_str_copy(pstJ->acWorkDir, sizeof(pstJ->acWorkDir), stChk.acNormPath);
+    pstJ->bPathExists = stChk.bExists;
   }
   if (0u != (pstReq->u32Mask & BF_PROJ_PATCH_HOME_MODULES))
   {
@@ -1391,15 +1414,75 @@ int bf_ws_proj_update(dm_in const bf_ws_proj_update_req_st *pstReq, dm_in bf_ws_
     }
   }
   if (0u != (pstReq->u32Mask & BF_PROJ_PATCH_ALLOWED_EXEC_DEVICES))
-  {
     bf_str_copy(pstJ->acAllowedExecDevicesJson, sizeof(pstJ->acAllowedExecDevicesJson),
                 (NULL != pstReq->pcAllowedExecDevicesJson) ? pstReq->pcAllowedExecDevicesJson : "");
-  }
 
   iRc = dm_db_submit(ws__proj_update_db_job, ws__proj_update_done, pstJ);
   if (DM_OK != iRc)
-  {
     dm_free_tag(pstJ);
-  }
   return iRc;
+}
+
+int bf_ws_append_projects_json_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjIDOpt,
+                                  dm_in bool_t bIncludeArchived, dm_io bf_jbuf_st *pstOut)
+{
+  dm_stmt_st *pstStmt = NULL;
+  uint32 u32Cnt = 0u;
+  int iRc = DM_OK;
+  const char *pcDev = ('\0' != g_stWsMgr.acLocalDeviceID[0]) ? g_stWsMgr.acLocalDeviceID : "local";
+
+  if ((NULL == pstDb) || (NULL == pstOut))
+    return DM_INVALID;
+  iRc = dm_db_prep(
+      pstDb,
+      "SELECT p.id,p.proj_uid,p.name,p.stage,p.description,p.stages_json,p.manager_bot_id,"
+      "p.ext_director,p.archived,p.sort_order,p.created_ms,p.updated_ms,"
+      "COALESCE(w.local_work_dir,''),COALESCE(w.repo_remote_url,''),COALESCE(w.sync_mode,'manual'),"
+      "COALESCE(w.path_exists,0),COALESCE(u.home_modules_json,''),"
+      "COALESCE(p.allowed_exec_devices_json,'') FROM chat_proj p "
+      "LEFT JOIN dev_proj_workspace w ON w.proj_uid=p.proj_uid AND w.device_id=?1 "
+      "LEFT JOIN proj_ui_pref u ON u.proj_uid=p.proj_uid "
+      "WHERE (?2<=0 OR p.id=?2) AND (?3!=0 OR p.archived=0) ORDER BY p.sort_order ASC,p.id ASC;",
+      &pstStmt);
+  if (DM_OK != iRc)
+    return iRc;
+  (void)dm_db_bind_text(pstStmt, 1, pcDev, -1);
+  (void)dm_db_bind_int64(pstStmt, 2, i64ProjIDOpt);
+  (void)dm_db_bind_int(pstStmt, 3, (DM_TRUE == bIncludeArchived) ? 1 : 0);
+  (void)bf_jbuf_append_c(pstOut, '[');
+  while (DM_DB_ROW == (iRc = dm_db_step(pstStmt)))
+  {
+    bf_proj_st stP;
+    char acMeta[256];
+    ws__fill_proj_from_stmt_db(pstStmt, &stP);
+    if (u32Cnt++ > 0u)
+      (void)bf_jbuf_append_c(pstOut, ',');
+    (void)snprintf(acMeta, sizeof(acMeta),
+                   "{\"id\":%lld,\"manager_bot_id\":%lld,\"ext_director\":%s,\"archived\":%s,"
+                   "\"sort_order\":%d,\"path_exists\":%s,\"created_ms\":%lld,\"updated_ms\":%lld,"
+                   "\"proj_uid\":",
+                   (long long)stP.i64ID, (long long)stP.i64ManagerBotID,
+                   stP.bExtDirector ? "true" : "false", stP.bArchived ? "true" : "false",
+                   (int)stP.i32SortOrder, stP.bPathExists ? "true" : "false",
+                   (long long)stP.i64CreatedMs, (long long)stP.i64UpdatedMs);
+    (void)bf_jbuf_append_s(pstOut, acMeta);
+    (void)bf_jbuf_append_json_str(pstOut, stP.acProjUID);
+    (void)bf_jbuf_append_s(pstOut, ",\"name\":");
+    (void)bf_jbuf_append_json_str(pstOut, stP.acName);
+    (void)bf_jbuf_append_s(pstOut, ",\"stage\":");
+    (void)bf_jbuf_append_json_str(pstOut, stP.acStage);
+    (void)bf_jbuf_append_s(pstOut, ",\"description\":");
+    (void)bf_jbuf_append_json_str(pstOut, stP.acDesc);
+    (void)bf_jbuf_append_s(pstOut, ",\"stages\":");
+    (void)bf_jbuf_append_s(pstOut, ('[' == stP.acStagesJson[0]) ? stP.acStagesJson : "[]");
+    (void)bf_jbuf_append_s(pstOut, ",\"work_dir\":");
+    (void)bf_jbuf_append_json_str(pstOut, stP.acLocalWorkDir);
+    (void)bf_jbuf_append_s(pstOut, ",\"sync_mode\":");
+    (void)bf_jbuf_append_json_str(pstOut, stP.acSyncMode);
+    (void)bf_jbuf_append_c(pstOut, '}');
+  }
+  dm_db_finalize(pstStmt);
+  (void)bf_jbuf_append_c(pstOut, ']');
+  return ((DM_OK == iRc) || (DM_DB_DONE == iRc)) ? ((DM_TRUE == pstOut->bOom) ? DM_ALLOC : DM_OK)
+                                                 : iRc;
 }

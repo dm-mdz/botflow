@@ -1,0 +1,20 @@
+{
+  "source_repo": "Afar_C",
+  "source_commit": "348fc572abe87b625d5329964a2d9a81242319c3",
+  "version": "0.6.4",
+  "protocol": "af_direct_proto_v6",
+  "license": "Apache-2.0",
+  "files": {
+    "include/af_direct_proto.h": "4d4821d6afbc94b895a64aac680897cdca760aa164a281ccaf55a971a1e80f46",
+    "src/af_direct_proto.c": "b30e57966f978da2b3916e265c4b3498e5e86bbde0e9ad01c14d6eaa4ed21a99",
+    "include/af_vid_udp.h": "5fb3f3519a0921277d3f8fa86691b32147c312b10903c2688ec13f76f62ace2d",
+    "src/af_vid_udp.c": "ebe10fca0cfa0072995f2e394a0096ca3b176f3407ddf402b8dce30995f768e5",
+    "include/af_aud_udp.h": "3556233823eba74f29e6a72cbf17d31394198d935934f3161889dd1f6fdd89d9",
+    "src/af_aud_udp.c": "c4a442c85939d0505254f06f98c423376ceb04661075c82ea29cbc45c32cd698",
+    "include/af_ipad_touch.h": "728954773b893b7ce74eca4dd54d7613dd4e6da69cb49cae6345d5fcb7e53e74",
+    "src/af_ipad_touch.c": "847080709505f4d4f48dabbd20c254ac73e241ff265c56f92d92f007a311af19",
+    "include/af_ipad_layout.h": "86aa68e1a5a14a0fb480713fb8a32383591ff31701e6f364d34340dc7f7581c0",
+    "src/af_ipad_layout.c": "3e2af1bc1439968d8ba4502d702ccaea000d9fdc97563481db2f50d72fe1707a",
+    "LICENSE": "1bf09e05a6f989590f17efd75bd47211c79879aa593bd598139a410155b1b861"
+  }
+}

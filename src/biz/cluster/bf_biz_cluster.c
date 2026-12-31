@@ -9,7 +9,10 @@
 #define DM_LOG_MOD "biz.cluster"
 
 #include "bf_biz_cluster_priv.h"
+#include "svc/remote/bf_svc_remote.h"
 #include "bf_biz_cluster_rturn_priv.h"
+
+#include <dm/codec.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -43,53 +46,28 @@ int64 bf__cluster_now_wall_ms(void)
 
 void bf__cluster_hex_encode(dm_in const uint8 *pu8In, dm_in size_t uLen, dm_out char *pcHexOut)
 {
-  static const char s_acHex[] = "0123456789abcdef";
-  size_t uI = 0u;
-
-  for (uI = 0u; uI < uLen; uI++)
+  if ((NULL == pcHexOut) || ((NULL == pu8In) && (uLen > 0u)))
   {
-    pcHexOut[uI * 2u] = s_acHex[(pu8In[uI] >> 4u) & 0x0Fu];
-    pcHexOut[uI * 2u + 1u] = s_acHex[pu8In[uI] & 0x0Fu];
+    return;
   }
-  pcHexOut[uLen * 2u] = '\0';
-}
-
-static int bf__cluster_hex_nibble(dm_in char cCh)
-{
-  if ((cCh >= '0') && (cCh <= '9'))
-  {
-    return (int)(cCh - '0');
-  }
-  if ((cCh >= 'a') && (cCh <= 'f'))
-  {
-    return (int)(cCh - 'a') + 10;
-  }
-  if ((cCh >= 'A') && (cCh <= 'F'))
-  {
-    return (int)(cCh - 'A') + 10;
-  }
-  return -1;
+  (void)dm_hex_encode(pu8In, uLen, pcHexOut, (uLen * 2u) + 1u, DM_HEX_FLAG_LOWER);
 }
 
 int bf__cluster_hex_decode(dm_in const char *pcHex, dm_out uint8 *pu8Out, dm_in size_t uOutLen)
 {
-  size_t uI = 0u;
+  size_t uHexLen = 0u;
+  size_t uDecLen = uOutLen;
 
-  if ((NULL == pcHex) || (NULL == pu8Out) || (strlen(pcHex) != (uOutLen * 2u)))
+  if ((NULL == pcHex) || (NULL == pu8Out))
   {
     return DM_INVALID;
   }
-  for (uI = 0u; uI < uOutLen; uI++)
+  uHexLen = strlen(pcHex);
+  if (uHexLen != (uOutLen * 2u))
   {
-    int iHi = bf__cluster_hex_nibble(pcHex[uI * 2u]);
-    int iLo = bf__cluster_hex_nibble(pcHex[uI * 2u + 1u]);
-    if ((iHi < 0) || (iLo < 0))
-    {
-      return DM_INVALID;
-    }
-    pu8Out[uI] = (uint8)(((uint32)iHi << 4u) | (uint32)iLo);
+    return DM_INVALID;
   }
-  return DM_OK;
+  return dm_hex_decode(pcHex, uHexLen, pu8Out, &uDecLen);
 }
 
 void bf__cluster_emit_event(dm_in uint16 u16TopicID, dm_in const char *pcEvent,
@@ -504,12 +482,15 @@ int bf_biz_cluster_init(dm_in const bf_biz_cluster_opt_st *pstOpt)
     stWdReq.pfCb = bf__cluster_on_watchdog_fire;
     (void)sched_schedule(&stWdReq, &g_stCluster.u32WatchdogJobID);
   }
+  bf__cl_remote_bind_hooks();
+  (void)bf_cluster_account_vault_sync_on_unlock();
 
   return DM_OK;
 }
 
 void bf_biz_cluster_fini(void)
 {
+  bf_svc_remote_shutdown();
   bf_cluster_cooldown_reset_all();
   if (0u != g_stCluster.u32WatchdogJobID)
   {

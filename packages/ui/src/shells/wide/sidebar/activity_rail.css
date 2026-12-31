@@ -1,0 +1,225 @@
+@import './activity_rail_brand.css';
+
+.bf-rail {
+  position: relative;
+  z-index: calc(var(--z-drawer) + 1);
+  width: 54px;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  overflow: visible;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--space-2) 0 var(--space-3);
+  background: var(--color-bg-rail);
+  border-right: 1px solid var(--color-border-subtle);
+}
+
+html[data-desktop='electron'] .bf-rail { border-right: none; }
+.bf-rail[data-rail-side='right'] { order: 99; border-right: none; border-left: 1px solid var(--color-border-subtle); }
+html[data-desktop='electron'] .bf-rail[data-rail-side='right'] { border-left: none; }
+.bf-rail[data-rail-side='right'] .bf-brand-tip { left: auto; right: calc(100% + 10px); }
+
+/* BF-824: Pinned top brand slot keeps overflow:visible for hover tip & Train 2 BF-838 portal */
+.bf-rail-pin-top {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: visible;
+}
+
+.bf-rail-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+}
+
+.bf-rail-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.bf-rail .bf-grp {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.bf-rail-top-grp {
+  flex-shrink: 0;
+}
+
+.bf-rail-bottom-grp {
+  margin-top: auto;
+  flex-shrink: 0;
+}
+
+.bf-rail-zone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.bf-rail-sep {
+  width: 24px;
+  height: 1px;
+  margin: 4px 0;
+  background: var(--color-border-strong);
+  opacity: 0.52;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+  pointer-events: none;
+}
+
+/* BF-496 / BF-738: Horizontal-only portal clip active ONLY during slide transition */
+.bf-brand-clip {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bf-brand-stage.is-switching .bf-brand-clip {
+  clip-path: inset(-12px 3px -10px 3px);
+}
+
+.bf-brand-slide {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.bf-brand-slide.is-in { will-change: transform, opacity; animation: bf-brand-portal-in 0.64s cubic-bezier(0.22, 1, 0.36, 1) both; }
+.bf-brand-slide.is-out { pointer-events: none; will-change: transform, opacity; animation: bf-brand-portal-out 0.58s cubic-bezier(0.4, 0, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .bf-brand-slide.is-in, .bf-brand-slide.is-out { animation: none !important; }
+}
+
+.bf-rail .bf-btn {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  padding: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .bf-rail .bf-btn:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-text-primary);
+  }
+}
+
+.bf-rail .bf-btn.is-active {
+  background: var(--color-surface-active);
+  color: var(--color-text-primary);
+}
+
+.bf-rail .bf-btn.is-dragging {
+  opacity: 0.45;
+}
+
+.bf-rail .bf-btn.is-drop-before::before,
+.bf-rail .bf-btn.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--color-accent);
+  pointer-events: none;
+  z-index: 4;
+  box-shadow: -3px 0 0 1.5px var(--color-accent);
+}
+
+.bf-rail .bf-btn.is-drop-before::before {
+  top: -4px;
+}
+
+.bf-rail .bf-btn.is-drop-after::after {
+  bottom: -4px;
+}
+
+.bf-rail-wordmark {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  text-transform: lowercase;
+}
+
+.bf-rail .bf-avatar-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bf-rail .bf-avatar-btn.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+
+.bf-rail .bf-avatar-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success);
+  border: 2px solid var(--color-bg-rail);
+  pointer-events: none;
+}
+
+/* BF-807 / BF-824: Slim ActivityRail in compact phone landscape (844x390) */
+@media (max-height: 500px) and (orientation: landscape) {
+  .bf-rail { width: 44px; padding: 4px 0 6px; }
+  .bf-rail-scroll, .bf-rail .bf-grp, .bf-rail-zone { gap: 3px; }
+  .bf-rail-zone { padding-bottom: 3px; }
+  .bf-rail .bf-brand { width: 34px; height: 34px; }
+  .bf-rail .bf-btn { width: 32px; height: 32px; }
+}

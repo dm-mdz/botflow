@@ -1,0 +1,725 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		BF6190000000000000000201 /* BotFlowTabletApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000101 /* BotFlowTabletApp.swift */; };
+		BF6190000000000000000202 /* TabletWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000102 /* TabletWebViewController.swift */; };
+		BF6190000000000000000229 /* TabletWebViewKeyboardThemeExt.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000132 /* TabletWebViewKeyboardThemeExt.swift */; };
+		BF6190000000000000000203 /* TabletH264SurfaceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000103 /* TabletH264SurfaceBridge.swift */; };
+		BF6190000000000000000204 /* TabletMicBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000104 /* TabletMicBridge.swift */; };
+		BF6190000000000000000230 /* AppleNativeAsrCore.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000133 /* AppleNativeAsrCore.swift */; };
+		BF6190000000000000000205 /* TabletPairingBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000105 /* TabletPairingBridge.swift */; };
+		BF6190000000000000000209 /* TabletPairingSpkiAndCamera.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000109 /* TabletPairingSpkiAndCamera.swift */; };
+		BF6190000000000000000210 /* TabletLanDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000110 /* TabletLanDiscovery.swift */; };
+		BF6190000000000000000211 /* TabletFileShareBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000111 /* TabletFileShareBridge.swift */; };
+		BF6190000000000000000206 /* TabletSecureStorageBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000106 /* TabletSecureStorageBridge.swift */; };
+		BF6190000000000000000212 /* MobileBonjourDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000112 /* MobileBonjourDiscovery.swift */; };
+		BF6190000000000000000213 /* MobileSystemCapabilitiesBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000113 /* MobileSystemCapabilitiesBridge.swift */; };
+		BF6190000000000000000214 /* MobilePreviewWebViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000114 /* MobilePreviewWebViewController.swift */; };
+		BF6190000000000000000215 /* MobileSchemeHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000115 /* MobileSchemeHandler.swift */; };
+		BF6190000000000000000217 /* MobileAudioLifecycleQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000117 /* MobileAudioLifecycleQueue.swift */; };
+		BF6190000000000000000218 /* AppStoreCompliance.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000118 /* AppStoreCompliance.swift */; };
+		BF6190000000000000000224 /* OfflineDemoModeController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000124 /* OfflineDemoModeController.swift */; };
+		BF6190000000000000000225 /* BotFlowRootViewController+AfarDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000125 /* BotFlowRootViewController+AfarDemo.swift */; };
+		BF6190000000000000000227 /* MobileRemoteDeskBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000129 /* MobileRemoteDeskBridge.swift */; };
+		BF6190000000000000000226 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000126 /* InfoPlist.strings */; };
+		BF6190000000000000000216 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000116 /* PrivacyInfo.xcprivacy */; };
+		BF6190000000000000000208 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000108 /* Assets.xcassets */; };
+		BF6190000000000000000228 /* AfarRemoteDeskTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000130 /* AfarRemoteDeskTests.swift */; };
+		BF6190000000000000000235 /* BotFlowAfarStreamAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000000135 /* BotFlowAfarStreamAdapter.swift */; };
+		BF6190000000000000002301 /* AFStreamAudioCoordinator.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001301 /* AFStreamAudioCoordinator.m */; };
+		BF6190000000000000002302 /* AFStreamAudioCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001302 /* AFStreamAudioCrypto.swift */; };
+		BF6190000000000000002303 /* AFStreamAudioEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001303 /* AFStreamAudioEngine.m */; };
+		BF6190000000000000002304 /* AFStreamAudioOverlayView.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001304 /* AFStreamAudioOverlayView.m */; };
+		BF6190000000000000002305 /* AFStreamAudioSync.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001305 /* AFStreamAudioSync.m */; };
+		BF6190000000000000002306 /* AFStreamCrypto.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001306 /* AFStreamCrypto.swift */; };
+		BF6190000000000000002307 /* AFStreamCryptoHelpers.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001307 /* AFStreamCryptoHelpers.swift */; };
+		BF6190000000000000002308 /* AFStreamDecoder.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001308 /* AFStreamDecoder.m */; };
+		BF6190000000000000002309 /* AFStreamGlassUI.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001309 /* AFStreamGlassUI.m */; };
+		BF6190000000000000002310 /* AFStreamHudController.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001310 /* AFStreamHudController.m */; };
+		BF6190000000000000002311 /* AFStreamInput.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001311 /* AFStreamInput.m */; };
+		BF6190000000000000002312 /* AFStreamInputIme.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001312 /* AFStreamInputIme.m */; };
+		BF6190000000000000002313 /* AFStreamInputTouch.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001313 /* AFStreamInputTouch.m */; };
+		BF6190000000000000002314 /* AFStreamInputTouchRing.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001314 /* AFStreamInputTouchRing.m */; };
+		BF6190000000000000002315 /* AFStreamKeyboardAvoidance.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001315 /* AFStreamKeyboardAvoidance.m */; };
+		BF6190000000000000002316 /* AFStreamMicCapture.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001316 /* AFStreamMicCapture.m */; };
+		BF6190000000000000002317 /* AFStreamShortcutBarController.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001317 /* AFStreamShortcutBarController.m */; };
+		BF6190000000000000002318 /* AFStreamSwitchPopoverController.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001318 /* AFStreamSwitchPopoverController.m */; };
+		BF6190000000000000002319 /* AFStreamTypes.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001319 /* AFStreamTypes.m */; };
+		BF6190000000000000002320 /* AFStreamViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001320 /* AFStreamViewController.m */; };
+		BF6190000000000000002321 /* af_aud_udp.c in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001321 /* af_aud_udp.c */; };
+		BF6190000000000000002322 /* af_direct_proto.c in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001322 /* af_direct_proto.c */; };
+		BF6190000000000000002323 /* af_ipad_touch.c in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001323 /* af_ipad_touch.c */; };
+		BF6190000000000000002324 /* af_vid_udp.c in Sources */ = {isa = PBXBuildFile; fileRef = BF6190000000000000001324 /* af_vid_udp.c */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BF6190000000000000000017 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BF6190000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BF6190000000000000000010;
+			remoteInfo = BotFlowTablet;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		BF6190000000000000000100 /* BotFlowTablet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BotFlowTablet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BF6190000000000000000101 /* BotFlowTabletApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotFlowTabletApp.swift; sourceTree = "<group>"; };
+		BF6190000000000000000102 /* TabletWebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletWebViewController.swift; sourceTree = "<group>"; };
+		BF6190000000000000000132 /* TabletWebViewKeyboardThemeExt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletWebViewKeyboardThemeExt.swift; sourceTree = "<group>"; };
+		BF6190000000000000000103 /* TabletH264SurfaceBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletH264SurfaceBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000104 /* TabletMicBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletMicBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000133 /* AppleNativeAsrCore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleNativeAsrCore.swift; sourceTree = "<group>"; };
+		BF6190000000000000000105 /* TabletPairingBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletPairingBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000109 /* TabletPairingSpkiAndCamera.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletPairingSpkiAndCamera.swift; sourceTree = "<group>"; };
+		BF6190000000000000000110 /* TabletLanDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletLanDiscovery.swift; sourceTree = "<group>"; };
+		BF6190000000000000000111 /* TabletFileShareBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletFileShareBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000106 /* TabletSecureStorageBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TabletSecureStorageBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000112 /* MobileBonjourDiscovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileBonjourDiscovery.swift; sourceTree = "<group>"; };
+		BF6190000000000000000113 /* MobileSystemCapabilitiesBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSystemCapabilitiesBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000114 /* MobilePreviewWebViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobilePreviewWebViewController.swift; sourceTree = "<group>"; };
+		BF6190000000000000000115 /* MobileSchemeHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileSchemeHandler.swift; sourceTree = "<group>"; };
+		BF6190000000000000000117 /* MobileAudioLifecycleQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileAudioLifecycleQueue.swift; sourceTree = "<group>"; };
+		BF6190000000000000000118 /* AppStoreCompliance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppStoreCompliance.swift; sourceTree = "<group>"; };
+		BF6190000000000000000124 /* OfflineDemoModeController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OfflineDemoModeController.swift; sourceTree = "<group>"; };
+		BF6190000000000000000125 /* BotFlowRootViewController+AfarDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "BotFlowRootViewController+AfarDemo.swift"; sourceTree = "<group>"; };
+		BF6190000000000000000129 /* MobileRemoteDeskBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileRemoteDeskBridge.swift; sourceTree = "<group>"; };
+		BF6190000000000000000127 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		BF6190000000000000000128 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		BF6190000000000000000116 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		BF6190000000000000000107 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BF6190000000000000000108 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BF6190000000000000000130 /* AfarRemoteDeskTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AfarRemoteDeskTests.swift; sourceTree = "<group>"; };
+		BF6190000000000000000131 /* BotFlowTabletTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BotFlowTabletTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		BF6190000000000000000135 /* BotFlowAfarStreamAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotFlowAfarStreamAdapter.swift; sourceTree = "<group>"; };
+		BF6190000000000000000136 /* BotFlowTablet-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = BotFlowTablet-Bridging-Header.h; sourceTree = "<group>"; };
+		BF6190000000000000001301 /* AFStreamAudioCoordinator.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamAudioCoordinator.m; sourceTree = "<group>"; };
+		BF6190000000000000001302 /* AFStreamAudioCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFStreamAudioCrypto.swift; sourceTree = "<group>"; };
+		BF6190000000000000001303 /* AFStreamAudioEngine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamAudioEngine.m; sourceTree = "<group>"; };
+		BF6190000000000000001304 /* AFStreamAudioOverlayView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamAudioOverlayView.m; sourceTree = "<group>"; };
+		BF6190000000000000001305 /* AFStreamAudioSync.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamAudioSync.m; sourceTree = "<group>"; };
+		BF6190000000000000001306 /* AFStreamCrypto.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFStreamCrypto.swift; sourceTree = "<group>"; };
+		BF6190000000000000001307 /* AFStreamCryptoHelpers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AFStreamCryptoHelpers.swift; sourceTree = "<group>"; };
+		BF6190000000000000001308 /* AFStreamDecoder.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamDecoder.m; sourceTree = "<group>"; };
+		BF6190000000000000001309 /* AFStreamGlassUI.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamGlassUI.m; sourceTree = "<group>"; };
+		BF6190000000000000001310 /* AFStreamHudController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamHudController.m; sourceTree = "<group>"; };
+		BF6190000000000000001311 /* AFStreamInput.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamInput.m; sourceTree = "<group>"; };
+		BF6190000000000000001312 /* AFStreamInputIme.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamInputIme.m; sourceTree = "<group>"; };
+		BF6190000000000000001313 /* AFStreamInputTouch.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamInputTouch.m; sourceTree = "<group>"; };
+		BF6190000000000000001314 /* AFStreamInputTouchRing.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamInputTouchRing.m; sourceTree = "<group>"; };
+		BF6190000000000000001315 /* AFStreamKeyboardAvoidance.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamKeyboardAvoidance.m; sourceTree = "<group>"; };
+		BF6190000000000000001316 /* AFStreamMicCapture.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamMicCapture.m; sourceTree = "<group>"; };
+		BF6190000000000000001317 /* AFStreamShortcutBarController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamShortcutBarController.m; sourceTree = "<group>"; };
+		BF6190000000000000001318 /* AFStreamSwitchPopoverController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamSwitchPopoverController.m; sourceTree = "<group>"; };
+		BF6190000000000000001319 /* AFStreamTypes.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamTypes.m; sourceTree = "<group>"; };
+		BF6190000000000000001320 /* AFStreamViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = AFStreamViewController.m; sourceTree = "<group>"; };
+		BF6190000000000000001321 /* af_aud_udp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = af_aud_udp.c; sourceTree = "<group>"; };
+		BF6190000000000000001322 /* af_direct_proto.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = af_direct_proto.c; sourceTree = "<group>"; };
+		BF6190000000000000001323 /* af_ipad_touch.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = af_ipad_touch.c; sourceTree = "<group>"; };
+		BF6190000000000000001324 /* af_vid_udp.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = af_vid_udp.c; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BF6190000000000000000021 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		BF6190000000000000000030 = {
+			isa = PBXGroup;
+			children = (
+				BF6190000000000000000101 /* BotFlowTabletApp.swift */,
+				BF6190000000000000000102 /* TabletWebViewController.swift */,
+				BF6190000000000000000132 /* TabletWebViewKeyboardThemeExt.swift */,
+				BF6190000000000000000031 /* Bridges */,
+				BF6190000000000000000034 /* AfarStream */,
+				BF6190000000000000000136 /* BotFlowTablet-Bridging-Header.h */,
+				BF6190000000000000000107 /* Info.plist */,
+				BF6190000000000000000126 /* InfoPlist.strings */,
+				BF6190000000000000000116 /* PrivacyInfo.xcprivacy */,
+				BF6190000000000000000108 /* Assets.xcassets */,
+				BF6190000000000000000033 /* Tests */,
+				BF6190000000000000000032 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		BF6190000000000000000031 /* Bridges */ = {
+			isa = PBXGroup;
+			children = (
+				BF6190000000000000000103 /* TabletH264SurfaceBridge.swift */,
+				BF6190000000000000000104 /* TabletMicBridge.swift */,
+				BF6190000000000000000133 /* AppleNativeAsrCore.swift */,
+				BF6190000000000000000105 /* TabletPairingBridge.swift */,
+				BF6190000000000000000109 /* TabletPairingSpkiAndCamera.swift */,
+				BF6190000000000000000110 /* TabletLanDiscovery.swift */,
+				BF6190000000000000000111 /* TabletFileShareBridge.swift */,
+				BF6190000000000000000106 /* TabletSecureStorageBridge.swift */,
+				BF6190000000000000000112 /* MobileBonjourDiscovery.swift */,
+				BF6190000000000000000113 /* MobileSystemCapabilitiesBridge.swift */,
+				BF6190000000000000000114 /* MobilePreviewWebViewController.swift */,
+				BF6190000000000000000115 /* MobileSchemeHandler.swift */,
+				BF6190000000000000000117 /* MobileAudioLifecycleQueue.swift */,
+				BF6190000000000000000118 /* AppStoreCompliance.swift */,
+				BF6190000000000000000124 /* OfflineDemoModeController.swift */,
+				BF6190000000000000000125 /* BotFlowRootViewController+AfarDemo.swift */,
+				BF6190000000000000000129 /* MobileRemoteDeskBridge.swift */,
+				BF6190000000000000000135 /* BotFlowAfarStreamAdapter.swift */,
+			);
+			path = Bridges;
+			sourceTree = "<group>";
+		};
+		BF6190000000000000000032 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BF6190000000000000000100 /* BotFlowTablet.app */,
+				BF6190000000000000000131 /* BotFlowTabletTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		BF6190000000000000000033 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				BF6190000000000000000130 /* AfarRemoteDeskTests.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		BF6190000000000000000034 /* AfarStream */ = {
+			isa = PBXGroup;
+			children = (
+				BF6190000000000000001301 /* AFStreamAudioCoordinator.m */,
+				BF6190000000000000001302 /* AFStreamAudioCrypto.swift */,
+				BF6190000000000000001303 /* AFStreamAudioEngine.m */,
+				BF6190000000000000001304 /* AFStreamAudioOverlayView.m */,
+				BF6190000000000000001305 /* AFStreamAudioSync.m */,
+				BF6190000000000000001306 /* AFStreamCrypto.swift */,
+				BF6190000000000000001307 /* AFStreamCryptoHelpers.swift */,
+				BF6190000000000000001308 /* AFStreamDecoder.m */,
+				BF6190000000000000001309 /* AFStreamGlassUI.m */,
+				BF6190000000000000001310 /* AFStreamHudController.m */,
+				BF6190000000000000001311 /* AFStreamInput.m */,
+				BF6190000000000000001312 /* AFStreamInputIme.m */,
+				BF6190000000000000001313 /* AFStreamInputTouch.m */,
+				BF6190000000000000001314 /* AFStreamInputTouchRing.m */,
+				BF6190000000000000001315 /* AFStreamKeyboardAvoidance.m */,
+				BF6190000000000000001316 /* AFStreamMicCapture.m */,
+				BF6190000000000000001317 /* AFStreamShortcutBarController.m */,
+				BF6190000000000000001318 /* AFStreamSwitchPopoverController.m */,
+				BF6190000000000000001319 /* AFStreamTypes.m */,
+				BF6190000000000000001320 /* AFStreamViewController.m */,
+				BF6190000000000000000035 /* proto */,
+			);
+			path = AfarStream;
+			sourceTree = "<group>";
+		};
+		BF6190000000000000000035 /* proto */ = {
+			isa = PBXGroup;
+			children = (
+				BF6190000000000000001321 /* af_aud_udp.c */,
+				BF6190000000000000001322 /* af_direct_proto.c */,
+				BF6190000000000000001323 /* af_ipad_touch.c */,
+				BF6190000000000000001324 /* af_vid_udp.c */,
+			);
+			path = proto;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		BF6190000000000000000010 /* BotFlowTablet */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BF6190000000000000000011 /* Build configuration list for PBXNativeTarget "BotFlowTablet" */;
+			buildPhases = (
+				BF6190000000000000000020 /* Sources */,
+				BF6190000000000000000021 /* Frameworks */,
+				BF6190000000000000000022 /* Resources */,
+				BF6190000000000000000023 /* Bundle Desktop UI Assets */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BotFlowTablet;
+			productName = BotFlowTablet;
+			productReference = BF6190000000000000000100 /* BotFlowTablet.app */;
+			productType = "com.apple.product-type.application";
+		};
+		BF6190000000000000000015 /* BotFlowTabletTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BF6190000000000000000016 /* Build configuration list for PBXNativeTarget "BotFlowTabletTests" */;
+			buildPhases = (
+				BF6190000000000000000024 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				BF6190000000000000000018 /* PBXTargetDependency */,
+			);
+			name = BotFlowTabletTests;
+			productName = BotFlowTabletTests;
+			productReference = BF6190000000000000000131 /* BotFlowTabletTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		BF6190000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					BF6190000000000000000010 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					BF6190000000000000000015 = {
+						TestTargetID = BF6190000000000000000010;
+					};
+				};
+			};
+			buildConfigurationList = BF6190000000000000000002 /* Build configuration list for PBXProject "BotFlowTablet" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = BF6190000000000000000030;
+			productRefGroup = BF6190000000000000000032 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				BF6190000000000000000010 /* BotFlowTablet */,
+				BF6190000000000000000015 /* BotFlowTabletTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		BF6190000000000000000022 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BF6190000000000000000208 /* Assets.xcassets in Resources */,
+				BF6190000000000000000216 /* PrivacyInfo.xcprivacy in Resources */,
+				BF6190000000000000000226 /* InfoPlist.strings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		BF6190000000000000000126 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				BF6190000000000000000127 /* en */,
+				BF6190000000000000000128 /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		BF6190000000000000000023 /* Bundle Desktop UI Assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Bundle Desktop UI Assets";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "set -euo pipefail\nDEST=\"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/desktop_ui\"\nENV_DIST=\"${BOTFLOW_DESKTOP_DIST_DIR:-}\"\nRES_DIST=\"${SRCROOT}/Resources/desktop_ui\"\nDESKTOP_DIST=\"${SRCROOT}/../../../packages/ui/dist\"\nSHIM_SRC=\"${SRCROOT}/../bridge/bf_mobile_host_shim.js\"\nPOC_HTML=\"${SRCROOT}/Resources/poc_step0.html\"\n\nrm -rf \"${DEST}\"\nmkdir -p \"${DEST}\"\n\nif [ -n \"${ENV_DIST}\" ] && [ -f \"${ENV_DIST}/index.html\" ]; then\n  cp -R \"${ENV_DIST}/.\" \"${DEST}/\"\nelif [ -f \"${RES_DIST}/index.html\" ]; then\n  cp -R \"${RES_DIST}/.\" \"${DEST}/\"\nelif [ -f \"${DESKTOP_DIST}/index.html\" ]; then\n  cp -R \"${DESKTOP_DIST}/.\" \"${DEST}/\"\nelse\n  echo \"error: desktop_ui dist not found at ${ENV_DIST:-<unset>}, ${RES_DIST}, or ${DESKTOP_DIST}.\" >&2\n  exit 1\nfi\n\nif [ -f \"${SHIM_SRC}\" ]; then\n  cp \"${SHIM_SRC}\" \"${DEST}/bf_mobile_host_shim.js\"\n  cp \"${SHIM_SRC}\" \"${DEST}/bf_tablet_host_shim.js\"\nfi\n\nif [ -f \"${POC_HTML}\" ]; then\n  cp \"${POC_HTML}\" \"${DEST}/poc_step0.html\"\nfi\n\nif [ ! -f \"${DEST}/index.html\" ] || [ ! -f \"${DEST}/bf_mobile_host_shim.js\" ]; then\n  echo \"error: bundled desktop_ui is incomplete (missing index.html or bf_mobile_host_shim.js)\" >&2\n  exit 1\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		BF6190000000000000000020 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BF6190000000000000000201 /* BotFlowTabletApp.swift in Sources */,
+				BF6190000000000000000202 /* TabletWebViewController.swift in Sources */,
+				BF6190000000000000000229 /* TabletWebViewKeyboardThemeExt.swift in Sources */,
+				BF6190000000000000000203 /* TabletH264SurfaceBridge.swift in Sources */,
+				BF6190000000000000000204 /* TabletMicBridge.swift in Sources */,
+				BF6190000000000000000230 /* AppleNativeAsrCore.swift in Sources */,
+				BF6190000000000000000205 /* TabletPairingBridge.swift in Sources */,
+				BF6190000000000000000209 /* TabletPairingSpkiAndCamera.swift in Sources */,
+				BF6190000000000000000210 /* TabletLanDiscovery.swift in Sources */,
+				BF6190000000000000000211 /* TabletFileShareBridge.swift in Sources */,
+				BF6190000000000000000206 /* TabletSecureStorageBridge.swift in Sources */,
+				BF6190000000000000000212 /* MobileBonjourDiscovery.swift in Sources */,
+				BF6190000000000000000213 /* MobileSystemCapabilitiesBridge.swift in Sources */,
+				BF6190000000000000000214 /* MobilePreviewWebViewController.swift in Sources */,
+				BF6190000000000000000215 /* MobileSchemeHandler.swift in Sources */,
+				BF6190000000000000000217 /* MobileAudioLifecycleQueue.swift in Sources */,
+				BF6190000000000000000218 /* AppStoreCompliance.swift in Sources */,
+				BF6190000000000000000224 /* OfflineDemoModeController.swift in Sources */,
+				BF6190000000000000000225 /* BotFlowRootViewController+AfarDemo.swift in Sources */,
+				BF6190000000000000000227 /* MobileRemoteDeskBridge.swift in Sources */,
+				BF6190000000000000000235 /* BotFlowAfarStreamAdapter.swift in Sources */,
+				BF6190000000000000002301 /* AFStreamAudioCoordinator.m in Sources */,
+				BF6190000000000000002302 /* AFStreamAudioCrypto.swift in Sources */,
+				BF6190000000000000002303 /* AFStreamAudioEngine.m in Sources */,
+				BF6190000000000000002304 /* AFStreamAudioOverlayView.m in Sources */,
+				BF6190000000000000002305 /* AFStreamAudioSync.m in Sources */,
+				BF6190000000000000002306 /* AFStreamCrypto.swift in Sources */,
+				BF6190000000000000002307 /* AFStreamCryptoHelpers.swift in Sources */,
+				BF6190000000000000002308 /* AFStreamDecoder.m in Sources */,
+				BF6190000000000000002309 /* AFStreamGlassUI.m in Sources */,
+				BF6190000000000000002310 /* AFStreamHudController.m in Sources */,
+				BF6190000000000000002311 /* AFStreamInput.m in Sources */,
+				BF6190000000000000002312 /* AFStreamInputIme.m in Sources */,
+				BF6190000000000000002313 /* AFStreamInputTouch.m in Sources */,
+				BF6190000000000000002314 /* AFStreamInputTouchRing.m in Sources */,
+				BF6190000000000000002315 /* AFStreamKeyboardAvoidance.m in Sources */,
+				BF6190000000000000002316 /* AFStreamMicCapture.m in Sources */,
+				BF6190000000000000002317 /* AFStreamShortcutBarController.m in Sources */,
+				BF6190000000000000002318 /* AFStreamSwitchPopoverController.m in Sources */,
+				BF6190000000000000002319 /* AFStreamTypes.m in Sources */,
+				BF6190000000000000002320 /* AFStreamViewController.m in Sources */,
+				BF6190000000000000002321 /* af_aud_udp.c in Sources */,
+				BF6190000000000000002322 /* af_direct_proto.c in Sources */,
+				BF6190000000000000002323 /* af_ipad_touch.c in Sources */,
+				BF6190000000000000002324 /* af_vid_udp.c in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BF6190000000000000000024 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				BF6190000000000000000228 /* AfarRemoteDeskTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BF6190000000000000000018 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BF6190000000000000000010 /* BotFlowTablet */;
+			targetProxy = BF6190000000000000000017 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		BF6190000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		BF6190000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		BF6190000000000000000012 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream",
+					"$(SRCROOT)/AfarStream/proto",
+					"$(SRCROOT)/AfarStream/opus/include",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream/opus/$(PLATFORM_NAME)",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lopus",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "BotFlowTablet-Bridging-Header.h";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "$(BOTFLOW_APPLE_TEAM_ID)";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 3.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.botflow.portable;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BF6190000000000000000013 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream",
+					"$(SRCROOT)/AfarStream/proto",
+					"$(SRCROOT)/AfarStream/opus/include",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream/opus/$(PLATFORM_NAME)",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lopus",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "BotFlowTablet-Bridging-Header.h";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "$(BOTFLOW_APPLE_TEAM_ID)";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 3.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.botflow.portable;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BF6190000000000000000005 /* AppStoreRelease */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = APP_STORE;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = AppStoreRelease;
+		};
+		BF6190000000000000000014 /* AppStoreRelease */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream",
+					"$(SRCROOT)/AfarStream/proto",
+					"$(SRCROOT)/AfarStream/opus/include",
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream/opus/$(PLATFORM_NAME)",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lopus",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "BotFlowTablet-Bridging-Header.h";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "$(BOTFLOW_APPLE_TEAM_ID)";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 3.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.botflow.portable;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = APP_STORE;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = AppStoreRelease;
+		};
+		BF6190000000000000000040 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream",
+					"$(SRCROOT)/AfarStream/proto",
+					"$(SRCROOT)/AfarStream/opus/include",
+				);
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "$(BOTFLOW_APPLE_TEAM_ID)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.botflow.portable.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BotFlowTablet.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BotFlowTablet";
+			};
+			name = Debug;
+		};
+		BF6190000000000000000041 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream",
+					"$(SRCROOT)/AfarStream/proto",
+					"$(SRCROOT)/AfarStream/opus/include",
+				);
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "$(BOTFLOW_APPLE_TEAM_ID)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.botflow.portable.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BotFlowTablet.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BotFlowTablet";
+			};
+			name = Release;
+		};
+		BF6190000000000000000042 /* AppStoreRelease */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/AfarStream",
+					"$(SRCROOT)/AfarStream/proto",
+					"$(SRCROOT)/AfarStream/opus/include",
+				);
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = "$(BOTFLOW_APPLE_TEAM_ID)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				PRODUCT_BUNDLE_IDENTIFIER = io.botflow.portable.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/BotFlowTablet.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/BotFlowTablet";
+			};
+			name = AppStoreRelease;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		BF6190000000000000000002 /* Build configuration list for PBXProject "BotFlowTablet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BF6190000000000000000003 /* Debug */,
+				BF6190000000000000000004 /* Release */,
+				BF6190000000000000000005 /* AppStoreRelease */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BF6190000000000000000011 /* Build configuration list for PBXNativeTarget "BotFlowTablet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BF6190000000000000000012 /* Debug */,
+				BF6190000000000000000013 /* Release */,
+				BF6190000000000000000014 /* AppStoreRelease */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BF6190000000000000000016 /* Build configuration list for PBXNativeTarget "BotFlowTabletTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BF6190000000000000000040 /* Debug */,
+				BF6190000000000000000041 /* Release */,
+				BF6190000000000000000042 /* AppStoreRelease */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = BF6190000000000000000001 /* Project object */;
+}

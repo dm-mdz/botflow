@@ -12,7 +12,7 @@
 #define DM_LOG_MOD "api.acp.updater"
 
 #include "bf_api_acp_priv.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/usage/bf_svc_usage_ext.h"
@@ -38,11 +38,21 @@
 #define BF_ACP_UPDATER_PROC_MAX_SEC 180u
 #define BF_ACP_UPDATER_TAIL_CAP 512u
 #define BF_ACP_UPDATER_STATE_MAX_BYTES (256u * 1024u)
-#define BF_ACP_UPDATER_VENDORS_MAX 6u
+#define BF_ACP_UPDATER_VENDORS_MAX 8u
+_Static_assert(BF_ACP_UPDATER_VENDORS_MAX >= BF_VENDOR_COUNT,
+               "BF_ACP_UPDATER_VENDORS_MAX must cover BF_VENDOR_COUNT");
+
+typedef enum bf_acp_updater_kind
+{
+  BF_ACP_UPD_NONE = 0u,       /* 显式禁自动更新：tick 跳过 + build_cmd 返 DM_FALSE，0 进程启动 */
+  BF_ACP_UPD_NATIVE_CLI = 1u, /* 原生自更新：<resolved_path> update（agy 专用，100% 保持原行为） */
+  BF_ACP_UPD_NPM_GLOBAL = 2u  /* npm install -g <pcNpmPkg> */
+} bf_acp_updater_kind_et;
 
 typedef struct bf_acp_updater_spec
 {
   const char *pcVendor;
+  bf_acp_updater_kind_et eKind;
   const char *pcNpmPkg;
 } bf_acp_updater_spec_st;
 
@@ -77,12 +87,14 @@ typedef struct bf_acp_updater_state
 } bf_acp_updater_state_st;
 
 static const bf_acp_updater_spec_st g_astUpdaterSpecs[BF_ACP_UPDATER_VENDORS_MAX] = {
-    {"agy", NULL},
-    {"claude", "@anthropic-ai/claude-code@latest"},
-    {"codex", "@openai/codex@latest"},
-    {"opencode", "opencode-ai@latest"},
-    {"gemini", "@google/gemini-cli@latest"},
-    {"deepseek", "@deepseek-ai/dsh@latest"},
+    {"agy", BF_ACP_UPD_NATIVE_CLI, NULL},
+    {"claude", BF_ACP_UPD_NPM_GLOBAL, "@anthropic-ai/claude-code@latest"},
+    {"codex", BF_ACP_UPD_NPM_GLOBAL, "@openai/codex@latest"},
+    {"opencode", BF_ACP_UPD_NPM_GLOBAL, "opencode-ai@latest"},
+    {"gemini", BF_ACP_UPD_NPM_GLOBAL, "@google/gemini-cli@latest"},
+    {"deepseek", BF_ACP_UPD_NPM_GLOBAL, "@deepseek-ai/dsh@latest"},
+    {"qwen", BF_ACP_UPD_NPM_GLOBAL, "@qwen-code/qwen-code@latest"},
+    {"kimi", BF_ACP_UPD_NONE, NULL},
 };
 
 static bf_acp_updater_state_st g_stUpdater;
@@ -482,7 +494,16 @@ static bool_t bf_acp__updater_build_cmd(dm_in const bf_acp_updater_spec_st *pstS
                                         dm_out const char *apcArgsOut[4],
                                         dm_out uint32 *pu32ArgCntOut)
 {
-  if (NULL == pstSpec->pcNpmPkg)
+  if ((NULL == pstSpec) || (NULL == pstProbe) || (NULL == pcExeOut) || (0u == uExeCap) ||
+      (NULL == apcArgsOut) || (NULL == pu32ArgCntOut))
+  {
+    return DM_FALSE;
+  }
+  if (BF_ACP_UPD_NONE == pstSpec->eKind)
+  {
+    return DM_FALSE;
+  }
+  if (BF_ACP_UPD_NATIVE_CLI == pstSpec->eKind)
   {
     if ('\0' == pstProbe->acResolvedPath[0])
     {
@@ -494,6 +515,11 @@ static bool_t bf_acp__updater_build_cmd(dm_in const bf_acp_updater_spec_st *pstS
     *pu32ArgCntOut = 1u;
     return DM_TRUE;
   }
+  if ((BF_ACP_UPD_NPM_GLOBAL != pstSpec->eKind) || (NULL == pstSpec->pcNpmPkg) ||
+      ('\0' == pstSpec->pcNpmPkg[0]))
+  {
+    return DM_FALSE;
+  }
   if (DM_TRUE != catalog_find_bin_in_path("npm", pcExeOut, uExeCap))
   {
     return DM_FALSE;
@@ -504,6 +530,21 @@ static bool_t bf_acp__updater_build_cmd(dm_in const bf_acp_updater_spec_st *pstS
   apcArgsOut[3] = NULL;
   *pu32ArgCntOut = 3u;
   return DM_TRUE;
+}
+
+bool_t bf_acp__updater_resolve_cmd(dm_in const char *pcVendor,
+                                   dm_in const bf_cat_probe_item_st *pstProbe,
+                                   dm_out char *pcExeOut, dm_in size_t uExeCap,
+                                   dm_out const char *apcArgsOut[4], dm_out uint32 *pu32ArgCntOut)
+{
+  int iIdx = bf_acp__updater_vendor_index(pcVendor);
+
+  if (iIdx < 0)
+  {
+    return DM_FALSE;
+  }
+  return bf_acp__updater_build_cmd(&g_astUpdaterSpecs[iIdx], pstProbe, pcExeOut, uExeCap,
+                                   apcArgsOut, pu32ArgCntOut);
 }
 
 static bool_t bf_acp__updater_spawn_real(dm_in const char *pcExe, dm_in const char *const *ppcArgs,
@@ -585,8 +626,8 @@ static bool_t bf_acp__updater_launch_vendor(dm_in const bf_acp_updater_spec_st *
 
   memset(acExe, 0, sizeof(acExe));
   memset((void *)apcArgs, 0, sizeof(apcArgs));
-  if (DM_TRUE !=
-      bf_acp__updater_build_cmd(pstSpec, pstProbe, acExe, sizeof(acExe), apcArgs, &u32ArgCnt))
+  if (DM_TRUE != bf_acp__updater_resolve_cmd(pstSpec->pcVendor, pstProbe, acExe, sizeof(acExe),
+                                             apcArgs, &u32ArgCnt))
   {
     return DM_FALSE;
   }
@@ -682,7 +723,7 @@ void bf_acp__updater_fini(void)
   }
   if (BF_PROC_H_INVALID != g_stUpdater.hProc)
   {
-    (void)proc_stop(g_stUpdater.hProc);
+    (void)proc_kill(g_stUpdater.hProc);
     g_stUpdater.hProc = BF_PROC_H_INVALID;
   }
   g_stUpdater.bInFlight = DM_FALSE;
@@ -731,7 +772,7 @@ void bf_acp__updater_set_test_hooks(dm_in const bf_acp_updater_test_opt_st *pstO
 
 uint32 bf_acp__updater_tick_now(dm_in uint64 u64NowMonoMs, dm_in int64 i64NowUtcMs)
 {
-  bf_cat_probe_item_st astProbes[BF_VENDOR_COUNT];
+  bf_cat_probe_item_st astProbes[BF_ACP_UPDATER_VENDORS_MAX];
   uint32 u32ProbeCnt = 0u;
   uint32 u32I = 0u;
   uint32 u32P = 0u;
@@ -765,6 +806,11 @@ uint32 bf_acp__updater_tick_now(dm_in uint64 u64NowMonoMs, dm_in int64 i64NowUtc
     const bf_acp_updater_vstate_st *pstVs = &g_stUpdater.astVendors[u32I];
     const bf_cat_probe_item_st *pstMatch = NULL;
     char acCustom[512];
+
+    if (BF_ACP_UPD_NONE == pstSpec->eKind)
+    {
+      continue;
+    }
 
     if ((DM_TRUE == pstVs->bHasRecord) && (pstVs->i64NextDueUtcMs > i64NowUtcMs))
     {

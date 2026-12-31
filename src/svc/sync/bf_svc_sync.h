@@ -107,6 +107,7 @@ typedef void (*bf_sync_heartbeat_rx_fn)(dm_in const char *pcPeerID, dm_in uint32
                                         dm_in const char *pcRemotePrimary, dm_io void *pvUser);
 typedef void (*bf_sync_peer_lost_fn)(dm_in const char *pcPeerID, dm_in const char *pcReason,
                                      dm_io void *pvUser);
+typedef void (*bf_sync_peer_authed_fn)(dm_in const char *pcPeerID, dm_io void *pvUser);
 typedef bool_t (*bf_sync_proj_allowed_fn)(dm_in const char *pcProjUID, dm_io void *pvUser);
 typedef void (*bf_sync_blob_rx_fn)(dm_in const char *pcPeerID, dm_in uint16 u16SubOp,
                                    dm_in const uint8 *pu8Data, dm_in uint32 u32Len,
@@ -130,6 +131,7 @@ typedef struct bf_svc_sync_transport_hooks
   bf_sync_verify_peer_fn pfVerifyPeer;
   bf_sync_heartbeat_rx_fn pfOnHeartbeat;
   bf_sync_peer_lost_fn pfOnPeerLost;
+  bf_sync_peer_authed_fn pfOnPeerAuthed;
   bf_sync_proj_allowed_fn pfIsProjSyncEnabled;
   bf_sync_blob_rx_fn pfOnBlobFrame;
   bf_sync_rpc_req_rx_fn pfOnRpcReq;
@@ -175,12 +177,20 @@ int sync_register_entity(dm_in const bf_sync_entity_reg_st *pstReg);
 int sync_notify_change(dm_in const char *pcEntityType, dm_in const char *pcUid,
                        dm_in const char *pcJsonOpt);
 int sync_notify_delete(dm_in const char *pcEntityType, dm_in const char *pcUid);
+int sync_record_delete_tombstone_db(dm_in dm_db_st *pstDb, dm_in const char *pcEntityType,
+                                    dm_in const char *pcUid);
 int sync_flush_now(dm_in dm_db_st *pstDb, dm_in const char *pcTargetPeerID);
 int sync_flush_async(dm_in const char *pcTargetPeerID, dm_in bf_sync_flush_done_cb pfDone,
                      dm_io void *pvUser);
+void sync_quiesce_drop_pending(void);
 int sync_trigger_reconcile(dm_in const char *pcReason);
+typedef void (*bf_sync_oplog_pull_done_cb)(dm_in int iRc, dm_in const char *pcRawRespJsonOpt,
+                                           dm_io void *pvUser);
+
 int sync_oplog_pull_db(dm_in dm_db_st *pstDb, dm_in const char *pcPeerID, dm_in int64 i64SinceMs,
                        dm_in int64 i64NowMs, dm_out char **ppcRespJson);
+int sync_oplog_pull_async(dm_in const char *pcPeerID, dm_in int64 i64SinceMs, dm_in int64 i64NowMs,
+                          dm_in bf_sync_oplog_pull_done_cb pfDone, dm_io void *pvUser);
 int peer_send_chan(dm_in const char *pcPeerID, dm_in uint8 u8ChanID, dm_in const void *pvData,
                    dm_in uint32 u32Len);
 

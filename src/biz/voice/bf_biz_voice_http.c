@@ -16,7 +16,7 @@
 #include "bf_biz_voice_priv.h"
 #include "common/bf_common_util.h"
 #include "bf_mem_tags.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/sched/bf_svc_sched.h"
 
@@ -52,11 +52,14 @@ typedef struct voice_http_slot
   int iOpenHandles;
   bool_t bTcpInit;
   bool_t bTcpClosing;
+  bool_t bReusedConn;
+  bool_t bRetriedStale;
+  bool_t bReturnToPool;
   bool_t bGaiActive;
   bool_t bWorkActive;
   uint64 u64DeadlineMonoMs;
 
-  dm_tcp_st stTcp;
+  dm_tcp_st *pstTcp;
   dm_connect_st stConnReq;
   dm_write_st stWrReq;
   dm_getaddrinfo_st stGaiReq;
@@ -355,10 +358,11 @@ static void voice_http__maybe_release(dm_io voice_http_slot_st *pstS)
   }
 }
 
-static void voice_http__on_handle_close(dm_io dm_handle_st *pstH)
+static void voice_http__on_tcp_close_free(dm_io dm_handle_st *pstH)
 {
   voice_http_slot_st *pstS = (voice_http_slot_st *)dm_handle_get_data(pstH);
 
+  dm_free_tag(pstH);
   if (NULL == pstS)
   {
     return;
@@ -372,11 +376,27 @@ static void voice_http__on_handle_close(dm_io dm_handle_st *pstH)
 
 static void voice_http__close_handles(dm_io voice_http_slot_st *pstS)
 {
-  if ((DM_TRUE == pstS->bTcpInit) && (DM_FALSE == pstS->bTcpClosing))
+  if ((DM_TRUE == pstS->bTcpInit) && (DM_FALSE == pstS->bTcpClosing) && (NULL != pstS->pstTcp))
   {
-    pstS->bTcpClosing = DM_TRUE;
-    (void)dm_read_stop((dm_stream_st *)&pstS->stTcp);
-    dm_close((dm_handle_st *)&pstS->stTcp, voice_http__on_handle_close);
+    dm_tcp_st *pstTcp = pstS->pstTcp;
+    pstS->pstTcp = NULL;
+    pstS->bTcpInit = DM_FALSE;
+    if ((DM_OK == pstS->iResultRc) && (DM_TRUE == pstS->bReturnToPool))
+    {
+      (void)dm_read_stop((dm_stream_st *)pstTcp);
+      dm_handle_set_data((dm_handle_st *)pstTcp, NULL);
+      if (pstS->iOpenHandles > 0)
+      {
+        pstS->iOpenHandles--;
+      }
+      bf_voice_pool_put(pstS->stUrl.acHost, pstS->stUrl.u16Port, pstTcp);
+    }
+    else
+    {
+      pstS->bTcpClosing = DM_TRUE;
+      (void)dm_read_stop((dm_stream_st *)pstTcp);
+      dm_close((dm_handle_st *)pstTcp, voice_http__on_tcp_close_free);
+    }
   }
   voice_http__maybe_release(pstS);
 }
@@ -633,10 +653,44 @@ static void voice_http__on_alloc(dm_io dm_handle_st *pstH, dm_in size_t uSug,
   *pstBuf = dm_buf_init(pcMem, (NULL != pcMem) ? (unsigned int)uSz : 0u);
 }
 
+static void voice_http__start_fresh_tcp(dm_io voice_http_slot_st *pstS);
+
+static bool_t voice_http__try_stale_retry(dm_io voice_http_slot_st *pstS)
+{
+  dm_tcp_st *pstDead = NULL;
+
+  if ((DM_FALSE == pstS->bReusedConn) || (DM_TRUE == pstS->bRetriedStale) ||
+      (NULL == pstS->pu8ReqBuf) || (0u == pstS->uReqLen))
+  {
+    return DM_FALSE;
+  }
+  pstS->bReusedConn = DM_FALSE;
+  pstS->bRetriedStale = DM_TRUE;
+  pstS->bReturnToPool = DM_FALSE;
+  pstS->uRxLen = 0u;
+  bf_voice_pool_note_stale_retry();
+  if (NULL != pstS->pstTcp)
+  {
+    pstDead = pstS->pstTcp;
+    pstS->pstTcp = NULL;
+    pstS->bTcpInit = DM_FALSE;
+    if (pstS->iOpenHandles > 0)
+    {
+      pstS->iOpenHandles--;
+    }
+    (void)dm_read_stop((dm_stream_st *)pstDead);
+    dm_handle_set_data((dm_handle_st *)pstDead, NULL);
+    dm_close((dm_handle_st *)pstDead, voice_http__on_tcp_close_free);
+  }
+  voice_http__start_fresh_tcp(pstS);
+  return DM_TRUE;
+}
+
 static void voice_http__on_read(dm_io dm_stream_st *pstStream, dm_in ssize_t nRead,
                                 dm_in const dm_buf_st *pstBuf)
 {
   voice_http_slot_st *pstS = (voice_http_slot_st *)dm_handle_get_data((dm_handle_st *)pstStream);
+  bool_t bCanKeepAlive = DM_FALSE;
 
   if (NULL == pstS)
   {
@@ -649,6 +703,11 @@ static void voice_http__on_read(dm_io dm_stream_st *pstStream, dm_in ssize_t nRe
   if (nRead > 0)
   {
     size_t uAdd = (size_t)nRead;
+    if (NULL != pstS->pu8ReqBuf)
+    {
+      /* 收到首字节响应，说明暖连接活跃，立刻擦零并释放请求缓冲 */
+      voice_http__zero_free_req(pstS);
+    }
     if ((pstS->uRxLen + uAdd) > (BF_VOICE_HTTP_HDR_MAX + BF_VOICE_HTTP_RESP_MAX))
     {
       dm_free_tag(pstBuf->base);
@@ -682,8 +741,20 @@ static void voice_http__on_read(dm_io dm_stream_st *pstStream, dm_in ssize_t nRe
   {
     dm_free_tag(pstBuf->base);
   }
+  if ((nRead > 0) &&
+      (DM_TRUE == bf_voice_http_rx_frame_ready(pstS->pcRxBuf, pstS->uRxLen, &bCanKeepAlive)))
+  {
+    pstS->bReturnToPool = bCanKeepAlive;
+    voice_http__parse_tcp_response(pstS);
+    return;
+  }
   if (nRead < 0)
   {
+    if ((0u == pstS->uRxLen) && (DM_TRUE == voice_http__try_stale_retry(pstS)))
+    {
+      return;
+    }
+    pstS->bReturnToPool = DM_FALSE;
     if (DM_EOF == (int)nRead)
     {
       voice_http__parse_tcp_response(pstS);
@@ -703,27 +774,55 @@ static void voice_http__on_write(dm_io dm_write_st *pstReq, dm_in int iStatus)
   {
     return;
   }
-  /* 请求已发送出队：立即安全擦零含 Authorization 的请求缓冲 */
-  voice_http__zero_free_req(pstS);
   if (DM_TRUE == pstS->bDone)
   {
+    voice_http__zero_free_req(pstS);
     return;
   }
   if (0 != iStatus)
   {
+    if (DM_TRUE == voice_http__try_stale_retry(pstS))
+    {
+      return;
+    }
+    voice_http__zero_free_req(pstS);
     voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "failed to send HTTP request to ASR endpoint");
     return;
   }
-  if (0 != dm_read_start((dm_stream_st *)&pstS->stTcp, voice_http__on_alloc, voice_http__on_read))
+  /* 新连接写毕即刻擦零；复用暖连接保留至首字节到达以支持过期连接透明重试 1 次 */
+  if (DM_FALSE == pstS->bReusedConn)
   {
+    voice_http__zero_free_req(pstS);
+  }
+  if (0 != dm_read_start((dm_stream_st *)pstS->pstTcp, voice_http__on_alloc, voice_http__on_read))
+  {
+    if (DM_TRUE == voice_http__try_stale_retry(pstS))
+    {
+      return;
+    }
     voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "failed to start HTTP read");
+  }
+}
+
+static void voice_http__send_on_tcp(dm_io voice_http_slot_st *pstS)
+{
+  dm_buf_st stBuf;
+
+  dm_req_set_data((dm_req_st *)&pstS->stWrReq, pstS);
+  stBuf = dm_buf_init((char *)pstS->pu8ReqBuf, (unsigned int)pstS->uReqLen);
+  if (0 != dm_write(&pstS->stWrReq, (dm_stream_st *)pstS->pstTcp, &stBuf, 1u, voice_http__on_write))
+  {
+    if (DM_TRUE == voice_http__try_stale_retry(pstS))
+    {
+      return;
+    }
+    voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "TCP write submit failed");
   }
 }
 
 static void voice_http__on_connect(dm_io dm_connect_st *pstReq, dm_in int iStatus)
 {
   voice_http_slot_st *pstS = (voice_http_slot_st *)dm_req_get_data((dm_req_st *)pstReq);
-  dm_buf_st stBuf;
 
   if ((NULL == pstS) || (DM_TRUE == pstS->bDone))
   {
@@ -734,27 +833,30 @@ static void voice_http__on_connect(dm_io dm_connect_st *pstReq, dm_in int iStatu
     voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "TCP connect failed to ASR endpoint");
     return;
   }
-  dm_req_set_data((dm_req_st *)&pstS->stWrReq, pstS);
-  stBuf = dm_buf_init((char *)pstS->pu8ReqBuf, (unsigned int)pstS->uReqLen);
-  if (0 != dm_write(&pstS->stWrReq, (dm_stream_st *)&pstS->stTcp, &stBuf, 1u, voice_http__on_write))
-  {
-    voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "TCP write submit failed");
-  }
+  voice_http__send_on_tcp(pstS);
 }
 
 static void voice_http__start_tcp_connect(dm_io voice_http_slot_st *pstS,
                                           dm_in const struct sockaddr *pstSa)
 {
-  if (0 != dm_tcp_init(dm_default_loop(), &pstS->stTcp))
+  pstS->pstTcp = (dm_tcp_st *)dm_calloc_tag(1u, sizeof(dm_tcp_st), BF_MEM_TAG_HTTP);
+  if (NULL == pstS->pstTcp)
   {
+    voice_http__finish(pstS, DM_ALLOC, 0, NULL, 0u, "out of memory allocating TCP handle");
+    return;
+  }
+  if (0 != dm_tcp_init(dm_default_loop(), pstS->pstTcp))
+  {
+    dm_free_tag(pstS->pstTcp);
+    pstS->pstTcp = NULL;
     voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "dm_tcp_init failed");
     return;
   }
   pstS->bTcpInit = DM_TRUE;
   pstS->iOpenHandles++;
-  dm_handle_set_data((dm_handle_st *)&pstS->stTcp, pstS);
+  dm_handle_set_data((dm_handle_st *)pstS->pstTcp, pstS);
   dm_req_set_data((dm_req_st *)&pstS->stConnReq, pstS);
-  if (0 != dm_tcp_connect(&pstS->stConnReq, &pstS->stTcp, pstSa, voice_http__on_connect))
+  if (0 != dm_tcp_connect(&pstS->stConnReq, pstS->pstTcp, pstSa, voice_http__on_connect))
   {
     voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "dm_tcp_connect failed");
   }
@@ -814,7 +916,7 @@ static int voice_http__build_raw_req(dm_io voice_http_slot_st *pstS,
                     "Authorization: Bearer %s\r\n"
                     "Content-Type: %s\r\n"
                     "Content-Length: %zu\r\n"
-                    "Connection: close\r\n\r\n",
+                    "Connection: keep-alive\r\n\r\n",
                     pstS->stUrl.acPath, pstS->stUrl.acHostHdr, pstReq->pcBearerOpt,
                     pstReq->pcContentType, pstReq->uBodyLen);
   }
@@ -827,7 +929,7 @@ static int voice_http__build_raw_req(dm_io voice_http_slot_st *pstS,
                     "Accept: application/json\r\n"
                     "Content-Type: %s\r\n"
                     "Content-Length: %zu\r\n"
-                    "Connection: close\r\n\r\n",
+                    "Connection: keep-alive\r\n\r\n",
                     pstS->stUrl.acPath, pstS->stUrl.acHostHdr, pstReq->pcContentType,
                     pstReq->uBodyLen);
   }
@@ -1040,28 +1142,13 @@ static void voice_http__https_after(dm_io dm_work_st *pstWork, dm_in int iStatus
   voice_http__maybe_release(pstS);
 }
 
-static int voice_http__start_plain_tcp(dm_io voice_http_slot_st *pstS,
-                                       dm_in const bf_voice_http_req_st *pstReq)
+static void voice_http__start_fresh_tcp(dm_io voice_http_slot_st *pstS)
 {
   struct sockaddr_in stAddr4;
   struct sockaddr_in6 stAddr6;
   const struct sockaddr *pstSa = NULL;
   char acPort[16];
   struct addrinfo stHints;
-  int iRc = DM_OK;
-
-  iRc = voice_http__build_raw_req(pstS, pstReq);
-  if (DM_OK != iRc)
-  {
-    memset(pstS, 0, sizeof(*pstS));
-    return iRc;
-  }
-  if ((NULL == g_stVoiceHttpDl.pfOnDue) || (DM_TRUE == g_stVoiceHttpDl.bStopping))
-  {
-    bf_sched_deadline_init(&g_stVoiceHttpDl, voice_http__on_dl_due, NULL);
-  }
-  pstS->u64DeadlineMonoMs = (uint64)bf_now_mono_ms() + (uint64)pstS->u32TimeoutMs;
-  voice_http__dl_rearm();
 
   memset(&stAddr4, 0, sizeof(stAddr4));
   memset(&stAddr6, 0, sizeof(stAddr6));
@@ -1083,7 +1170,7 @@ static int voice_http__start_plain_tcp(dm_io voice_http_slot_st *pstS,
   if (NULL != pstSa)
   {
     voice_http__start_tcp_connect(pstS, pstSa);
-    return DM_OK;
+    return;
   }
 
   memset(&stHints, 0, sizeof(stHints));
@@ -1098,6 +1185,39 @@ static int voice_http__start_plain_tcp(dm_io voice_http_slot_st *pstS,
     pstS->bGaiActive = DM_FALSE;
     voice_http__finish(pstS, DM_IO, 0, NULL, 0u, "dm_getaddrinfo submit failed");
   }
+}
+
+static int voice_http__start_plain_tcp(dm_io voice_http_slot_st *pstS,
+                                       dm_in const bf_voice_http_req_st *pstReq)
+{
+  dm_tcp_st *pstWarm = NULL;
+  int iRc = DM_OK;
+
+  iRc = voice_http__build_raw_req(pstS, pstReq);
+  if (DM_OK != iRc)
+  {
+    memset(pstS, 0, sizeof(*pstS));
+    return iRc;
+  }
+  if ((NULL == g_stVoiceHttpDl.pfOnDue) || (DM_TRUE == g_stVoiceHttpDl.bStopping))
+  {
+    bf_sched_deadline_init(&g_stVoiceHttpDl, voice_http__on_dl_due, NULL);
+  }
+  pstS->u64DeadlineMonoMs = (uint64)bf_now_mono_ms() + (uint64)pstS->u32TimeoutMs;
+  voice_http__dl_rearm();
+
+  pstWarm = bf_voice_pool_take(pstS->stUrl.acHost, pstS->stUrl.u16Port);
+  if (NULL != pstWarm)
+  {
+    pstS->pstTcp = pstWarm;
+    pstS->bTcpInit = DM_TRUE;
+    pstS->bReusedConn = DM_TRUE;
+    pstS->iOpenHandles++;
+    dm_handle_set_data((dm_handle_st *)pstS->pstTcp, pstS);
+    voice_http__send_on_tcp(pstS);
+    return DM_OK;
+  }
+  voice_http__start_fresh_tcp(pstS);
   return DM_OK;
 }
 
@@ -1192,8 +1312,19 @@ int bf_voice_http_post(dm_in const bf_voice_http_req_st *pstReq, dm_in bf_voice_
 
 void bf_voice_http_fini(void)
 {
+  bf_voice_pool_stats_st stStats;
   uint32 u32I = 0u;
 
+  memset(&stStats, 0, sizeof(stStats));
+  bf_voice_pool_stats_get(&stStats);
+  if ((stStats.u64Hits > 0u) || (stStats.u64StaleRetries > 0u))
+  {
+    DM_LOG_INFO("voice_http_pool fini hits=%llu misses=%llu retries=%llu evictions=%llu",
+                (unsigned long long)stStats.u64Hits, (unsigned long long)stStats.u64Misses,
+                (unsigned long long)stStats.u64StaleRetries,
+                (unsigned long long)stStats.u64Evictions);
+  }
+  bf_voice_pool_fini();
   bf_sched_deadline_fini(&g_stVoiceHttpDl);
   for (u32I = 0u; u32I < BF_VOICE_HTTP_MAX_INFLIGHT; u32I++)
   {
@@ -1203,6 +1334,7 @@ void bf_voice_http_fini(void)
       continue;
     }
     pstS->pfDone = NULL;
+    pstS->bReturnToPool = DM_FALSE;
     if (DM_TRUE == pstS->bGaiActive)
     {
       (void)dm_cancel((dm_req_st *)&pstS->stGaiReq);

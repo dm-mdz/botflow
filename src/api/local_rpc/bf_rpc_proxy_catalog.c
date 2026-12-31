@@ -96,60 +96,10 @@ static void bf__cat_build_fwd_payload(dm_in bool_t bForce, dm_in const char *pcV
   bf__jbuf_append_n(pstOut, "}", 1u);
 }
 
-static void bf__cat_get_local_dev(dm_out char *pcOut, dm_in size_t uCap)
-{
-  bf_cluster_status_st stCl;
-
-  pcOut[0] = '\0';
-  memset(&stCl, 0, sizeof(stCl));
-  if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
-  {
-    bf_str_copy(pcOut, uCap, stCl.acLocalDeviceID);
-    return;
-  }
-  bf_str_copy(pcOut, uCap, g_stLocalRpc.acLocalDeviceID);
-}
-
-static size_t bf__cat_skip_ws(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uPos)
-{
-  while ((uPos < uLen) &&
-         ((' ' == pcS[uPos]) || ('\t' == pcS[uPos]) || ('\r' == pcS[uPos]) || ('\n' == pcS[uPos])))
-  {
-    uPos++;
-  }
-  return uPos;
-}
-
-static bool_t bf__cat_scan_str(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
-                               dm_out size_t *puEnd)
-{
-  size_t uP = uStart + 1u;
-
-  if ((uStart >= uLen) || ('"' != pcS[uStart]))
-  {
-    return DM_FALSE;
-  }
-  while (uP < uLen)
-  {
-    if ('\\' == pcS[uP])
-    {
-      uP += 2u;
-      continue;
-    }
-    if ('"' == pcS[uP])
-    {
-      *puEnd = uP + 1u;
-      return DM_TRUE;
-    }
-    uP++;
-  }
-  return DM_FALSE;
-}
-
 static bool_t bf__cat_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
                                dm_out size_t *puEnd)
 {
-  size_t uValStart = bf__cat_skip_ws(pcS, uLen, uStart);
+  size_t uValStart = bf_json_scan_skip_ws(pcS, uLen, uStart);
   size_t uP = uValStart;
   uint32 u32Depth = 0u;
 
@@ -159,7 +109,7 @@ static bool_t bf__cat_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in s
   }
   if ('"' == pcS[uP])
   {
-    return bf__cat_scan_str(pcS, uLen, uP, puEnd);
+    return bf_json_scan_str(pcS, uLen, uP, puEnd);
   }
   if (('{' == pcS[uP]) || ('[' == pcS[uP]))
   {
@@ -168,7 +118,7 @@ static bool_t bf__cat_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in s
       char c = pcS[uP];
       if ('"' == c)
       {
-        if (DM_FALSE == bf__cat_scan_str(pcS, uLen, uP, &uP))
+        if (DM_FALSE == bf_json_scan_str(pcS, uLen, uP, &uP))
         {
           return DM_FALSE;
         }
@@ -240,14 +190,14 @@ static bool_t bf__cat_rewrite_envelope(dm_in const char *pcJson, dm_in size_t uL
                                        dm_in bool_t bTimedOut, dm_in bool_t bOverlayHidden,
                                        dm_io bf_jbuf_st *pstOut)
 {
-  size_t uP = bf__cat_skip_ws(pcJson, uLen, 0u);
+  size_t uP = bf_json_scan_skip_ws(pcJson, uLen, 0u);
   bool_t bNeedComma = DM_FALSE;
 
   if ((NULL == pcJson) || (uP >= uLen) || ('{' != pcJson[uP]))
   {
     return DM_FALSE;
   }
-  uP = bf__cat_skip_ws(pcJson, uLen, uP + 1u);
+  uP = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
   bf__jbuf_init(pstOut, uLen + 256u);
   bf__jbuf_append(pstOut, "{");
 
@@ -260,20 +210,20 @@ static bool_t bf__cat_rewrite_envelope(dm_in const char *pcJson, dm_in size_t uL
     size_t uKeyLen = 0u;
     bool_t bStrip = DM_FALSE;
 
-    if (DM_FALSE == bf__cat_scan_str(pcJson, uLen, uP, &uKeyEnd))
+    if (DM_FALSE == bf_json_scan_str(pcJson, uLen, uP, &uKeyEnd))
     {
       bf__jbuf_fini(pstOut);
       return DM_FALSE;
     }
     pcKey = pcJson + uP + 1u;
     uKeyLen = (uKeyEnd - uP) - 2u;
-    uP = bf__cat_skip_ws(pcJson, uLen, uKeyEnd);
+    uP = bf_json_scan_skip_ws(pcJson, uLen, uKeyEnd);
     if ((uP >= uLen) || (':' != pcJson[uP]))
     {
       bf__jbuf_fini(pstOut);
       return DM_FALSE;
     }
-    uValStart = bf__cat_skip_ws(pcJson, uLen, uP + 1u);
+    uValStart = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
     if (DM_FALSE == bf__cat_scan_val(pcJson, uLen, uValStart, &uValEnd))
     {
       bf__jbuf_fini(pstOut);
@@ -300,10 +250,10 @@ static bool_t bf__cat_rewrite_envelope(dm_in const char *pcJson, dm_in size_t uL
       bf__jbuf_append_n(pstOut, pcJson + uValStart, uValEnd - uValStart);
       bNeedComma = DM_TRUE;
     }
-    uP = bf__cat_skip_ws(pcJson, uLen, uValEnd);
+    uP = bf_json_scan_skip_ws(pcJson, uLen, uValEnd);
     if ((uP < uLen) && (',' == pcJson[uP]))
     {
-      uP = bf__cat_skip_ws(pcJson, uLen, uP + 1u);
+      uP = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
     }
   }
 
@@ -435,7 +385,7 @@ void bf__rpc_catalog_stamp_local_fields(dm_io bf_jbuf_st *pstB, dm_in bool_t bAn
 {
   char acLocalDev[BF_CLUSTER_DEV_ID_CAP];
 
-  bf__cat_get_local_dev(acLocalDev, sizeof(acLocalDev));
+  bf__rpc_local_dev_copy(acLocalDev, sizeof(acLocalDev));
   bf__jbuf_kv_str(pstB, DM_TRUE, "device_id", acLocalDev);
   bf__jbuf_kv_str(pstB, DM_TRUE, "target_device_id", acLocalDev);
   bf__jbuf_kv_str(pstB, DM_TRUE, "catalog_source",
@@ -465,7 +415,7 @@ bool_t bf__rpc_try_proxy_catalog_for_device(dm_in uint32 u32Role, dm_in uint8 u8
   {
     pcTarget = dm_json_str(pstRoot, "/exec_device_id", "");
   }
-  bf__cat_get_local_dev(acLocalDev, sizeof(acLocalDev));
+  bf__rpc_local_dev_copy(acLocalDev, sizeof(acLocalDev));
   if (('\0' == pcTarget[0]) || (0 == strcmp(pcTarget, "local")) ||
       (0 == strcmp(pcTarget, acLocalDev)))
   {

@@ -7,6 +7,7 @@
 
 #define DM_LOG_MOD "api.acp.probe"
 
+#include "adapters/bf_acp_adapter.h"
 #include "bf_api_acp_priv.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "common/bf_dfx_log.h"
@@ -100,24 +101,25 @@ void bf_acp__prepare_spawn_cmd(dm_in const char *pcExe, dm_in const char *const 
 
 const char *bf_acp__map_perm_mode_to_acp(dm_in const char *pcVendor, dm_in const char *pcPermMode)
 {
+  const bf_vendor_harness_caps_st *pstHC = bf_vendor_harness_caps_by_id(pcVendor);
+  const bf_acp_adapter_vtbl_st *pstAdp = bf_acp_adapter_get(pcVendor);
+
   if ((NULL == pcPermMode) || ('\0' == pcPermMode[0]))
     return "";
-  if ((NULL != pcVendor) && (0 == strcmp(pcVendor, "agy")) &&
-      (0 == strcmp(pcPermMode, "acceptEdits")))
-    return "accept-edits";
-  if ((NULL != pcVendor) && (0 == strcmp(pcVendor, "opencode")) &&
-      (0 == strcmp(pcPermMode, "default")))
-    return "build";
+  if ((NULL != pstHC) && (NULL != pstAdp) && (NULL != pstAdp->pfMapPermToWire))
+    return pstAdp->pfMapPermToWire(pstHC, pcPermMode);
   return pcPermMode;
 }
 
 const char *bf_acp__map_perm_mode_from_acp(dm_in const char *pcVendor, dm_in const char *pcAcpMode)
 {
+  const bf_vendor_harness_caps_st *pstHC = bf_vendor_harness_caps_by_id(pcVendor);
+  const bf_acp_adapter_vtbl_st *pstAdp = bf_acp_adapter_get(pcVendor);
+
   if ((NULL == pcAcpMode) || ('\0' == pcAcpMode[0]))
     return "";
-  if ((NULL != pcVendor) && (0 == strcmp(pcVendor, "agy")) &&
-      (0 == strcmp(pcAcpMode, "accept-edits")))
-    return "acceptEdits";
+  if ((NULL != pstHC) && (NULL != pstAdp) && (NULL != pstAdp->pfMapPermFromWire))
+    return pstAdp->pfMapPermFromWire(pstHC, pcAcpMode);
   return pcAcpMode;
 }
 
@@ -637,21 +639,28 @@ void bf_acp__apply_slot_config(dm_io bf_acp_slot_st *pstSlot, dm_in const dm_jso
     }
   }
 
-  /* BF-268: agy turbo 已通过 --dangerously-skip-permissions 进程级生效，严禁下发 set_mode
-   * 触发默认档回退 */
-  if (!((0 == strcmp(pstSlot->acVendor, "agy")) && (0 == strcmp(pstSlot->acPermMode, "turbo"))))
+  /* Process-level skip-permissions mode (e.g. AGY turbo) must not send set_mode */
   {
-    pcMappedMode = bf_acp__map_perm_mode_to_acp(pstSlot->acVendor, pstSlot->acPermMode);
-    if ('\0' != pcMappedMode[0])
+    const bf_vendor_harness_caps_st *pstHC = bf_vendor_harness_caps_by_id(pstSlot->acVendor);
+    const bf_acp_adapter_vtbl_st *pstAdp = bf_acp_adapter_get(pstSlot->acVendor);
+    bool_t bSkipMode =
+        ((NULL != pstHC) && (NULL != pstAdp) && (NULL != pstAdp->pfShouldSkipSessionSetMode))
+            ? pstAdp->pfShouldSkipSessionSetMode(pstHC, pstSlot->acPermMode)
+            : DM_FALSE;
+    if (DM_FALSE == bSkipMode)
     {
-      if (DM_TRUE == pstSlot->bHasModeConfigOpt)
+      pcMappedMode = bf_acp__map_perm_mode_to_acp(pstSlot->acVendor, pstSlot->acPermMode);
+      if ('\0' != pcMappedMode[0])
       {
-        (void)bf_acp__send_session_set_config_option(pstSlot, pstSlot->acConfigModeOptID,
-                                                     pcMappedMode);
-      }
-      else
-      {
-        (void)bf_acp__send_session_set_mode(pstSlot, pcMappedMode);
+        if (DM_TRUE == pstSlot->bHasModeConfigOpt)
+        {
+          (void)bf_acp__send_session_set_config_option(pstSlot, pstSlot->acConfigModeOptID,
+                                                       pcMappedMode);
+        }
+        else
+        {
+          (void)bf_acp__send_session_set_mode(pstSlot, pcMappedMode);
+        }
       }
     }
   }
@@ -964,14 +973,7 @@ static bool_t bf_acp__is_acp_probe_vendor(dm_in const bf_cat_probe_item_st *pstI
   if ((DM_TRUE == bf_acp__is_excluded_gemini_api(pstItem->acBinName)) ||
       (DM_TRUE == bf_acp__is_excluded_gemini_api(pstItem->acResolvedPath)))
     return DM_FALSE;
-  return ((0 == strcmp(pstItem->acVendorID, "agy")) ||
-          (0 == strcmp(pstItem->acVendorID, "claude")) ||
-          (0 == strcmp(pstItem->acVendorID, "codex")) ||
-          (0 == strcmp(pstItem->acVendorID, "gemini")) ||
-          (0 == strcmp(pstItem->acVendorID, "deepseek")) ||
-          (0 == strcmp(pstItem->acVendorID, "opencode")))
-             ? DM_TRUE
-             : DM_FALSE;
+  return (NULL != bf_vendor_harness_caps_by_id(pstItem->acVendorID)) ? DM_TRUE : DM_FALSE;
 }
 
 static bool_t bf_acp__mprobe_has_active_gen(dm_in const char *pcVendor, dm_in uint64 u64CurGen)
@@ -1005,7 +1007,7 @@ void bf_acp_probe_vendor_models_force(dm_in bool_t bForce, dm_in const char *pcV
                               "\"protocolVersion\":1,\"clientCapabilities\":{}}}\n";
   static const char kCodexInit[] =
       "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"
-      "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.0.0\"},"
+      "\"clientInfo\":{\"name\":\"botflow\",\"version\":\"3.1.0\"},"
       "\"capabilities\":{\"experimentalApi\":true}}}\n";
 
   (void)pvUser;

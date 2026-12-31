@@ -20,13 +20,27 @@
 
 /* ======================== 批次双阶段栅栏 DB 编排 ======================== */
 
+typedef struct task_rollup_row
+{
+  int64 i64ID;
+  int64 i64BotID;
+  char acTitle[256];
+  char acStatus[16];
+  char *pcNote;
+  char *pcMetrics;
+  char *pcBlind;
+} task_rollup_row_st;
+
+static char *task__batch_dup_str(dm_in const char *pcSrc);
+
 static void task__build_batch_review_summary_db(dm_in dm_db_st *pstDb, dm_in int64 i64BatchID,
                                                 dm_in int32 i32ReviewCnt, dm_in int32 i32TotalCnt,
                                                 dm_out char *pcOut, dm_in size_t uCap)
 {
   dm_stmt_st *pstStmt = NULL;
-  size_t uPos = 0u;
-  size_t uPerNoteCap = 1400u;
+  task_rollup_row_st *pastRows = NULL;
+  uint32 u32Cnt = 0u, u32I = 0u, u32BlindNonEmpty = 0u;
+  size_t uPos = 0u, uReserved = 0u, uPerNoteCap = 1400u;
   int iN = 0;
 
   if ((NULL == pcOut) || (uCap < 64u))
@@ -34,60 +48,96 @@ static void task__build_batch_review_summary_db(dm_in dm_db_st *pstDb, dm_in int
     return;
   }
   pcOut[0] = '\0';
-  if (i32TotalCnt > 2)
-  {
-    uPerNoteCap = 3000u / (size_t)i32TotalCnt;
-    if (uPerNoteCap < 120u)
-    {
-      uPerNoteCap = 120u;
-    }
-  }
-  iN = snprintf(pcOut, uCap, "[批次提审汇总 #%lld] 进度 %d/%d（已达标，请统一验收或驳回）",
-                (long long)i64BatchID, (int)i32ReviewCnt, (int)i32TotalCnt);
-  uPos = (iN > 0) ? (((size_t)iN < uCap) ? (size_t)iN : (uCap - 1u)) : 0u;
-  if (DM_OK != dm_db_prep(pstDb,
-                          "SELECT id, title, assignee_bot_id, status, submit_note FROM task_item "
-                          "WHERE batch_id=?1 ORDER BY id ASC;",
-                          &pstStmt))
+  pastRows = (task_rollup_row_st *)dm_calloc_tag(BF_TASK_BATCH_ITEMS_MAX, sizeof(*pastRows),
+                                                 DM_MEM_TAG_SCENARIO);
+  if (NULL == pastRows)
   {
     return;
   }
-  (void)dm_db_bind_int64(pstStmt, 1, i64BatchID);
-  while (DM_DB_ROW == dm_db_step(pstStmt))
+  if (DM_OK ==
+      dm_db_prep(pstDb,
+                 "SELECT id, title, assignee_bot_id, status, submit_note, raw_metrics_json, "
+                 "blindspots_json FROM task_item WHERE batch_id=?1 ORDER BY id ASC;",
+                 &pstStmt))
   {
-    const char *pcTitle = dm_db_col_text(pstStmt, 1);
-    const char *pcStatus = dm_db_col_text(pstStmt, 3);
-    const char *pcNote = dm_db_col_text(pstStmt, 4);
-    size_t uNoteLen = task__utf8_trunc_len((NULL != pcNote) ? pcNote : "", uPerNoteCap);
-    char acLine[1800];
-    size_t uLineLen = 0u;
-
-    iN = snprintf(acLine, sizeof(acLine), "\n- #%lld [bot=%lld] %s (%s): %.*s",
-                  (long long)dm_db_col_int64(pstStmt, 0), (long long)dm_db_col_int64(pstStmt, 2),
-                  (NULL != pcTitle) ? pcTitle : "", (NULL != pcStatus) ? pcStatus : "",
-                  (int)uNoteLen, (NULL != pcNote) ? pcNote : "");
-    if (iN <= 0)
+    (void)dm_db_bind_int64(pstStmt, 1, i64BatchID);
+    while ((u32Cnt < BF_TASK_BATCH_ITEMS_MAX) && (DM_DB_ROW == dm_db_step(pstStmt)))
     {
-      continue;
-    }
-    uLineLen = ((size_t)iN < sizeof(acLine)) ? (size_t)iN : (sizeof(acLine) - 1u);
-    if ((uPos + uLineLen + 32u) >= uCap)
-    {
-      size_t uAvail = (uCap > (uPos + 24u)) ? (uCap - uPos - 24u) : 0u;
-      size_t uSafe = task__utf8_trunc_len(acLine, uAvail);
-      if (uSafe > 0u)
+      task_rollup_row_st *pstR = &pastRows[u32Cnt++];
+      const char *pcM = dm_db_col_text(pstStmt, 5);
+      const char *pcB = dm_db_col_text(pstStmt, 6);
+      pstR->i64ID = dm_db_col_int64(pstStmt, 0);
+      task__copy_str(pstR->acTitle, sizeof(pstR->acTitle), dm_db_col_text(pstStmt, 1));
+      pstR->i64BotID = dm_db_col_int64(pstStmt, 2);
+      task__copy_str(pstR->acStatus, sizeof(pstR->acStatus), dm_db_col_text(pstStmt, 3));
+      pstR->pcNote = task__batch_dup_str(dm_db_col_text(pstStmt, 4));
+      pstR->pcMetrics = task__batch_dup_str(pcM);
+      if ((NULL != pcB) && ('\0' != pcB[0]) && (0 != strcmp(pcB, "[]")))
       {
-        memcpy(pcOut + uPos, acLine, uSafe);
-        uPos += uSafe;
+        pstR->pcBlind = task__batch_dup_str(pcB);
+        u32BlindNonEmpty++;
       }
-      (void)snprintf(pcOut + uPos, uCap - uPos, "\n...(已截断)");
-      break;
     }
-    memcpy(pcOut + uPos, acLine, uLineLen);
-    uPos += uLineLen;
-    pcOut[uPos] = '\0';
+    dm_db_finalize(pstStmt);
   }
-  dm_db_finalize(pstStmt);
+  iN = snprintf(pcOut, uCap,
+                "[批次提审汇总 #%lld] 进度 %d/%d（已达标，请统一验收或驳回） | "
+                "blindspots_nonempty_tasks=%u/%d",
+                (long long)i64BatchID, (int)i32ReviewCnt, (int)i32TotalCnt,
+                (unsigned)u32BlindNonEmpty, (int)i32TotalCnt);
+  uPos = (iN > 0) ? (((size_t)iN < uCap) ? (size_t)iN : (uCap - 1u)) : 0u;
+  /* 优先保留每条子任务标题及完整 raw_metrics / blindspots，空间紧张先压缩自由文本 submit_note */
+  uReserved = uPos + 32u;
+  for (u32I = 0u; u32I < u32Cnt; u32I++)
+  {
+    const task_rollup_row_st *pstR = &pastRows[u32I];
+    uReserved += strlen(pstR->acTitle) + 48u;
+    if ((NULL != pstR->pcMetrics) || (NULL != pstR->pcBlind))
+    {
+      uReserved += ((NULL != pstR->pcMetrics) ? strlen(pstR->pcMetrics) : 4u) +
+                   ((NULL != pstR->pcBlind) ? strlen(pstR->pcBlind) : 2u) + 28u;
+    }
+  }
+  if (u32Cnt > 0u)
+  {
+    size_t uNoteBudget = (uCap > uReserved) ? (uCap - uReserved) : 0u;
+    uPerNoteCap = uNoteBudget / (size_t)u32Cnt;
+    if (uPerNoteCap > 1400u)
+    {
+      uPerNoteCap = 1400u;
+    }
+  }
+  for (u32I = 0u; u32I < u32Cnt; u32I++)
+  {
+    const task_rollup_row_st *pstR = &pastRows[u32I];
+    const char *pcN = (NULL != pstR->pcNote) ? pstR->pcNote : "";
+    size_t uNLen = task__utf8_trunc_len(pcN, uPerNoteCap);
+    iN = snprintf(pcOut + uPos, uCap - uPos, "\n- #%lld [bot=%lld] %s (%s): %.*s",
+                  (long long)pstR->i64ID, (long long)pstR->i64BotID, pstR->acTitle, pstR->acStatus,
+                  (int)uNLen, pcN);
+    if (iN > 0)
+    {
+      uPos += ((size_t)iN < (uCap - uPos)) ? (size_t)iN : (uCap - uPos - 1u);
+    }
+    if ((NULL != pstR->pcMetrics) || (NULL != pstR->pcBlind))
+    {
+      iN = snprintf(pcOut + uPos, uCap - uPos, "\n  metrics=%s blindspots=%s",
+                    (NULL != pstR->pcMetrics) ? pstR->pcMetrics : "null",
+                    (NULL != pstR->pcBlind) ? pstR->pcBlind : "[]");
+      if (iN > 0)
+      {
+        uPos += ((size_t)iN < (uCap - uPos)) ? (size_t)iN : (uCap - uPos - 1u);
+      }
+    }
+  }
+  pcOut[uPos] = '\0';
+  for (u32I = 0u; u32I < u32Cnt; u32I++)
+  {
+    dm_free_tag(pastRows[u32I].pcNote);
+    dm_free_tag(pastRows[u32I].pcMetrics);
+    dm_free_tag(pastRows[u32I].pcBlind);
+  }
+  dm_free_tag(pastRows);
 }
 
 int task__batch_check_review_db(dm_in dm_db_st *pstDb, dm_in int64 i64BatchID, dm_in int64 i64NowMs,
@@ -291,6 +341,7 @@ typedef struct task_batch_sub_copy
   char acTaskUID[BF_TASK_UID_CAP];
   char acTitle[256];
   int64 i64AssigneeBotID;
+  char acAssigneeBotUID[BF_TASK_UID_CAP];
   char acStage[128];
   char *pcDesc;
   char *pcCriteria;
@@ -299,12 +350,19 @@ typedef struct task_batch_sub_copy
 typedef struct task_batch_create_job
 {
   int64 i64ProjID;
+  char acProjUID[BF_TASK_UID_CAP];
   char acBatchUID[BF_TASK_UID_CAP];
   char acTitle[256];
   char acMode[16];
   int32 i32QuorumCnt;
   int64 i64WakeupBotID;
+  char acWakeupBotUID[BF_TASK_UID_CAP];
   int64 i64CreatorBotID;
+  char acCreatorBotUID[BF_TASK_UID_CAP];
+  int64 i64ParentTaskID;
+  char acParentTaskUID[BF_TASK_UID_CAP];
+  char *pcVerbatimIntent;
+  char *pcRefFilesJson;
   int64 i64TimeoutMs;
   int64 i64NowMs;
   uint32 u32TaskCount;
@@ -317,26 +375,19 @@ typedef struct task_batch_create_job
 static void task__batch_free_job(dm_io task_batch_create_job_st *pstJ)
 {
   uint32 u32I = 0u;
-
   if (NULL == pstJ)
-  {
     return;
-  }
   if (NULL != pstJ->pstTasks)
   {
     for (u32I = 0u; u32I < pstJ->u32TaskCount; u32I++)
     {
-      if (NULL != pstJ->pstTasks[u32I].pcDesc)
-      {
-        dm_free_tag(pstJ->pstTasks[u32I].pcDesc);
-      }
-      if (NULL != pstJ->pstTasks[u32I].pcCriteria)
-      {
-        dm_free_tag(pstJ->pstTasks[u32I].pcCriteria);
-      }
+      dm_free_tag(pstJ->pstTasks[u32I].pcDesc);
+      dm_free_tag(pstJ->pstTasks[u32I].pcCriteria);
     }
     dm_free_tag(pstJ->pstTasks);
   }
+  dm_free_tag(pstJ->pcVerbatimIntent);
+  dm_free_tag(pstJ->pcRefFilesJson);
   dm_free_tag(pstJ);
 }
 
@@ -344,18 +395,84 @@ static char *task__batch_dup_str(dm_in const char *pcSrc)
 {
   size_t uLen = 0u;
   char *pcOut = NULL;
-
   if ((NULL == pcSrc) || ('\0' == pcSrc[0]))
-  {
     return NULL;
-  }
   uLen = strlen(pcSrc);
   pcOut = (char *)dm_malloc_tag(uLen + 1u, DM_MEM_TAG_SCENARIO);
   if (NULL != pcOut)
-  {
     memcpy(pcOut, pcSrc, uLen + 1u);
-  }
   return pcOut;
+}
+
+static int task__batch_resolve_bot_uid_db(dm_in dm_db_st *pstDb, dm_in const char *pcBotUID,
+                                          dm_in int64 i64ProjID, dm_io int64 *pi64BotID)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int64 i64ID = 0, i64RowProj = 0;
+  int iRc = dm_db_prep(pstDb, "SELECT id, proj_id FROM chat_bot WHERE bot_uid=?1;", &pstStmt);
+  if (DM_OK != iRc)
+    return iRc;
+  (void)dm_db_bind_text(pstStmt, 1, pcBotUID, -1);
+  if (DM_DB_ROW == dm_db_step(pstStmt))
+  {
+    i64ID = dm_db_col_int64(pstStmt, 0);
+    i64RowProj = dm_db_col_int64(pstStmt, 1);
+  }
+  dm_db_finalize(pstStmt);
+  if (i64ID <= 0)
+    return DM_NOT_FOUND;
+  if ((i64RowProj != i64ProjID) || ((*pi64BotID > 0) && (*pi64BotID != i64ID)))
+    return DM_PERM;
+  *pi64BotID = i64ID;
+  return DM_OK;
+}
+
+static int task__batch_resolve_uids_db(dm_in dm_db_st *pstDb, dm_io task_batch_create_job_st *pstJ)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int64 i64Res = 0;
+  uint32 u32I = 0u;
+  int iRc = DM_OK;
+
+  if ('\0' != pstJ->acProjUID[0])
+  {
+    iRc = dm_db_prep(pstDb, "SELECT id FROM chat_proj WHERE proj_uid=?1;", &pstStmt);
+    if (DM_OK != iRc)
+      return iRc;
+    (void)dm_db_bind_text(pstStmt, 1, pstJ->acProjUID, -1);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+      i64Res = dm_db_col_int64(pstStmt, 0);
+    dm_db_finalize(pstStmt);
+    if (i64Res <= 0)
+      return DM_NOT_FOUND;
+    if ((pstJ->i64ProjID > 0) && (pstJ->i64ProjID != i64Res))
+      return DM_PERM;
+    pstJ->i64ProjID = i64Res;
+  }
+  if (('\0' != pstJ->acWakeupBotUID[0]) &&
+      (DM_OK != (iRc = task__batch_resolve_bot_uid_db(pstDb, pstJ->acWakeupBotUID, pstJ->i64ProjID,
+                                                      &pstJ->i64WakeupBotID))))
+    return iRc;
+  if ('\0' != pstJ->acCreatorBotUID[0])
+  {
+    iRc = task__batch_resolve_bot_uid_db(pstDb, pstJ->acCreatorBotUID, pstJ->i64ProjID,
+                                         &pstJ->i64CreatorBotID);
+    if (DM_OK != iRc)
+      return iRc;
+  }
+  else if (pstJ->i64CreatorBotID <= 0)
+    pstJ->i64CreatorBotID = pstJ->i64WakeupBotID;
+  for (u32I = 0u; u32I < pstJ->u32TaskCount; u32I++)
+  {
+    if (('\0' != pstJ->pstTasks[u32I].acAssigneeBotUID[0]) &&
+        (DM_OK != (iRc = task__batch_resolve_bot_uid_db(
+                       pstDb, pstJ->pstTasks[u32I].acAssigneeBotUID, pstJ->i64ProjID,
+                       &pstJ->pstTasks[u32I].i64AssigneeBotID))))
+      return iRc;
+    if (pstJ->pstTasks[u32I].i64AssigneeBotID <= 0)
+      return DM_INVALID;
+  }
+  return ((pstJ->i64ProjID > 0) && (pstJ->i64WakeupBotID > 0)) ? DM_OK : DM_INVALID;
 }
 
 static int task__batch_create_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
@@ -363,19 +480,38 @@ static int task__batch_create_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   task_batch_create_job_st *pstJ = (task_batch_create_job_st *)pvUser;
   dm_stmt_st *pstStmt = NULL;
   uint32 u32I = 0u;
-  int iRc = dm_db_begin(pstDb);
-
-  if (DM_OK != iRc)
+  int iRc = DM_OK;
+  if (DM_OK != (iRc = dm_db_begin(pstDb)))
+    return iRc;
+  if (DM_OK != (iRc = task__batch_resolve_uids_db(pstDb, pstJ)))
   {
+    dm_db_rollback(pstDb);
     return iRc;
   }
-  iRc =
-      dm_db_prep(pstDb,
-                 "INSERT INTO task_batch("
-                 "batch_uid, proj_id, title, mode, quorum_cnt, total_cnt, done_cnt, wakeup_bot_id, "
-                 "timeout_ms, status, created_ms, updated_ms) "
-                 "VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, 'OPEN', ?9, ?9);",
-                 &pstStmt);
+  {
+    int64 i64ResParent = 0;
+    char *pcEffIntent = NULL;
+    char *pcEffRef = NULL;
+    iRc = task__handoff_resolve_parent_db(
+        pstDb, 0, pstJ->i64ProjID, pstJ->i64ParentTaskID, pstJ->acParentTaskUID,
+        pstJ->pcVerbatimIntent, pstJ->pcRefFilesJson, &i64ResParent, &pcEffIntent, &pcEffRef);
+    if (DM_OK != iRc)
+    {
+      dm_db_rollback(pstDb);
+      return iRc;
+    }
+    pstJ->i64ParentTaskID = i64ResParent;
+    dm_free_tag(pstJ->pcVerbatimIntent);
+    dm_free_tag(pstJ->pcRefFilesJson);
+    pstJ->pcVerbatimIntent = pcEffIntent;
+    pstJ->pcRefFilesJson = pcEffRef;
+  }
+  iRc = dm_db_prep(pstDb,
+                   "INSERT INTO task_batch(batch_uid, proj_id, title, mode, quorum_cnt, "
+                   "total_cnt, done_cnt, wakeup_bot_id, timeout_ms, status, created_ms, "
+                   "updated_ms, parent_task_id, verbatim_intent, ref_files_json) "
+                   "VALUES(?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?8, 'OPEN', ?9, ?9, ?10, ?11, ?12);",
+                   &pstStmt);
   if (DM_OK != iRc)
   {
     dm_db_rollback(pstDb);
@@ -390,6 +526,11 @@ static int task__batch_create_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   (void)dm_db_bind_int64(pstStmt, 7, pstJ->i64WakeupBotID);
   (void)dm_db_bind_int64(pstStmt, 8, pstJ->i64TimeoutMs);
   (void)dm_db_bind_int64(pstStmt, 9, pstJ->i64NowMs);
+  (void)dm_db_bind_int64(pstStmt, 10, pstJ->i64ParentTaskID);
+  (void)dm_db_bind_text(pstStmt, 11, (NULL != pstJ->pcVerbatimIntent) ? pstJ->pcVerbatimIntent : "",
+                        -1);
+  (void)dm_db_bind_text(pstStmt, 12, (NULL != pstJ->pcRefFilesJson) ? pstJ->pcRefFilesJson : "[]",
+                        -1);
   iRc = dm_db_step(pstStmt);
   dm_db_finalize(pstStmt);
   pstStmt = NULL;
@@ -410,8 +551,9 @@ static int task__batch_create_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
         pstDb,
         "INSERT INTO task_item("
         "task_uid, proj_id, batch_id, upstream_id, assignee_bot_id, stage, title, description, "
-        "accept_criteria, status, progress_pct, created_ms, updated_ms, creator_bot_id) "
-        "VALUES(?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, 'TODO', 0, ?9, ?9, ?10);",
+        "accept_criteria, status, progress_pct, created_ms, updated_ms, creator_bot_id, "
+        "parent_task_id, verbatim_intent, ref_files_json) "
+        "VALUES(?1, ?2, ?3, 0, ?4, ?5, ?6, ?7, ?8, 'TODO', 0, ?9, ?9, ?10, ?11, ?12, ?13);",
         &pstStmt);
     if (DM_OK == iRc)
     {
@@ -425,12 +567,19 @@ static int task__batch_create_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
       (void)dm_db_bind_text(pstStmt, 8, (NULL != pstSub->pcCriteria) ? pstSub->pcCriteria : "", -1);
       (void)dm_db_bind_int64(pstStmt, 9, pstJ->i64NowMs);
       (void)dm_db_bind_int64(pstStmt, 10, pstJ->i64CreatorBotID);
+      (void)dm_db_bind_int64(pstStmt, 11, pstJ->i64ParentTaskID);
+      (void)dm_db_bind_text(pstStmt, 12,
+                            (NULL != pstJ->pcVerbatimIntent) ? pstJ->pcVerbatimIntent : "", -1);
+      (void)dm_db_bind_text(pstStmt, 13,
+                            (NULL != pstJ->pcRefFilesJson) ? pstJ->pcRefFilesJson : "[]", -1);
       iRc = dm_db_step(pstStmt);
       dm_db_finalize(pstStmt);
       pstStmt = NULL;
       if (DM_OK == iRc)
       {
         pstJ->stRes.ai64TaskIDs[u32I] = dm_db_last_rowid(pstDb);
+        task__copy_str(pstJ->stRes.aacTaskUIDs[u32I], sizeof(pstJ->stRes.aacTaskUIDs[u32I]),
+                       pstSub->acTaskUID);
       }
     }
   }
@@ -460,14 +609,19 @@ static void task__batch_create_done(dm_in int iRc, dm_io void *pvUser)
     for (u32I = 0u; u32I < pstJ->u32TaskCount; u32I++)
     {
       const task_batch_sub_copy_st *pstSub = &pstJ->pstTasks[u32I];
+      task__uid_cache_put(pstJ->stRes.ai64TaskIDs[u32I], pstSub->acTaskUID);
       /* P2-W9-03: 每张批次子任务派发前单独清零单链深度，防 >12 张并行派发误触深度 12 */
       bf_chat_reset_proj_pingpong(pstJ->i64ProjID, DM_TRUE);
-      task__dispatch_notify_hook(pstJ->stRes.ai64TaskIDs[u32I], pstJ->i64ProjID,
-                                 pstSub->i64AssigneeBotID, pstJ->i64CreatorBotID, pstSub->acStage,
-                                 pstSub->acTitle, (NULL != pstSub->pcDesc) ? pstSub->pcDesc : "",
-                                 (NULL != pstSub->pcCriteria) ? pstSub->pcCriteria : "");
+      task__dispatch_notify_handoff(pstJ->stRes.ai64TaskIDs[u32I], pstJ->i64ProjID,
+                                    pstSub->i64AssigneeBotID, pstJ->i64CreatorBotID,
+                                    pstSub->acStage, pstSub->acTitle,
+                                    (NULL != pstSub->pcDesc) ? pstSub->pcDesc : "",
+                                    (NULL != pstSub->pcCriteria) ? pstSub->pcCriteria : "",
+                                    pstJ->pcVerbatimIntent, pstJ->pcRefFilesJson);
     }
     (void)sync_notify_change("task_batch", pstJ->stRes.acBatchUID, NULL);
+    for (u32I = 0u; u32I < pstJ->u32TaskCount; u32I++)
+      (void)sync_notify_change("task", pstJ->pstTasks[u32I].acTaskUID, NULL);
     task__emit_event(BF_TASK__TOPIC_TASK, "task_batch_created", pstJ->stRes.i64BatchID,
                      pstJ->i64ProjID);
   }
@@ -488,54 +642,72 @@ int bf_task_batch_create(dm_in const bf_task_batch_create_req_st *pstReq,
   uint32 u32I = 0u;
   int iRc = DM_OK;
 
-  if ((NULL == pstReq) || (pstReq->i64ProjID <= 0) || (pstReq->i64WakeupBotID <= 0) ||
+  if ((NULL == pstReq) ||
+      ((pstReq->i64ProjID <= 0) &&
+       ((NULL == pstReq->pcProjUIDOpt) || ('\0' == pstReq->pcProjUIDOpt[0]))) ||
+      ((pstReq->i64WakeupBotID <= 0) &&
+       ((NULL == pstReq->pcWakeupBotUIDOpt) || ('\0' == pstReq->pcWakeupBotUIDOpt[0]))) ||
       (NULL == pstReq->pcTitle) || (NULL == pstReq->pstTasks) || (0u == pstReq->u32TaskCount) ||
       (pstReq->u32TaskCount > BF_TASK_BATCH_ITEMS_MAX))
-  {
     return DM_INVALID;
-  }
   uLen = task__trim_copy(acTitle, sizeof(acTitle), pstReq->pcTitle);
   if ((0u == uLen) || (uLen > BF_TASK_TITLE_MAX))
-  {
     return DM_INVALID;
-  }
   if ((NULL != pstReq->pcMode) && ('\0' != pstReq->pcMode[0]))
   {
     if ((0 != strcmp(pstReq->pcMode, "ALL")) && (0 != strcmp(pstReq->pcMode, "QUORUM")))
-    {
       return DM_INVALID;
-    }
     pcMode = pstReq->pcMode;
   }
-  if (0 == strcmp(pcMode, "QUORUM"))
-  {
-    if ((pstReq->i32QuorumCnt < 1) || (pstReq->i32QuorumCnt > (int32)pstReq->u32TaskCount))
-    {
-      return DM_INVALID;
-    }
-  }
+  if ((0 == strcmp(pcMode, "QUORUM")) &&
+      ((pstReq->i32QuorumCnt < 1) || (pstReq->i32QuorumCnt > (int32)pstReq->u32TaskCount)))
+    return DM_INVALID;
+  iRc = task__handoff_validate_intent(pstReq->pcVerbatimIntent);
+  if (DM_OK != iRc)
+    return iRc;
 
   pstJ = (task_batch_create_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
-  {
     return DM_ALLOC;
+  iRc = task__handoff_validate_ref_files(pstReq->pcRefFilesJson, &pstJ->pcRefFilesJson);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstJ);
+    return iRc;
+  }
+  pstJ->i64ParentTaskID = pstReq->i64ParentTaskID;
+  task__copy_str(pstJ->acParentTaskUID, sizeof(pstJ->acParentTaskUID), pstReq->pcParentTaskUIDOpt);
+  if ((NULL != pstReq->pcVerbatimIntent) && ('\0' != pstReq->pcVerbatimIntent[0]))
+  {
+    pstJ->pcVerbatimIntent = task__batch_dup_str(pstReq->pcVerbatimIntent);
+    if (NULL == pstJ->pcVerbatimIntent)
+    {
+      task__batch_free_job(pstJ);
+      return DM_ALLOC;
+    }
   }
   pstJ->pstTasks = (task_batch_sub_copy_st *)dm_calloc_tag(
       pstReq->u32TaskCount, sizeof(*pstJ->pstTasks), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ->pstTasks)
   {
-    dm_free_tag(pstJ);
+    task__batch_free_job(pstJ);
     return DM_ALLOC;
   }
   pstJ->i64ProjID = pstReq->i64ProjID;
+  task__copy_str(pstJ->acProjUID, sizeof(pstJ->acProjUID),
+                 (NULL != pstReq->pcProjUIDOpt) ? pstReq->pcProjUIDOpt : "");
   task__gen_uid("bat", pstJ->acBatchUID, sizeof(pstJ->acBatchUID));
   task__copy_str(pstJ->acTitle, sizeof(pstJ->acTitle), acTitle);
   task__copy_str(pstJ->acMode, sizeof(pstJ->acMode), pcMode);
   pstJ->i32QuorumCnt =
       (0 == strcmp(pcMode, "QUORUM")) ? pstReq->i32QuorumCnt : (int32)pstReq->u32TaskCount;
   pstJ->i64WakeupBotID = pstReq->i64WakeupBotID;
+  task__copy_str(pstJ->acWakeupBotUID, sizeof(pstJ->acWakeupBotUID),
+                 (NULL != pstReq->pcWakeupBotUIDOpt) ? pstReq->pcWakeupBotUIDOpt : "");
   pstJ->i64CreatorBotID =
       (pstReq->i64CreatorBotID > 0) ? pstReq->i64CreatorBotID : pstReq->i64WakeupBotID;
+  task__copy_str(pstJ->acCreatorBotUID, sizeof(pstJ->acCreatorBotUID),
+                 (NULL != pstReq->pcCreatorBotUIDOpt) ? pstReq->pcCreatorBotUIDOpt : "");
   pstJ->i64NowMs = bf_now_utc_ms();
   pstJ->i64TimeoutMs =
       (pstReq->u32TimeoutSec > 0u) ? (pstJ->i64NowMs + ((int64)pstReq->u32TimeoutSec * 1000LL)) : 0;
@@ -548,7 +720,9 @@ int bf_task_batch_create(dm_in const bf_task_batch_create_req_st *pstReq,
     const bf_task_batch_sub_req_st *pstIn = &pstReq->pstTasks[u32I];
     task_batch_sub_copy_st *pstOut = &pstJ->pstTasks[u32I];
     size_t uSubLen = task__trim_copy(pstOut->acTitle, sizeof(pstOut->acTitle), pstIn->pcTitle);
-    if ((0u == uSubLen) || (uSubLen > BF_TASK_TITLE_MAX) || (pstIn->i64AssigneeBotID <= 0))
+    if ((0u == uSubLen) || (uSubLen > BF_TASK_TITLE_MAX) ||
+        ((pstIn->i64AssigneeBotID <= 0) &&
+         ((NULL == pstIn->pcAssigneeBotUIDOpt) || ('\0' == pstIn->pcAssigneeBotUIDOpt[0]))))
     {
       task__batch_free_job(pstJ);
       return DM_INVALID;
@@ -562,26 +736,22 @@ int bf_task_batch_create(dm_in const bf_task_batch_create_req_st *pstReq,
     }
     task__gen_uid("tsk", pstOut->acTaskUID, sizeof(pstOut->acTaskUID));
     pstOut->i64AssigneeBotID = pstIn->i64AssigneeBotID;
+    task__copy_str(pstOut->acAssigneeBotUID, sizeof(pstOut->acAssigneeBotUID),
+                   (NULL != pstIn->pcAssigneeBotUIDOpt) ? pstIn->pcAssigneeBotUIDOpt : "");
     task__copy_str(pstOut->acStage, sizeof(pstOut->acStage),
                    ((NULL != pstIn->pcStage) && ('\0' != pstIn->pcStage[0])) ? pstIn->pcStage
                                                                              : "制作");
-    if ((NULL != pstIn->pcDesc) && ('\0' != pstIn->pcDesc[0]))
+    if ((NULL != pstIn->pcDesc) && ('\0' != pstIn->pcDesc[0]) &&
+        (NULL == (pstOut->pcDesc = task__batch_dup_str(pstIn->pcDesc))))
     {
-      pstOut->pcDesc = task__batch_dup_str(pstIn->pcDesc);
-      if (NULL == pstOut->pcDesc)
-      {
-        task__batch_free_job(pstJ);
-        return DM_ALLOC;
-      }
+      task__batch_free_job(pstJ);
+      return DM_ALLOC;
     }
-    if ((NULL != pstIn->pcAcceptCriteria) && ('\0' != pstIn->pcAcceptCriteria[0]))
+    if ((NULL != pstIn->pcAcceptCriteria) && ('\0' != pstIn->pcAcceptCriteria[0]) &&
+        (NULL == (pstOut->pcCriteria = task__batch_dup_str(pstIn->pcAcceptCriteria))))
     {
-      pstOut->pcCriteria = task__batch_dup_str(pstIn->pcAcceptCriteria);
-      if (NULL == pstOut->pcCriteria)
-      {
-        task__batch_free_job(pstJ);
-        return DM_ALLOC;
-      }
+      task__batch_free_job(pstJ);
+      return DM_ALLOC;
     }
   }
 

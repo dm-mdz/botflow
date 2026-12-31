@@ -119,32 +119,43 @@ static int bf__rpc_h_dm_hello(dm_in uint32 u32Role, dm_in uint8 u8Flags,
     return BF_SEC_E_BAD_TOKEN;
   }
 
-  if (('\0' != pcBootID[0]) && (0 != strcmp(pcBootID, g_stLocalRpc.acBootID)))
   {
-    bNeedSnapshot = DM_TRUE;
-  }
-  else if (u64LastSeq > 0u)
-  {
-    int iRepRc = push_replay_since(DM_CONN_ID_INVALID, u64LastSeq, &u32Replayed);
-    if (BF_PUSH_E_REPLAY_GAP == iRepRc)
+    uint64 u64ServerSeq = push_get_global_seq();
+    bool_t bHasBoot = ('\0' != pcBootID[0]) ? DM_TRUE : DM_FALSE;
+    bool_t bSameBoot = ((DM_TRUE == bHasBoot) && (0 == strcmp(pcBootID, g_stLocalRpc.acBootID)))
+                           ? DM_TRUE
+                           : DM_FALSE;
+    if ((DM_TRUE == bHasBoot) && (DM_FALSE == bSameBoot))
     {
       bNeedSnapshot = DM_TRUE;
+      u32Replayed = 0u;
     }
-  }
-  dm_json_doc_free(pstDoc);
+    else if (DM_TRUE == bSameBoot)
+    {
+      if (DM_OK == push_check_replay_range(u64LastSeq, &bNeedSnapshot, &u32Replayed))
+      {
+        if (DM_TRUE == bNeedSnapshot)
+        {
+          u32Replayed = 0u;
+        }
+      }
+    }
+    dm_json_doc_free(pstDoc);
 
-  bf__jbuf_init(&stB, 256u);
-  bf__jbuf_append(&stB, "{");
-  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
-  bf__jbuf_kv_u64(&stB, DM_TRUE, "proto_ver", (uint64)BF_WIRE_CURRENT_PROTO_VER);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "boot_id", g_stLocalRpc.acBootID);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "device_id", g_stLocalRpc.acLocalDeviceID);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "bound_role", bf__rpc_role_name(u32Role));
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "need_snapshot", bNeedSnapshot);
-  bf__jbuf_kv_u64(&stB, DM_TRUE, "replayed", (uint64)u32Replayed);
-  bf__jbuf_append(&stB, "}");
-  bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
-  return DM_OK;
+    bf__jbuf_init(&stB, 256u);
+    bf__jbuf_append(&stB, "{");
+    bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
+    bf__jbuf_kv_u64(&stB, DM_TRUE, "proto_ver", (uint64)BF_WIRE_CURRENT_PROTO_VER);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "boot_id", g_stLocalRpc.acBootID);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "device_id", g_stLocalRpc.acLocalDeviceID);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "bound_role", bf__rpc_role_name(u32Role));
+    bf__jbuf_kv_u64(&stB, DM_TRUE, "server_push_seq", u64ServerSeq);
+    bf__jbuf_kv_bool(&stB, DM_TRUE, "need_snapshot", bNeedSnapshot);
+    bf__jbuf_kv_u64(&stB, DM_TRUE, "replayed", (uint64)u32Replayed);
+    bf__jbuf_append(&stB, "}");
+    bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+    return DM_OK;
+  }
 }
 
 static void bf__rpc_vault_answer_todo(dm_in const char *pcTodoID, dm_in const char *pcRefID)
@@ -332,7 +343,7 @@ static int bf__rpc_h_sec_vault_upsert(dm_in uint32 u32Role, dm_in uint8 u8Flags,
     bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "empty vault upsert payload");
     return DM_INVALID;
   }
-  pstDoc = dm_json_read_sensitive(pcReqJson, uReqLen, 16384u, &iErr);
+  pstDoc = dm_json_read_sensitive(pcReqJson, uReqLen, 65536u, &iErr);
   if (NULL == pstDoc)
   {
     bf__rpc_emit_err(pfDone, pvUser, (DM_OK != iErr) ? iErr : DM_JSON_SYNTAX, "invalid json");
@@ -397,7 +408,7 @@ static int bf__rpc_h_acct_provider_upsert(dm_in uint32 u32Role, dm_in uint8 u8Fl
     bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "empty provider payload");
     return DM_INVALID;
   }
-  pstDoc = dm_json_read_sensitive(pcReqJson, uReqLen, 16384u, &iErr);
+  pstDoc = dm_json_read_sensitive(pcReqJson, uReqLen, 65536u, &iErr);
   if (NULL == pstDoc)
   {
     bf__rpc_emit_err(pfDone, pvUser, (DM_OK != iErr) ? iErr : DM_JSON_SYNTAX, "invalid json");
@@ -809,15 +820,17 @@ static int bf__rpc_h_tool_browser_autofill(dm_in uint32 u32Role, dm_in uint8 u8F
   memset(&stLock, 0, sizeof(stLock));
   (void)bf_biz_tool_browser_lock(i64ProjID, BF_TOOL_LOCK_AUTOFILL, DM_TRUE, acExpOrigin, &stLock);
   memset(acSecret, 0, sizeof(acSecret));
-  iRc = gate_vault_fetch_for_fill(pcRefID, acSecret, sizeof(acSecret), &uSecLen);
+  iRc = gate_vault_fetch_for_origin(pcRefID, acExpOrigin, acSecret, sizeof(acSecret), &uSecLen);
   if (DM_OK != iRc)
   {
+    int iOutRc = (DM_PERM == iRc) ? BF_TOOL_E_ACL_DENIED : iRc;
+    const char *pcMsg = (DM_PERM == iRc) ? "vault item scope does not match expected_origin" : NULL;
     dm_crypto_zero(acSecret, sizeof(acSecret));
     (void)bf_biz_tool_browser_lock(i64ProjID, BF_TOOL_LOCK_AUTOFILL, DM_FALSE, acExpOrigin,
                                    &stLock);
     dm_json_doc_free(pstDoc);
-    bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
-    return iRc;
+    bf__rpc_emit_err(pfDone, pvUser, iOutRc, pcMsg);
+    return iOutRc;
   }
   {
     const char *pcSel =
@@ -906,7 +919,7 @@ static int bf__rpc_h_dev_sec_ticket_forward(dm_in uint32 u32Role, dm_in uint8 u8
     bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "empty ticket forward payload");
     return DM_INVALID;
   }
-  pstDoc = dm_json_read_sensitive(pcReqJson, uReqLen, 16384u, &iErr);
+  pstDoc = dm_json_read_sensitive(pcReqJson, uReqLen, 65536u, &iErr);
   if (NULL == pstDoc)
   {
     bf__rpc_emit_err(pfDone, pvUser, (DM_OK != iErr) ? iErr : DM_JSON_SYNTAX, "invalid json");
@@ -1001,29 +1014,40 @@ static int bf__rpc_h_dev_cluster_enroll(dm_in uint32 u32Role, dm_in uint8 u8Flag
     bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
     return DM_OK;
   }
-  dm_json_doc_free(pstDoc);
+  {
+    bool_t bFullLogout =
+        ((0 == strcmp(pcAction, "logout")) && ('\0' == dm_json_str(pstRoot, "/device_id", "")[0]) &&
+         ('\0' == dm_json_str(pstRoot, "/session_token", "")[0]))
+            ? DM_TRUE
+            : DM_FALSE;
+    dm_json_doc_free(pstDoc);
 
-  memset(&stQr, 0, sizeof(stQr));
-  {
-    char *pcMut = (char *)dm_malloc_tag(uReqLen + 1u, BF_MEM_TAG_JSON_SENS);
-    if (NULL == pcMut)
+    memset(&stQr, 0, sizeof(stQr));
     {
-      bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, NULL);
-      return DM_ALLOC;
+      char *pcMut = (char *)dm_malloc_tag(uReqLen + 1u, BF_MEM_TAG_JSON_SENS);
+      if (NULL == pcMut)
+      {
+        bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, NULL);
+        return DM_ALLOC;
+      }
+      if (uReqLen > 0u)
+      {
+        memcpy(pcMut, pcReqJson, uReqLen);
+      }
+      pcMut[uReqLen] = '\0';
+      iRc = bf_cluster_enroll_rpc(u8Flags, pcMut, uReqLen, &stQr);
+      dm_crypto_zero(pcMut, uReqLen + 1u);
+      dm_free_tag(pcMut);
     }
-    if (uReqLen > 0u)
+    if (DM_OK != iRc)
     {
-      memcpy(pcMut, pcReqJson, uReqLen);
+      bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+      return iRc;
     }
-    pcMut[uReqLen] = '\0';
-    iRc = bf_cluster_enroll_rpc(u8Flags, pcMut, uReqLen, &stQr);
-    dm_crypto_zero(pcMut, uReqLen + 1u);
-    dm_free_tag(pcMut);
-  }
-  if (DM_OK != iRc)
-  {
-    bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
-    return iRc;
+    if (DM_TRUE == bFullLogout)
+    {
+      bf__rpc_iso_on_logout();
+    }
   }
   bf__jbuf_init(&stB, 384u);
   bf__jbuf_append(&stB, "{");
@@ -1041,6 +1065,7 @@ static int bf__rpc_h_dev_cluster_enroll(dm_in uint32 u32Role, dm_in uint8 u8Flag
       bf__jbuf_kv_str(&stB, DM_TRUE, "ed25519_pub", acPubHex);
     }
   }
+  bf__rpc_append_acct_fields(&stB, DM_FALSE);
   bf__jbuf_append(&stB, "}");
   bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
   return DM_OK;
@@ -1191,6 +1216,7 @@ bool_t bf__rpc_http_handle_enroll_special(dm_in const dm_http_req_st *pstReq, dm
   {
     bf__jbuf_kv_str(&stResp, DM_TRUE, "ed25519_pub", acPubHex);
   }
+  bf__rpc_append_acct_fields(&stResp, DM_FALSE);
   bf__jbuf_append(&stResp, "}}");
   dm_crypto_zero(acSessTok, sizeof(acSessTok));
   bf__rpc_http_send_cors_json(pstReq->u64ConnID, pcCorsOrigin, pfTestReply, pvTestUser, 200,
@@ -1236,10 +1262,99 @@ static int bf__rpc_h_proxy_upstream_upsert(dm_in uint32 u32Role, dm_in uint8 u8F
   return DM_UNSUPPORTED;
 }
 
+extern int gate_acct_vault_unlock_kek(const uint8 au8Kek[32], uint16 u16Mode);
+extern int gate_acct_vault_unlock_passphrase(const char *pcPass, uint32 u32Iters);
+
+static bool_t sens__hex32(const char *pcHex, uint8 au8Out[32])
+{
+  size_t uI = 0u;
+  if ((NULL == pcHex) || (64u != strlen(pcHex)))
+    return DM_FALSE;
+  for (uI = 0u; uI < 32u; uI++)
+  {
+    int a = pcHex[uI * 2u], b = pcHex[uI * 2u + 1u];
+    int hi = (a >= '0' && a <= '9')                 ? (a - '0')
+             : ((a | 32) >= 'a' && (a | 32) <= 'f') ? ((a | 32) - 'a' + 10)
+                                                    : -1;
+    int lo = (b >= '0' && b <= '9')                 ? (b - '0')
+             : ((b | 32) >= 'a' && (b | 32) <= 'f') ? ((b | 32) - 'a' + 10)
+                                                    : -1;
+    if ((hi < 0) || (lo < 0))
+      return DM_FALSE;
+    au8Out[uI] = (uint8)((hi << 4) | lo);
+  }
+  return DM_TRUE;
+}
+
+/* 11. sec.vault.unlock (4624) */
+static int bf__rpc_h_sec_vault_unlock(dm_in uint32 u32Role, dm_in uint8 u8Flags,
+                                      dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                      dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  int iErr = DM_OK, iRc = DM_INVALID;
+  dm_json_doc_t *pstDoc = NULL;
+  const dm_json_val_t *pstR = NULL;
+  const char *pcHex = NULL, *pcPass = NULL;
+  uint32 uIters = 0u, uMode = 0u;
+  uint8 au8Kek[32];
+  bf_jbuf_st stB;
+
+  (void)u32Role;
+  if (0u == (u8Flags & (uint8)DM_FRAME_F_SENSITIVE))
+  {
+    bf__rpc_emit_err(pfDone, pvUser, BF_SEC_E_SENSITIVE_REQUIRED, "sensitive flag required");
+    return BF_SEC_E_SENSITIVE_REQUIRED;
+  }
+  pstDoc = dm_json_read_sensitive((NULL != pcReqJson && uReqLen > 0u) ? pcReqJson : "{}",
+                                  (NULL != pcReqJson && uReqLen > 0u) ? uReqLen : 2u, 4096u, &iErr);
+  if (NULL == pstDoc)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, (DM_OK != iErr) ? iErr : DM_JSON_SYNTAX, "invalid json");
+    return (DM_OK != iErr) ? iErr : DM_JSON_SYNTAX;
+  }
+  pstR = dm_json_doc_root(pstDoc);
+  pcHex = dm_json_str(pstR, "/kek_hex", "");
+  pcPass = dm_json_str(pstR, "/passphrase", "");
+  uIters = (uint32)dm_json_u64(pstR, "/kdf_iters", 0u);
+  if ('\0' != pcHex[0])
+  {
+    if (DM_TRUE == sens__hex32(pcHex, au8Kek))
+      iRc = gate_acct_vault_unlock_kek(au8Kek, 1u);
+    dm_crypto_zero(au8Kek, sizeof(au8Kek));
+    uMode = 1u;
+  }
+  else if ('\0' != pcPass[0])
+  {
+    iRc = gate_acct_vault_unlock_passphrase(pcPass, uIters);
+    uMode = 2u;
+  }
+  dm_json_doc_free(pstDoc);
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, iRc, "vault unlock failed");
+    return iRc;
+  }
+  iRc = bf__rpc_iso_mount_active_after_unlock();
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, iRc, "active account vault mount failed");
+    return iRc;
+  }
+  bf__jbuf_init(&stB, 128u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "unlocked", DM_TRUE);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "kdf_mode", uMode);
+  bf__jbuf_append_n(&stB, "}", 1u);
+  bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+  return DM_OK;
+}
+
 static const bf__sens_entry_st g_astSensTable[] = {
     {BF_RPC_DM_HELLO, bf__rpc_h_dm_hello},
     {BF_RPC_SEC_VAULT_SUBMIT, bf__rpc_h_sec_vault_submit},
     {BF_RPC_SEC_VAULT_UPSERT, bf__rpc_h_sec_vault_upsert},
+    {BF_RPC_SEC_VAULT_UNLOCK, bf__rpc_h_sec_vault_unlock},
     {BF_RPC_ACCT_PROVIDER_UPSERT, bf__rpc_h_acct_provider_upsert},
     {BF_RPC_ACCT_PROXY_SET, bf__rpc_h_acct_proxy_set},
     {BF_RPC_TOOL_BROWSER_AUTOFILL, bf__rpc_h_tool_browser_autofill},

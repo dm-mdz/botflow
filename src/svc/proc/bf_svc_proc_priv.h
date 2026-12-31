@@ -85,6 +85,7 @@ typedef struct bf__proc_mgr
   dm_mutex_t stPersistLock;
   _Atomic uint64 u64PersistSeq;
   uint64 u64PersistedSeq;
+  uint32 u32PersistInFlight;
   char acDataDir[BF__PROC_PATH_CAP];
   bf_svc_proc_change_cb pfOnChange;
   void *pvUser;
@@ -110,6 +111,7 @@ void bf__copy_label(dm_out char acDst[48], dm_in const char *pcLabel, dm_in cons
 int bf__proc_pids_path(dm_out char *pcOut, dm_in size_t uCap);
 void bf__proc_persist_lock_ensure(void);
 void bf__proc_pids_persist(void);
+void bf__proc_pids_persist_drain(void);
 void bf__proc_pids_persist_empty_sync(dm_in const char *pcPath);
 
 #endif /* BF_SVC_PROC_PRIV_H */

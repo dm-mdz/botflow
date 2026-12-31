@@ -18,7 +18,7 @@
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/sync/bf_wire_gen.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -548,12 +548,65 @@ typedef struct bf_rpc_rules_ctx
   bool_t bIsSet;
 } bf_rpc_rules_ctx_st;
 
+typedef struct bf_rpc_mounts_cap
+{
+  char *pcJson;
+  size_t uLen;
+  int iRc;
+} bf_rpc_mounts_cap_st;
+
+static void bf__rpc_on_mounts_tel_done(dm_in int iRc, dm_in const char *pcRespJson,
+                                       dm_in size_t uRespLen, dm_io void *pvUser)
+{
+  bf_rpc_mounts_cap_st *pstCap = (bf_rpc_mounts_cap_st *)pvUser;
+
+  if (NULL == pstCap)
+  {
+    return;
+  }
+  pstCap->iRc = iRc;
+  if ((DM_OK == iRc) && (NULL != pcRespJson) && (uRespLen > 0u))
+  {
+    pstCap->pcJson = (char *)dm_malloc_tag(uRespLen + 1u, DM_MEM_TAG_SCENARIO);
+    if (NULL != pstCap->pcJson)
+    {
+      memcpy(pstCap->pcJson, pcRespJson, uRespLen);
+      pstCap->pcJson[uRespLen] = '\0';
+      pstCap->uLen = uRespLen;
+    }
+  }
+}
+
 static void bf__rpc_append_rules_mounts(dm_io bf_jbuf_st *pstB)
 {
   bf_chat_rules_mount_stat_st astMounts[BF_GLOBAL_RULES_MOUNT_MAX];
-  uint32 u32Cnt = bf_chat_global_rules_get_mount_status(astMounts, BF_GLOBAL_RULES_MOUNT_MAX);
+  uint32 u32Cnt = 0u;
   uint32 u32I = 0u;
 
+  /* BF-878 Option A: 若已挂载 ACP 分发器则优先拉取含宿主盘态遥测的 mounts JSON（0 宿主路径） */
+  if (NULL != g_stLocalRpc.stOpt.pfAcpDispatch)
+  {
+    bf_rpc_mounts_cap_st stCap;
+    memset(&stCap, 0, sizeof(stCap));
+    stCap.iRc = DM_FAILD;
+    (void)g_stLocalRpc.stOpt.pfAcpDispatch(DM_ROLE_DIAG, 0u, BF_RPC_AGENT_RULES_GET, "{}", 2u,
+                                           bf__rpc_on_mounts_tel_done, &stCap,
+                                           g_stLocalRpc.stOpt.pvAcpUser);
+    if ((DM_OK == stCap.iRc) && (NULL != stCap.pcJson) && (stCap.uLen > 0u) &&
+        ('[' == stCap.pcJson[0]))
+    {
+      bf__jbuf_append(pstB, ",\"mounts\":");
+      bf__jbuf_append_n(pstB, stCap.pcJson, stCap.uLen);
+      dm_free_tag(stCap.pcJson);
+      return;
+    }
+    if (NULL != stCap.pcJson)
+    {
+      dm_free_tag(stCap.pcJson);
+    }
+  }
+
+  u32Cnt = bf_chat_global_rules_get_mount_status(astMounts, BF_GLOBAL_RULES_MOUNT_MAX);
   bf__jbuf_append(pstB, ",\"mounts\":[");
   for (u32I = 0u; u32I < u32Cnt; u32I++)
   {
@@ -736,7 +789,8 @@ static int bf__rpc_handle_ext_mods(dm_in uint32 u32Role, dm_in uint8 u8Flags,
   {
     return bf__rpc_handle_agent_rules(u32LinkID, pstRoot, pfDone, pvUser);
   }
-  if ((u32LinkID >= BF_RPC_AGENT_VENDOR_LIST) && (u32LinkID <= BF_RPC_AGENT_ACP_TRACE))
+  if (((u32LinkID >= BF_RPC_AGENT_VENDOR_LIST) && (u32LinkID <= BF_RPC_AGENT_ACP_TRACE)) ||
+      (BF_RPC_AGENT_SEMANTIC_JUDGE == u32LinkID))
   {
     if ((BF_RPC_AGENT_VENDOR_LIST == u32LinkID) &&
         ((DM_TRUE == bf__rpc_try_proxy_catalog_for_device(u32Role, u8Flags, u32LinkID, pstRoot,
@@ -794,12 +848,12 @@ int bf__rpc_dispatch_core(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint3
   {
     iRc = bf__rpc_h_sec_interaction_request(pstRoot, pfDone, pvUser);
   }
-  else if ((u32LinkID >= BF_RPC_PROC_LIST) && (u32LinkID <= BF_RPC_SEC_VAULT_REQUEST_TICKET))
+  else if ((u32LinkID >= BF_RPC_PROC_LIST) && (u32LinkID <= BF_RPC_SEC_VAULT_RUN))
   {
     if ((BF_RPC_SEC_TODO_ANSWER != u32LinkID) ||
         (DM_FALSE == bf__rpc_try_proxy_todo_answer(pstRoot, pfDone, pvUser, &iRc)))
     {
-      iRc = bf__rpc_handle_proc_sec(u32LinkID, pstRoot, pfDone, pvUser);
+      iRc = bf__rpc_handle_proc_sec(u32Role, u32LinkID, pstRoot, pfDone, pvUser);
     }
   }
   else if (((u32LinkID >= BF_RPC_ACCT_PROVIDER_LIST) && (u32LinkID <= BF_RPC_ACCT_ASSET_DELETE)) ||

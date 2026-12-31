@@ -252,6 +252,13 @@ static const char *const g_apcChatMigSqls[] = {
     "SELECT 1;",
     /* Migration #13 (BF-715): chat_bot.vault_fill_mask 显式代填权限版本号锚点
      * （实际原子列迁移与精确标签回填由 bf_chat__migrate_vault_fill_v13_init 幂等执行） */
+    "SELECT 1;",
+    /* Migration #14 (BF-869): Bot 跨会话权威时间线覆盖索引版本号锚点
+     * （实际索引由 bf_chat__migrate_msg_timeline_idx_v14_init 在确认 chat_msg 表存在后幂等创建，
+     * 避免极简旧库缺少 chat_msg 表时迁移中断） */
+    "SELECT 1;",
+    /* Migration #15 (T4-ISS-07): chat_role.mcp_bindings_json 声明式角色->MCP 绑定列版本号锚点
+     * （实际列由 bf_chat__migrate_role_mcp_v15_init 通过 PRAGMA table_info(chat_role) 幂等添加） */
     "SELECT 1;"};
 
 #endif /* BF_BIZ_CHAT_DDL_INC_H */

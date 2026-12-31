@@ -1,0 +1,43 @@
+/**
+ * Common UI primitives barrel exports: avatars, icons, modals, popovers, media, and helpers.
+ */
+export { default as AccountAvatar } from './AccountAvatar.svelte';
+export { default as BotAvatar } from './BotAvatar.svelte';
+export { default as BotVaultAutofillSection } from './BotVaultAutofillSection.svelte';
+export { default as BrandLogo } from './BrandLogo.svelte';
+export { default as ContextMenu } from './ContextMenu.svelte';
+export { default as CrossDeviceToast } from './CrossDeviceToast.svelte';
+export { default as ErrorFallback } from './ErrorFallback.svelte';
+export { default as FontSizeShortcuts } from './FontSizeShortcuts.svelte';
+export { default as GroupAvatar } from './GroupAvatar.svelte';
+export { default as LocalMediaGallery } from './LocalMediaGallery.svelte';
+export { default as MicaColorPicker } from './MicaColorPicker.svelte';
+export { default as ModalShell } from './ModalShell.svelte';
+export { default as OsBrandIcon } from './OsBrandIcon.svelte';
+export { default as PrimaryUnreachableBanner } from './PrimaryUnreachableBanner.svelte';
+export { default as ProjectGroupBar } from './ProjectGroupBar.svelte';
+export { default as ProjectGroupManagerSheet } from './ProjectGroupManagerSheet.svelte';
+export { default as PullRefreshIndicator } from './PullRefreshIndicator.svelte';
+export { default as QuotaChannelCard } from './QuotaChannelCard.svelte';
+export { default as QuotaHostSwitcher } from './QuotaHostSwitcher.svelte';
+export * from './quota_panel_controller.svelte';
+export { default as SafeMarkdown } from './SafeMarkdown.svelte';
+export { default as SegmentedBar } from './SegmentedBar.svelte';
+export * from './segmented_bar_types';
+export { default as TitleBar } from './TitleBar.svelte';
+export { default as UiIcon } from './UiIcon.svelte';
+export { default as VaultAutofillApprovalCard } from './VaultAutofillApprovalCard.svelte';
+export { default as VirtualCompanion } from './VirtualCompanion.svelte';
+export * from './bot_poke_lines';
+export * from './context_menu_types';
+export * from './dom_actions';
+export * from './icon_paths';
+export * from './lightbox_media_ops';
+export * from './local_media';
+export * from './plush_catalog';
+export * from './plush_presets';
+export * from './popover_dismiss';
+export * from './quick_reactions';
+export * from './system_mascot';
+export * from './touch_pull_refresh';
+export * from './vault_autofill';

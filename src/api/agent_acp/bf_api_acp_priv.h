@@ -64,6 +64,27 @@ typedef struct bf_acp_tel_tool_ent
   char acToolID[BF_ACP_TEL_TOOL_ID_CAP];
 } bf_acp_tel_tool_ent_st;
 
+/* BF-689: 窗口快照（last）与多调用累计计费账本（total diff）严格分离 */
+typedef struct bf_acp_billing_counters
+{
+  uint64 u64In;
+  uint64 u64CacheRead;
+  uint64 u64CacheCreate;
+  uint64 u64Out;
+  uint64 u64Reasoning;
+  uint64 u64Total;
+} bf_acp_billing_counters_st;
+
+typedef struct bf_acp_billing_state
+{
+  bool_t bHasThreadBase;
+  char acThreadID[128];
+  bf_acp_billing_counters_st stPrevTotal;
+  bool_t bHasTurnDelta;
+  uint32 u32TurnBillEvents;
+  bf_acp_billing_counters_st stTurnDelta;
+} bf_acp_billing_state_st;
+
 typedef struct bf_acp_ext_mcp_kv
 {
   char acKey[128];
@@ -193,11 +214,15 @@ struct bf_acp_slot
   bool_t bSessionLoaded;
   bool_t bNeedsHistoryFallback;
   bool_t bForceRevokeTokenOnStop;
-  bool_t bPendingMigrate; /* BF-644: 拼车->独享轮次边界无损迁槽标记 */
+  bool_t bPendingMigrate;       /* BF-644: 拼车->独享轮次边界无损迁槽标记 */
+  bool_t bForceReopenAfterTurn; /* T4-ISS-07: 角色/MCP 绑定变更后忙槽轮末强制重开 */
   bool_t bRestrictSubagents;
   bool_t bIsManager;
+  int64 i64RoleID;
   char acRoleName[BF_CHAT_NAME_CAP];
   char acMcpProfile[24];
+  char acMcpBindingsJson[BF_CHAT_MCP_BINDINGS_CAP];
+  char acMcpBindFp[32];
   uint64 u64LastRxMonoMs;
   char acRolePrompt[BF_CHAT_ROLE_PROMPT_CAP];
   int64 i64CurRoleMs;
@@ -225,6 +250,8 @@ struct bf_acp_slot
   int64 i64ConvID;
   int64 i64LastChannelConvID;
   char acLastChannelKind[16];
+  char acLastBoundarySessKey[256];
+  int64 i64LastCommittedConvSeq;
   int64 i64ActiveTurnID;
   char acTurnUID[128];
   int64 i64TurnStartMs;
@@ -234,6 +261,7 @@ struct bf_acp_slot
   uint64 u64StreamOutBytes;
   uint64 u64LastUsedTokens;
   uint64 u64LastContextWindow;
+  uint64 u64NativeContextWindow; /* BF-689: 厂商原生上报窗口，绝不被目录估算覆写 */
   bool_t bHasContextThisTurn;
   uint32 u32ToolCallsThisTurn;
   bool_t bHasFirstOutput;
@@ -323,6 +351,7 @@ struct bf_acp_slot
   uint64 u64HandoffRawReasoning;
   double dHandoffCostUsd;
   bool_t bHasUsageThisTurn;
+  bf_acp_billing_state_st stBilling; /* BF-689: 线程级累计计费基线与本轮差分账本 */
   int64 i64CompactionMsgID;
   bool_t bCompactionDoneInTurn;
 
@@ -396,9 +425,19 @@ typedef struct bf_acp_persist_timer
 
 typedef struct bf_acp_pre_steer_flush_ctx bf_acp_pre_steer_flush_ctx_st;
 
+/* BF-742: 显式 runner 生命周期状态机（区分 DRAINING_FINISH 异步落库窗口） */
+typedef enum bf_acp_runner_phase
+{
+  BF_ACP_RPHASE_INIT = 0,
+  BF_ACP_RPHASE_STARTING = 1,
+  BF_ACP_RPHASE_STREAMING = 2,
+  BF_ACP_RPHASE_DRAINING_FINISH = 3
+} bf_acp_runner_phase_et;
+
 typedef struct bf_acp_turn_runner
 {
   bool_t bUsed;
+  bf_acp_runner_phase_et ePhase;
   uint64 u64RunSeq;
   uint32 u32SlotID;
   uint32 u32SlotGen;
@@ -426,14 +465,19 @@ typedef struct bf_acp_turn_runner
   bool_t bIsManager;
   uint32 u32ProjActiveBotCount;
   bool_t bRestrictSubagents;
+  int64 i64RoleID;
   char acRoleName[BF_CHAT_NAME_CAP];
   char acRolePrompt[BF_CHAT_ROLE_PROMPT_CAP];
+  char acMcpBindingsJson[BF_CHAT_MCP_BINDINGS_CAP];
   int64 i64RoleUpdatedMs;
   char *pcGlobalMem;
   int64 i64GlobalMemUpdatedMs;
   char *pcBotMem;
   int64 i64BotMemUpdatedMs;
   bool_t bMemSnapFetched;
+  bool_t bBoundarySessionKnown;
+  bool_t bBoundarySessionFound;
+  int64 i64SessionLastSeenConvSeq;
   uint8 u8RecoveryAttempts;
   bool_t bRecoveryCtxFetched;
   bool_t bPersistedHandoffChecked;
@@ -599,6 +643,7 @@ void bf_acp__runner_fill_spawn_req(dm_in const bf_acp_turn_runner_st *pstRun,
                                    dm_out const char *apcExtraPtrs[BF_ACP_EXTRA_DIRS_MAX],
                                    dm_out char acEnvFp[64], dm_out bf_acp_spawn_req_st *pstOut);
 bool_t bf_acp__has_live_bot_slot(dm_in const bf_acp_turn_runner_st *pstRun);
+bool_t bf_acp__has_live_skip_mismatch_slot(dm_in const bf_acp_turn_runner_st *pstRun);
 bool_t bf_acp__cwd_matches(dm_in const char *pcA, dm_in const char *pcB);
 
 /* 双级 LRU、主进程常驻判定、路径子集匹配与独立会话令牌表（bf_api_acp_pool_lru.c） */
@@ -667,9 +712,40 @@ int bf_acp__append_ext_mcp_acp(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io s
                                dm_in const bf_acp_slot_st *pstSlot, dm_io uint32 *pu32Emitted);
 int bf_acp__append_ext_mcp_codex(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io size_t *puCap,
                                  dm_in const bf_acp_slot_st *pstSlot, dm_io uint32 *pu32Emitted);
-void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcBaseUrl,
-                              dm_in const char *pcTok, dm_io char aacBufs[6][640],
+
+/* T4-ISS-07: 声明式角色 MCP 绑定、Vault JIT 注入与卸载审计（bf_api_acp_mcp_bind.c） */
+void bf_acp__mcp_bind_init_slot(dm_io bf_acp_slot_st *pstSlot,
+                                dm_in const bf_acp_spawn_req_st *pstReq);
+bool_t bf_acp__mcp_bind_slot_stale(dm_in const bf_acp_slot_st *pstSlot,
+                                   dm_in const bf_acp_spawn_req_st *pstReq);
+bool_t bf_acp__mcp_bind_has_declarative(dm_in const bf_acp_slot_st *pstSlot);
+bool_t bf_acp__mcp_bind_allows_name(dm_in const bf_acp_slot_st *pstSlot, dm_in const char *pcName);
+int bf_acp__mcp_bind_resolve_ext_specs(dm_in const bf_acp_slot_st *pstSlot,
+                                       dm_out bf_acp_ext_mcp_spec_st *pastOut, dm_in uint32 u32Cap,
+                                       dm_out uint32 *pu32CountOut);
+void bf_acp__mcp_bind_on_retire(dm_io bf_acp_slot_st *pstSlot);
+#define BF_ACP_OPENCODE_ENV_MAX 7680u
+#define BF_ACP_RELAY_ENV_MAX 10u
+
+struct bf_acp_spawn_cmd;
+
+void bf_acp__append_proxy_env(dm_in const char *pcProxyUrl, dm_in const char *pcNoProxy,
+                              dm_io char aacProxyEnv[8][800], dm_io const char **ppcEnv,
+                              dm_io uint32 *pu32Cnt);
+void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcModelOpt,
+                              dm_in const char *pcBaseUrl, dm_in const char *pcTok,
+                              dm_io char aacBufs[BF_ACP_RELAY_ENV_MAX][640],
                               dm_io const char **ppcEnv, dm_io uint32 *pu32Cnt);
+void bf_acp__append_relay_spawn_args(dm_in const char *pcVendor, dm_in bool_t bHasRelay,
+                                     dm_io struct bf_acp_spawn_cmd *pstSpawnCmd);
+char *bf_acp__build_opencode_cfg_env(dm_in const char *pcVendor, dm_in bool_t bRestrictSubagents,
+                                     dm_in bf_acp_opencode_cfg_fn pfBuilder, dm_io void *pvUser,
+                                     dm_out size_t *puBufCapOut);
+void bf_acp__free_opencode_cfg_env(dm_io char **ppcEnvBuf, dm_in size_t uBufCap);
+bool_t bf_acp__updater_resolve_cmd(dm_in const char *pcVendor,
+                                   dm_in const bf_cat_probe_item_st *pstProbe,
+                                   dm_out char *pcExeOut, dm_in size_t uExeCap,
+                                   dm_out const char *apcArgsOut[4], dm_out uint32 *pu32ArgCntOut);
 
 /* BF-476/BF-497: 按需 15s presence 保活、运行期穿插块 blocks[] 与快照（bf_api_acp_stream_state.c）
  */
@@ -749,6 +825,33 @@ void bf_acp__runner_on_turn_done(dm_in const bf_acp_slot_st *pstSlot,
                                  dm_in const char *pcErrMsg);
 void bf_acp__runner_on_cancel_settled(dm_in int64 i64BotID, dm_in int64 i64ConvID);
 bool_t bf_acp__is_dead_pipe_rc(dm_in int iRc);
+void bf_acp__dispatch_start_runner(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                   dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
+                                   dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID);
+
+/* BF-742: 空窗态并发派发保护、规范 turn_uid 绑定与 DRAINING_FINISH 挂起排空 */
+void bf_acp__guard_reset_all(void);
+void bf_acp__guard_ensure_turn_uid(dm_io bf_acp_turn_runner_st *pstRun);
+void bf_acp__guard_mark_draining(dm_in int64 i64BotID, dm_in int64 i64TurnID,
+                                 dm_in const char *pcTurnUID);
+bool_t bf_acp__guard_is_draining(dm_in int64 i64BotID);
+void bf_acp__guard_clear_and_drain(dm_in int64 i64BotID);
+bool_t bf_acp__guard_try_park_draining(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                       dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
+                                       dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID);
+void bf_acp__guard_evict_speculative_async(dm_in int64 i64BotID, dm_in const char *pcBotUID,
+                                           dm_in int64 i64NewTurnID);
+bf_acp_turn_runner_st *bf_acp__guard_find_active_by_bot(dm_in int64 i64BotID,
+                                                        dm_in const char *pcBotUID);
+void bf_acp__guard_dispatch_reject(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                   dm_in const bf_acp_turn_runner_st *pstBusy,
+                                   dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
+                                   dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID,
+                                   dm_in const char *pcErrCode, dm_in const char *pcReplyText);
+bool_t bf_acp__guard_handle_busy(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                 dm_io bf_acp_turn_runner_st *pstBusy,
+                                 dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
+                                 dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID);
 
 /* 运行时 ACP 模型探测、configOptions、vendor mode 映射与跨平台批处理启动（bf_api_acp_probe.c） */
 typedef struct bf_acp_spawn_cmd
@@ -824,6 +927,24 @@ void bf_acp__telemetry_emit_turn_metric(dm_in const bf_acp_slot_st *pstSlot,
                                         dm_in bool_t bExplicitZeroWin);
 void bf_acp__telemetry_format_usage_json(dm_in const bf_acp_slot_st *pstSlot,
                                          dm_in const bf_acp_update_ev_st *pstEv, dm_out char *pcOut,
+                                         dm_in size_t uCap);
+
+/* BF-689: Codex 多调用累计计费与窗口快照分离（bf_api_acp_billing.c） */
+void bf_acp__billing_reset_thread(dm_io bf_acp_slot_st *pstSlot);
+void bf_acp__billing_on_turn_start(dm_io bf_acp_slot_st *pstSlot);
+void bf_acp__billing_ingest_total(dm_io bf_acp_slot_st *pstSlot, dm_in const char *pcThreadID,
+                                  dm_in const bf_acp_billing_counters_st *pstCurTotal);
+bool_t bf_acp__billing_resolve_turn(dm_in const bf_acp_slot_st *pstSlot,
+                                    dm_out bf_acp_billing_counters_st *pstOut);
+void bf_acp__billing_apply_to_usage_rec(dm_in const bf_acp_slot_st *pstSlot,
+                                        dm_io bf_usage_turn_in_st *pstRec);
+void bf_acp__billing_apply_to_turn_ev(dm_in const bf_acp_slot_st *pstSlot,
+                                      dm_io bf_acp_update_ev_st *pstEv);
+void bf_acp__billing_append_summary_json(dm_in const bf_acp_slot_st *pstSlot,
+                                         dm_in uint64 u64UsedTokens, dm_in uint64 u64ContextWindow,
+                                         dm_in uint64 u64BillIn, dm_in uint64 u64BillOut,
+                                         dm_in uint64 u64BillCacheRead,
+                                         dm_in uint64 u64BillCacheCreate, dm_io char *pcOut,
                                          dm_in size_t uCap);
 int64 bf_acp__runner_active_turn_for_bot(dm_in int64 i64BotID);
 

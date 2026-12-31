@@ -16,7 +16,6 @@
 #include <dm/crypto.h>
 #include "common/bf_dfx_log.h"
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <string.h>

@@ -8,6 +8,7 @@
 
 #define DM_LOG_MOD "api.acp.run"
 
+#include "bf_api_acp_handoff_ctx.h"
 #include "bf_api_acp_priv.h"
 #include "common/bf_dfx_log.h"
 #include "biz/chat/bf_biz_chat_stream_msg.h"
@@ -43,7 +44,7 @@ typedef struct bf_acp_finish_ctx
   int64 i64ConvSeq;
   bool_t bIsError;
   bool_t bIsCancelled;
-  char acErrCode[64], acErrMsg[256], acDeviceID[64];
+  char acErrCode[64], acErrMsg[256], acDeviceID[64], acVendor[32];
   char acTurnUID[128], acBotUID[64], acConvUID[64];
 } bf_acp_finish_ctx_st;
 
@@ -178,6 +179,7 @@ static bf_acp_lookup_ctx_st *bf_acp__runner_alloc_ctx(dm_in const bf_acp_turn_ru
 static void bf_acp__runners_reset_all(void)
 {
   uint32 u32I = 0u;
+  bf_acp__guard_reset_all();
   bf_acp__steer_reset_all();
   bf_acp_handoff_reset_all();
   for (u32I = 0u; u32I < BF_ACP_SLOT_MAX; u32I++)
@@ -227,7 +229,7 @@ bf_acp_turn_runner_st *bf_acp__runner_alloc_implicit_async(dm_io bf_acp_slot_st 
   if (NULL == pstRun)
     return NULL;
   memset(pstRun, 0, sizeof(*pstRun));
-  pstRun->bUsed = DM_TRUE;
+  pstRun->ePhase = BF_ACP_RPHASE_INIT;
   pstRun->bIsImplicitAsync = DM_TRUE;
   pstRun->bPromptSent = DM_TRUE;
   pstRun->u64RunSeq = g_u64AcpRunSeq++;
@@ -240,6 +242,9 @@ bf_acp_turn_runner_st *bf_acp__runner_alloc_implicit_async(dm_io bf_acp_slot_st 
   pstRun->u64LastProgressMonoMs = (uint64)bf_now_mono_ms();
   bf_acp__copy_str(pstRun->acDeviceID, sizeof(pstRun->acDeviceID), pstSlot->acDeviceID);
   bf_acp__copy_str(pstRun->acVendor, sizeof(pstRun->acVendor), pstSlot->acVendor);
+  bf_acp__guard_ensure_turn_uid(pstRun);
+  pstRun->ePhase = BF_ACP_RPHASE_STARTING;
+  pstRun->bUsed = DM_TRUE;
   bf_acp__stream_state_on_runner_start(pstRun);
   return pstRun;
 }
@@ -292,16 +297,22 @@ static void bf_acp__on_turn_finish_done(dm_in int iRc, dm_in int64 i64MsgID,
     {
       /* QA-W1-01: DM_OK 时 B2 bf_chat__turn_finish_done 已发出常规 turn.finish；
        * 落库失败或 BF-620 结构化致命码（timeline 无法识别）时补发携带真实 error_code 的
-       * acp.terminal。 */
+       * turn_snapshot(reason=terminal)。 */
       if ((DM_OK != iRc) ||
           ((NULL != pcErrCode) && ((0 == strcmp(pcErrCode, "TURN_SILENCE_TIMEOUT")) ||
                                    (0 == strcmp(pcErrCode, "QUOTA_EXHAUSTED")) ||
-                                   (0 == strcmp(pcErrCode, "RATE_LIMIT_HARD")))))
+                                   (0 == strcmp(pcErrCode, "RATE_LIMIT_HARD")) ||
+                                   (0 == strcmp(pcErrCode, "BF_ACCT_E_BUDGET_BLOCKED")))))
       {
         bf_acp__emit_terminal_ev_uids(pstC->i64ConvID, pstC->i64BotID, pstC->i64TurnID,
                                       (i64MsgID > 0) ? i64MsgID : pstC->i64MsgID, pstC->i64ConvSeq,
                                       pcKind, i64Elapsed, pcErrCode, pcErrMsg, pstC->acTurnUID,
                                       pstC->acBotUID, pstC->acConvUID);
+      }
+      if ((NULL != pcErrCode) && (0 == strcmp(pcErrCode, "QUOTA_EXHAUSTED")) &&
+          ('\0' != pstC->acVendor[0]))
+      {
+        usage_quota_on_exhausted(pstC->acVendor);
       }
       bf_acp__presence_set_error(pstC->i64BotID, pcErrMsg);
     }
@@ -315,11 +326,17 @@ static void bf_acp__on_turn_finish_done(dm_in int iRc, dm_in int64 i64MsgID,
       {
         bf_acp__presence_set(pstC->i64BotID, 0, 0, "", BF_BOT_ST_IDLE);
       }
+      if ((DM_FALSE == pstC->bIsCancelled) && (pstC->i64ConvSeq > 0) && ('\0' != pstC->acVendor[0]))
+      {
+        (void)bf_acp_handoff_ctx_on_turn_committed(pstC->i64BotID, pstC->acDeviceID, pstC->acVendor,
+                                                   pstC->i64ConvSeq);
+      }
     }
     (void)bf_chat_handoff_on_turn_idle(pstC->i64BotID, pstC->i64ConvID);
     if (NULL != g_stAcpMgr.stHooks.pfOnBotTurnIdle)
       g_stAcpMgr.stHooks.pfOnBotTurnIdle(pstC->i64BotID, g_stAcpMgr.stHooks.pvUser);
     bf_acp__preempt_maybe_resume_after_human(pstC->i64BotID, pstC->i64ConvID, pcKind);
+    bf_acp__guard_clear_and_drain(pstC->i64BotID);
   }
   dm_free_tag(pstC);
 }
@@ -337,6 +354,8 @@ static const char *bf_acp__runner_abort_reason(dm_in const bf_acp_slot_st *pstSl
   {
     if ((NULL != pcErrCode) && (0 == strcmp(pcErrCode, "TURN_SILENCE_TIMEOUT")))
       return "silence_timeout";
+    if ((NULL != pcErrCode) && (0 == strcmp(pcErrCode, "BF_ACCT_E_BUDGET_BLOCKED")))
+      return "budget_blocked";
     if ((NULL != pcErrCode) &&
         ((0 == strcmp(pcErrCode, "DISCONNECTED")) || (0 == strcmp(pcErrCode, "PEER_OFFLINE"))))
       return "network_error";
@@ -369,6 +388,21 @@ static void bf_acp__runner_inject_abort_reason(dm_in const char *pcUsageIn,
   (void)snprintf(pcOut, uCap, "{\"abort_reason\":\"%s\"}", pcAbortReason);
 }
 
+static void bf_acp__runner_finish_cancel_waits(dm_in uint32 u32SlotID, dm_in int64 i64TurnID,
+                                               dm_in int64 i64BotID, dm_in bool_t bIsError,
+                                               dm_in bool_t bIsCancelled)
+{
+  const char *pcReason = NULL;
+
+  if ((DM_FALSE == bIsError) && (DM_FALSE == bIsCancelled))
+    return;
+  pcReason = (DM_TRUE == bIsCancelled) ? "turn_cancelled" : "turn_failed";
+  if (u32SlotID > 0u)
+    bf_acp__perm_waits_cancel_slot(u32SlotID, pcReason);
+  if ((i64TurnID > 0) || (i64BotID > 0))
+    (void)gate_todo_cancel_by_turn(i64TurnID, i64BotID, pcReason);
+}
+
 void bf_acp__runner_finish_ex(dm_io bf_acp_turn_runner_st *pstRun, dm_in bool_t bIsError,
                               dm_in bool_t bIsCancelled, dm_in const char *pcErrMsg,
                               dm_in const char *pcUsageJson)
@@ -387,6 +421,7 @@ void bf_acp__runner_finish_ex(dm_io bf_acp_turn_runner_st *pstRun, dm_in bool_t 
 
   if ((NULL == pstRun) || (DM_TRUE != pstRun->bUsed) || (DM_TRUE == pstRun->bFinished))
     return;
+  pstRun->ePhase = BF_ACP_RPHASE_DRAINING_FINISH;
   pstRun->bFinished = DM_TRUE;
   bf_acp__steer_flush_and_clear_tail(pstRun);
   u32SlotID = pstRun->u32SlotID;
@@ -432,14 +467,7 @@ void bf_acp__runner_finish_ex(dm_io bf_acp_turn_runner_st *pstRun, dm_in bool_t 
     BF_DFX_WARN(&stDfx, "status=%s reason=%s", pcStatus, pcAbortReason);
   }
   bf_acp__runner_clear(pstRun);
-  if ((DM_TRUE == bIsError) || (DM_TRUE == bIsCancelled))
-  {
-    const char *pcReason = (DM_TRUE == bIsCancelled) ? "turn_cancelled" : "turn_failed";
-    if (u32SlotID > 0u)
-      bf_acp__perm_waits_cancel_slot(u32SlotID, pcReason);
-    if ((i64TurnID > 0) || (i64BotID > 0))
-      (void)gate_todo_cancel_by_turn(i64TurnID, i64BotID, pcReason);
-  }
+  bf_acp__runner_finish_cancel_waits(u32SlotID, i64TurnID, i64BotID, bIsError, bIsCancelled);
   if ('\0' != acOriginDev[0])
   {
     bf_acp__watchdog_emit_remote_finish(acOriginDev, i64OriginTurnID, i64OriginConvID,
@@ -475,6 +503,7 @@ void bf_acp__runner_finish_ex(dm_io bf_acp_turn_runner_st *pstRun, dm_in bool_t 
       bf_acp__copy_str(pstFin->acErrMsg, sizeof(pstFin->acErrMsg),
                        (NULL != pcErrMsg) ? pcErrMsg : "");
       bf_acp__copy_str(pstFin->acDeviceID, sizeof(pstFin->acDeviceID), acDevID);
+      bf_acp__copy_str(pstFin->acVendor, sizeof(pstFin->acVendor), acVendor);
       bf_acp__copy_str(pstFin->acTurnUID, sizeof(pstFin->acTurnUID), acTurnUID);
       bf_acp__copy_str(pstFin->acBotUID, sizeof(pstFin->acBotUID), acBotUID);
       bf_acp__copy_str(pstFin->acConvUID, sizeof(pstFin->acConvUID), acConvUID);
@@ -491,7 +520,10 @@ void bf_acp__runner_finish_ex(dm_io bf_acp_turn_runner_st *pstRun, dm_in bool_t 
                                           .pcErrorCode = acErrCode,
                                           .pcErrorMessage = (NULL != pcErrMsg) ? pcErrMsg : ""};
       if (DM_OK == bf_acp__stream_state_submit_finish(&stFReq, bf_acp__on_turn_finish_done, pstFin))
+      {
+        bf_acp__guard_mark_draining(i64BotID, i64TurnID, acTurnUID);
         bSubmitted = DM_TRUE;
+      }
       else
         dm_free_tag(pstFin);
     }
@@ -507,6 +539,7 @@ void bf_acp__runner_finish_ex(dm_io bf_acp_turn_runner_st *pstRun, dm_in bool_t 
         bf_acp__presence_set_error(i64BotID, pcErrMsg);
       else
         bf_acp__presence_set(i64BotID, 0, 0, "", BF_BOT_ST_IDLE);
+      bf_acp__guard_clear_and_drain(i64BotID);
     }
   }
   if (NULL != pcReply)
@@ -616,6 +649,13 @@ static void bf_acp__on_sess_ref_got(dm_in int iRc, dm_in bool_t bFound,
 
   if (NULL == pstRun)
     return;
+  pstRun->bBoundarySessionKnown = DM_TRUE;
+  pstRun->bBoundarySessionFound = ((DM_OK == iRc) && (DM_TRUE == bFound) && (NULL != pstSess) &&
+                                   ('\0' != pstSess->acNativeSessID[0]))
+                                      ? DM_TRUE
+                                      : DM_FALSE;
+  pstRun->i64SessionLastSeenConvSeq =
+      (DM_TRUE == pstRun->bBoundarySessionFound) ? pstSess->i64LastSeenConvSeq : 0;
   memset(&stVCaps, 0, sizeof(stVCaps));
   (void)bf_acp_vendor_mux_caps_get(pstRun->acVendor, &stVCaps);
 
@@ -642,7 +682,8 @@ static void bf_acp__on_sess_ref_got(dm_in int iRc, dm_in bool_t bFound,
     pstRun->acResumeSessID[0] = '\0';
     bNeedRec = DM_TRUE;
   }
-  else if (DM_FALSE == stVCaps.bSupportsSessionLoad)
+  else if ((DM_FALSE == stVCaps.bSupportsSessionLoad) ||
+           (DM_TRUE == bf_acp__has_live_skip_mismatch_slot(pstRun)))
     bNeedRec = DM_TRUE;
 
   if ((DM_FALSE == pstRun->bPersistedHandoffChecked) && (pstRun->i64BotID > 0) &&
@@ -846,6 +887,10 @@ static void bf_acp__runner_send_prompt(dm_io bf_acp_turn_runner_st *pstRun)
   stReq.i64MsgID = pstRun->i64StreamingMsgID;
   stReq.pcConvKindOpt = ('\0' != pstRun->acConvKind[0]) ? pstRun->acConvKind : NULL;
   stReq.i64PeerBotID = pstRun->i64PeerBotID;
+  stReq.i64LatestConvSeq = pstRun->i64StreamingConvSeq;
+  stReq.i64LastSeenConvSeq = pstRun->i64SessionLastSeenConvSeq;
+  stReq.bBoundarySessionKnown = pstRun->bBoundarySessionKnown;
+  stReq.bBoundarySessionFound = pstRun->bBoundarySessionFound;
   pstRun->uReplyLen = 0u;
   if (NULL != pstRun->pcReplyBuf)
     pstRun->pcReplyBuf[0] = '\0';
@@ -1039,6 +1084,8 @@ void bf_acp__runner_on_text_chunk(dm_in const bf_acp_slot_st *pstSlot, dm_in con
       ((pstSlot->u32ActiveTurns > 0u) || (pstSlot->i64ActiveTurnID > 0) ||
        (DM_TRUE == pstRun->bIsImplicitAsync)))
   {
+    if (BF_ACP_RPHASE_STARTING == pstRun->ePhase)
+      pstRun->ePhase = BF_ACP_RPHASE_STREAMING;
     pstRun->u64LastProgressMonoMs = (uint64)bf_now_mono_ms();
     bf_acp__steer_ensure_lazy_seg_precreate(pstRun);
     if (DM_FALSE == pstRun->bEmittedStreaming)
@@ -1066,6 +1113,8 @@ void bf_acp__runner_on_thought_chunk(dm_in const bf_acp_slot_st *pstSlot, dm_in 
       ((pstSlot->u32ActiveTurns > 0u) || (pstSlot->i64ActiveTurnID > 0) ||
        (DM_TRUE == pstRun->bIsImplicitAsync)))
   {
+    if (BF_ACP_RPHASE_STARTING == pstRun->ePhase)
+      pstRun->ePhase = BF_ACP_RPHASE_STREAMING;
     pstRun->u64LastProgressMonoMs = (uint64)bf_now_mono_ms();
     bf_acp__steer_ensure_lazy_seg_precreate(pstRun);
     bf_acp__presence_set(pstRun->i64BotID, pstRun->i64ConvID, pstRun->i64TurnID, pstRun->acDeviceID,
@@ -1087,6 +1136,8 @@ void bf_acp__runner_on_tool_call(dm_in const bf_acp_slot_st *pstSlot,
       ((pstSlot->u32ActiveTurns > 0u) || (pstSlot->i64ActiveTurnID > 0) ||
        (DM_TRUE == pstRun->bIsImplicitAsync)))
   {
+    if (BF_ACP_RPHASE_STARTING == pstRun->ePhase)
+      pstRun->ePhase = BF_ACP_RPHASE_STREAMING;
     pstRun->u64LastProgressMonoMs = (uint64)bf_now_mono_ms();
     if (DM_TRUE == pstRun->bIsImplicitAsync)
     {
@@ -1169,6 +1220,9 @@ static void bf_acp__runner_launch(dm_io bf_acp_turn_runner_st *pstRun)
     return;
   }
   bf_acp__runner_fill_spawn_req(pstRun, aacExtraDirs, apcExtraPtrs, acEnvFp, &stSpawn);
+  stSpawn.i64RoleID = pstRun->i64RoleID;
+  stSpawn.pcMcpBindingsJson =
+      ('\0' != pstRun->acMcpBindingsJson[0]) ? pstRun->acMcpBindingsJson : NULL;
   iRc = bf_acp_acquire_slot(&stSpawn, &u32SlotID);
   if (DM_OK != iRc)
   {
@@ -1239,13 +1293,29 @@ static void bf_acp__on_bot_got(dm_in int iRc, dm_in const bf_chat_bot_st *pstBot
   {
     bf_acp__copy_str(pstRun->acBotUID, sizeof(pstRun->acBotUID), pstBot->acBotUID);
   }
+  {
+    bf_budget_level_et eBudLvl = BF_BUDGET_OK;
+    int iBudRc = budget_check_gate(pstRun->i64ProjID, &eBudLvl);
+    if ((BF_ACCT_E_BUDGET_BLOCKED == iBudRc) || (BF_BUDGET_BLOCKED == eBudLvl))
+    {
+      bf_dfx_ctx_st stBudDfx =
+          bf_acp__dfx_run("ACP_DISPATCH_BUDGET_BLOCKED", pstRun, BF_ACCT_E_BUDGET_BLOCKED);
+      BF_DFX_WARN(&stBudDfx, "proj_id=%lld", (long long)pstRun->i64ProjID);
+      bf_acp__runner_finish(pstRun, DM_TRUE,
+                            "BF_ACCT_E_BUDGET_BLOCKED (-203001): budget limit exceeded", NULL);
+      return;
+    }
+  }
   pstRun->bIsManager = bf_ws_is_manager_bot(pstBot->i64ProjID, pstBot->i64ID);
   pstRun->u32ProjActiveBotCount = pstBot->u32ProjActiveBotCount;
   pstRun->bRestrictSubagents =
       ((DM_TRUE == pstRun->bIsManager) && (pstBot->u32ProjActiveBotCount > 1u)) ? DM_TRUE
                                                                                 : DM_FALSE;
+  pstRun->i64RoleID = pstBot->i64RoleID;
   bf_acp__copy_str(pstRun->acRoleName, sizeof(pstRun->acRoleName), pstBot->acRole);
   bf_acp__copy_str(pstRun->acRolePrompt, sizeof(pstRun->acRolePrompt), pstBot->acRolePrompt);
+  bf_acp__copy_str(pstRun->acMcpBindingsJson, sizeof(pstRun->acMcpBindingsJson),
+                   pstBot->acMcpBindingsJson);
   pstRun->i64RoleUpdatedMs = pstBot->i64RoleUpdatedMs;
   bf_acp__copy_str(pstRun->acVendor, sizeof(pstRun->acVendor),
                    ('\0' != pstBot->acVendor[0]) ? pstBot->acVendor : "agy");
@@ -1299,103 +1369,6 @@ static void bf_acp__on_bot_got(dm_in int iRc, dm_in const bf_chat_bot_st *pstBot
   bf_acp__runner_prepare_session(pstRun);
 }
 
-static void bf_acp__runner_evict_speculative_async(dm_in int64 i64BotID, dm_in const char *pcBotUID,
-                                                   dm_in int64 i64NewTurnID)
-{
-  bool_t bHasUid = ((NULL != pcBotUID) && ('\0' != pcBotUID[0])) ? DM_TRUE : DM_FALSE;
-  for (uint32 u32I = 0u; u32I < BF_ACP_SLOT_MAX; u32I++)
-  {
-    bf_acp_turn_runner_st *pstR = &g_astAcpRunners[u32I];
-    bf_acp_slot_st *pstS = NULL;
-    if ((DM_TRUE != pstR->bUsed) || (DM_TRUE == pstR->bFinished) ||
-        (DM_TRUE != pstR->bIsImplicitAsync) || (pstR->i64TurnID > 0))
-      continue;
-    if (((i64BotID <= 0) || (pstR->i64BotID != i64BotID)) &&
-        ((DM_FALSE == bHasUid) || (0 != strcmp(pstR->acBotUID, pcBotUID))))
-      continue;
-    pstS = (pstR->u32SlotID > 0u) ? bf_acp__slot_by_id(pstR->u32SlotID) : NULL;
-    if (NULL != pstS)
-    {
-      pstS->bAsyncStreamActive = DM_FALSE;
-      pstS->i64AsyncTurnID = 0;
-      pstS->i64AsyncMsgID = 0;
-      pstS->bAsyncFenced = DM_TRUE;
-    }
-    bf_dfx_ctx_st stDfx = bf_acp__dfx_run("ACP_EVICT_SPEC_ASYNC", pstR, 0);
-    BF_DFX_WARN(&stDfx, "precreate=%d new_turn=%lld", (int)pstR->bPrecreateInFlight,
-                (long long)i64NewTurnID);
-    bf_acp__runner_clear(pstR);
-  }
-}
-
-static const bf_acp_turn_runner_st *bf_acp__runner_find_active_by_bot(dm_in int64 i64BotID,
-                                                                      dm_in const char *pcBotUID)
-{
-  uint32 u32I = 0u;
-  bool_t bHasUid = ((NULL != pcBotUID) && ('\0' != pcBotUID[0])) ? DM_TRUE : DM_FALSE;
-
-  for (u32I = 0u; u32I < BF_ACP_SLOT_MAX; u32I++)
-  {
-    const bf_acp_turn_runner_st *pstR = &g_astAcpRunners[u32I];
-    if ((DM_TRUE != pstR->bUsed) || (DM_TRUE == pstR->bFinished) ||
-        ((DM_TRUE == pstR->bIsImplicitAsync) && (pstR->i64TurnID <= 0)))
-    {
-      continue;
-    }
-    if (((i64BotID > 0) && (pstR->i64BotID == i64BotID)) ||
-        ((DM_TRUE == bHasUid) && (0 == strcmp(pstR->acBotUID, pcBotUID))))
-    {
-      return pstR;
-    }
-  }
-  return NULL;
-}
-
-static void bf_acp__dispatch_reject(dm_in const bf_chat_dispatch_out_st *pstDisp,
-                                    dm_in const bf_acp_turn_runner_st *pstBusy,
-                                    dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
-                                    dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID,
-                                    dm_in const char *pcErrCode, dm_in const char *pcReplyText)
-{
-  if ((NULL != pcOriginDev) && ('\0' != pcOriginDev[0]))
-  {
-    if (NULL != g_stAcpMgr.stHooks.pfRemoteFinish)
-    {
-      bf_cluster_rturn_finish_in_st stRf = {.pcOriginDeviceID = pcOriginDev,
-                                            .i64OriginTurnID = i64OriginTurnID,
-                                            .i64OriginConvID = i64OriginConvID,
-                                            .i64OriginBotID = i64OriginBotID,
-                                            .pcStatus = "error",
-                                            .pcReplyText = pcReplyText,
-                                            .pcThinkingText = "",
-                                            .pcUsageJson = "{}",
-                                            .pcErrCode = pcErrCode};
-      g_stAcpMgr.stHooks.pfRemoteFinish(&stRf, g_stAcpMgr.stHooks.pvUser);
-    }
-    return;
-  }
-  if ((NULL == pstDisp) || (pstDisp->i64TurnID <= 0))
-    return;
-  if (NULL != pstBusy)
-  {
-    if (pstDisp->i64TurnID != pstBusy->i64TurnID)
-    {
-      char acBusyMeta[512];
-      (void)snprintf(
-          acBusyMeta, sizeof(acBusyMeta),
-          "{\"reject_busy\":true,\"active_turn_id\":%lld,\"active_conv_id\":%lld,"
-          "\"active_turn_uid\":\"%s\",\"active_bot_uid\":\"%s\",\"active_exec_dev\":\"%s\"}",
-          (long long)pstBusy->i64TurnID, (long long)pstBusy->i64ConvID, pstBusy->acTurnUID,
-          pstBusy->acBotUID, pstBusy->acDeviceID);
-      (void)bf_chat_turn_finish(pstDisp->i64TurnID, pstDisp->i64ConvID, pstDisp->i64BotID,
-                                pcReplyText, acBusyMeta, "error", NULL, NULL);
-    }
-    return;
-  }
-  (void)bf_chat_turn_finish(pstDisp->i64TurnID, pstDisp->i64ConvID, pstDisp->i64BotID, pcReplyText,
-                            "{}", "error", NULL, NULL);
-}
-
 static int bf_acp__runner_claim_presence_starting(dm_in const bf_chat_dispatch_out_st *pstDisp,
                                                   dm_in int64 i64StartedAtMs)
 {
@@ -1427,43 +1400,41 @@ static int bf_acp__runner_claim_presence_starting(dm_in const bf_chat_dispatch_o
   }
 }
 
-static void bf_acp__dispatch_start_runner(dm_in const bf_chat_dispatch_out_st *pstDisp,
-                                          dm_in const char *pcOriginDev,
-                                          dm_in int64 i64OriginTurnID, dm_in int64 i64OriginConvID,
-                                          dm_in int64 i64OriginBotID)
+void bf_acp__dispatch_start_runner(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                   dm_in const char *pcOriginDev, dm_in int64 i64OriginTurnID,
+                                   dm_in int64 i64OriginConvID, dm_in int64 i64OriginBotID)
 {
   bf_acp_turn_runner_st *pstRun = NULL;
-  const bf_acp_turn_runner_st *pstBusy = NULL;
+  bf_acp_turn_runner_st *pstBusy = NULL;
   bf_acp_lookup_ctx_st *pstCtx = NULL;
   uint32 u32I = 0u;
   uint32 u32Idx = BF_ACP_SLOT_MAX;
   int64 i64StartedAtMs = bf_now_utc_ms();
   int iPresRc = DM_OK;
 
-  /* BF-690: 驱逐抢占/cancel_settled 窗口内的投机 active_turn=0 隐式异步 runner，保 BF-639 单轮锁 */
-  bf_acp__runner_evict_speculative_async(pstDisp->i64BotID, pstDisp->acBotUID, pstDisp->i64TurnID);
-  pstBusy = bf_acp__runner_find_active_by_bot(pstDisp->i64BotID, pstDisp->acBotUID);
-  if (NULL != pstBusy)
+  /* BF-742: 若正在 DRAINING_FINISH 异步落库，优先挂入 1-deep 槽在落库后毫秒级排空 */
+  if (DM_TRUE == bf_acp__guard_try_park_draining(pstDisp, pcOriginDev, i64OriginTurnID,
+                                                 i64OriginConvID, i64OriginBotID))
   {
-    bf_dfx_ctx_st stDfx = {
-        "DISPATCH_REJECT_BUSY", 0, pstDisp->i64BotID, pstDisp->i64TurnID, 0, DM_BUSY, 0};
-    BF_DFX_ERROR(&stDfx, "bot_uid=%s active_turn=%lld active_turn_uid=%s turn_uid=%s",
-                 pstDisp->acBotUID, (long long)pstBusy->i64TurnID, pstBusy->acTurnUID,
-                 pstDisp->acTurnUID);
-    bf_acp__dispatch_reject(pstDisp, pstBusy, pcOriginDev, i64OriginTurnID, i64OriginConvID,
-                            i64OriginBotID, "BOT_BUSY", "[ACP Error] bot busy with active turn");
     return;
   }
 
-  /* BF-639 E-1: 先占 M2 presence STARTING 态，遇非法跃迁(DM_INVALID/DM_BUSY)立即中止派发 */
+  /* BF-690 / BF-742: 驱逐投机隐式异步 runner 并经守卫状态机处理活跃槽碰撞 */
+  bf_acp__guard_evict_speculative_async(pstDisp->i64BotID, pstDisp->acBotUID, pstDisp->i64TurnID);
+  pstBusy = bf_acp__guard_find_active_by_bot(pstDisp->i64BotID, pstDisp->acBotUID);
+  if ((NULL != pstBusy) &&
+      (DM_TRUE == bf_acp__guard_handle_busy(pstDisp, pstBusy, pcOriginDev, i64OriginTurnID,
+                                            i64OriginConvID, i64OriginBotID)))
+  {
+    return;
+  }
+
+  /* BF-639 E-1 / BF-1148: 先占 M2 presence STARTING 态，遇忙态经守卫重入队或带元数据退回 */
   iPresRc = bf_acp__runner_claim_presence_starting(pstDisp, i64StartedAtMs);
   if (DM_OK != iPresRc)
   {
-    bf_dfx_ctx_st stDfx = {
-        "DISPATCH_REJECT_PRESENCE", 0, pstDisp->i64BotID, pstDisp->i64TurnID, 0, iPresRc, 0};
-    BF_DFX_ERROR(&stDfx, "bot_uid=%s turn_uid=%s", pstDisp->acBotUID, pstDisp->acTurnUID);
-    bf_acp__dispatch_reject(pstDisp, NULL, pcOriginDev, i64OriginTurnID, i64OriginConvID,
-                            i64OriginBotID, "BOT_BUSY", "[ACP Error] bot presence busy");
+    (void)bf_acp__guard_handle_busy(pstDisp, NULL, pcOriginDev, i64OriginTurnID, i64OriginConvID,
+                                    i64OriginBotID);
     return;
   }
 
@@ -1478,14 +1449,15 @@ static void bf_acp__dispatch_start_runner(dm_in const bf_chat_dispatch_out_st *p
   if (u32Idx >= BF_ACP_SLOT_MAX)
   {
     bf_acp__presence_set(pstDisp->i64BotID, 0, 0, "", BF_BOT_ST_IDLE);
-    bf_acp__dispatch_reject(pstDisp, NULL, pcOriginDev, i64OriginTurnID, i64OriginConvID,
-                            i64OriginBotID, "ACP_POOL_FULL", "[ACP Error] ACP runner pool full");
+    bf_acp__guard_dispatch_reject(pstDisp, NULL, pcOriginDev, i64OriginTurnID, i64OriginConvID,
+                                  i64OriginBotID, "ACP_POOL_FULL",
+                                  "[ACP Error] ACP runner pool full");
     return;
   }
 
   pstRun = &g_astAcpRunners[u32Idx];
   memset(pstRun, 0, sizeof(*pstRun));
-  pstRun->bUsed = DM_TRUE;
+  pstRun->ePhase = BF_ACP_RPHASE_INIT;
   pstRun->u64RunSeq = g_u64AcpRunSeq++;
   pstRun->i64TurnID = pstDisp->i64TurnID;
   pstRun->i64ConvID = pstDisp->i64ConvID;
@@ -1499,6 +1471,10 @@ static void bf_acp__dispatch_start_runner(dm_in const bf_chat_dispatch_out_st *p
   }
   bf_acp__copy_str(pstRun->acConvKind, sizeof(pstRun->acConvKind), pstDisp->acConvKind);
   pstRun->i64PeerBotID = pstDisp->i64PeerBotID;
+  bf_acp__copy_str(pstRun->acDeviceID, sizeof(pstRun->acDeviceID), pstDisp->acExecDeviceID);
+  bf_acp__guard_ensure_turn_uid(pstRun);
+  pstRun->ePhase = BF_ACP_RPHASE_STARTING;
+  pstRun->bUsed = DM_TRUE;
   bf_acp_handoff_on_runner_start(pstRun->i64BotID, pstRun->i64ConvID, pstRun->acConvKind);
   if ((NULL != pcOriginDev) && ('\0' != pcOriginDev[0]))
   {
@@ -1509,7 +1485,6 @@ static void bf_acp__dispatch_start_runner(dm_in const bf_chat_dispatch_out_st *p
   }
   pstRun->i64StartedAtMs = i64StartedAtMs;
   pstRun->u64LastProgressMonoMs = (uint64)bf_now_mono_ms();
-  bf_acp__copy_str(pstRun->acDeviceID, sizeof(pstRun->acDeviceID), pstDisp->acExecDeviceID);
   bf_acp__stream_state_on_runner_start(pstRun);
   bf_acp__steer_start_initial_precreate(pstRun, pstDisp->i64LastMsgID);
   bf_acp__runner_emit_phase(pstRun, "connecting");

@@ -13,6 +13,7 @@
 #include <dm/errno.h>
 #include <dm/mem.h>
 #include <dm/type.h>
+#include <dm/utf8.h>
 
 #include <stddef.h>
 #include <stdint.h>
@@ -193,40 +194,13 @@ static inline int bf_jbuf_append_u64(dm_io bf_jbuf_st *pstB, dm_in uint64 u64Val
 
 static inline size_t bf_utf8_valid_seq_len_n(dm_in const unsigned char *pu, dm_in size_t uRem)
 {
-  unsigned char u0 = 0u;
+  size_t uStep = 0u;
 
   if ((NULL == pu) || (0u == uRem))
   {
     return 0u;
   }
-  u0 = pu[0];
-  if (u0 < 0x80u)
-  {
-    return 1u;
-  }
-  if ((u0 >= 0xC2u) && (u0 <= 0xDFu))
-  {
-    return ((uRem >= 2u) && ((pu[1] & 0xC0u) == 0x80u)) ? 2u : 0u;
-  }
-  if ((u0 >= 0xE0u) && (u0 <= 0xEFu))
-  {
-    if ((uRem < 3u) || ((0xE0u == u0) && (pu[1] < 0xA0u)) || ((0xEDu == u0) && (pu[1] > 0x9Fu)))
-    {
-      return 0u;
-    }
-    return (((pu[1] & 0xC0u) == 0x80u) && ((pu[2] & 0xC0u) == 0x80u)) ? 3u : 0u;
-  }
-  if ((u0 >= 0xF0u) && (u0 <= 0xF4u))
-  {
-    if ((uRem < 4u) || ((0xF0u == u0) && (pu[1] < 0x90u)) || ((0xF4u == u0) && (pu[1] > 0x8Fu)))
-    {
-      return 0u;
-    }
-    return (((pu[1] & 0xC0u) == 0x80u) && ((pu[2] & 0xC0u) == 0x80u) && ((pu[3] & 0xC0u) == 0x80u))
-               ? 4u
-               : 0u;
-  }
-  return 0u;
+  return (DM_OK == dm_utf8_decode_one((const char *)pu, uRem, NULL, &uStep)) ? uStep : 0u;
 }
 
 int bf_jbuf_append_json_escaped(dm_io bf_jbuf_st *pstB, dm_in const char *pcStr);
@@ -246,6 +220,43 @@ static inline int bf_jbuf_append_json_str(dm_io bf_jbuf_st *pstB, dm_in const ch
     iRc = bf_jbuf_append_c(pstB, '"');
   }
   return iRc;
+}
+
+static inline size_t bf_json_scan_skip_ws(dm_in const char *pcS, dm_in size_t uLen,
+                                          dm_in size_t uPos)
+{
+  while ((uPos < uLen) &&
+         ((' ' == pcS[uPos]) || ('\t' == pcS[uPos]) || ('\r' == pcS[uPos]) || ('\n' == pcS[uPos])))
+  {
+    uPos++;
+  }
+  return uPos;
+}
+
+static inline bool_t bf_json_scan_str(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
+                                      dm_out size_t *puEnd)
+{
+  size_t uP = uStart + 1u;
+
+  if ((NULL == pcS) || (NULL == puEnd) || (uStart >= uLen) || ('"' != pcS[uStart]))
+  {
+    return DM_FALSE;
+  }
+  while (uP < uLen)
+  {
+    if ('\\' == pcS[uP])
+    {
+      uP += 2u;
+      continue;
+    }
+    if ('"' == pcS[uP])
+    {
+      *puEnd = uP + 1u;
+      return DM_TRUE;
+    }
+    uP++;
+  }
+  return DM_FALSE;
 }
 
 #ifdef __cplusplus

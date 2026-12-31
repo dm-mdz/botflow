@@ -1,0 +1,280 @@
+/* 1:1 Phone UI TopBar & 2+1+2 Floating Bottom Dock Chrome (BF-651 / BF-839 / BF-840 / BF-841)
+ * Redlines:
+ * - ZERO backdrop-filter on TopBar / LeftDrawer / Sheets / ModalShell
+ * - BF-841 Boss Override (2026-12-27 03:17): Apple Liquid Glass backdrop-filter ONLY on .ph-dock-bar::before
+ * - ZERO hardcoded z-index outside 6-tier tokens (--z-base..--z-toast)
+ * - ZERO green outer ring around avatars or center dock mascot
+ */
+
+/* TopBar: solid opaque 48px + safe-top, ZERO backdrop-filter */
+.ph-topbar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: calc(52px + var(--bf-safe-top, 0px));
+  padding: calc(6px + var(--bf-safe-top, 0px)) 14px 6px;
+  background: var(--ph-bg);
+  box-sizing: border-box;
+  z-index: var(--z-sticky);
+}
+
+.ph-topbar-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: var(--ph-topbar-pill-h, 36px);
+  max-width: calc(100% - 88px);
+}
+
+.ph-topbar-page-title {
+  font-size: var(--ph-topbar-proj-fs, 13.5px);
+  font-weight: 700;
+  color: var(--ph-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ph-topbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ph-circle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--ph-circle-btn-sz, 36px);
+  height: var(--ph-circle-btn-sz, 36px);
+  border-radius: 999px;
+  border: 1px solid var(--ph-border);
+  background: var(--ph-surface);
+  color: var(--ph-text);
+  cursor: pointer;
+  box-shadow: var(--ph-shadow-card);
+  flex-shrink: 0;
+}
+
+.ph-circle-btn:active {
+  background: var(--ph-surface-hover);
+}
+
+.ph-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ph-text-muted);
+  flex-shrink: 0;
+}
+
+.ph-dot.is-online {
+  background: var(--ph-green);
+}
+
+.ph-dot.is-busy {
+  background: var(--ph-blue);
+}
+
+.ph-dot.is-warn {
+  background: var(--ph-amber-text);
+}
+
+.ph-dot.is-danger {
+  background: var(--ph-rose);
+}
+
+.ph-badge-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--ph-rose);
+}
+
+.ph-conn-banner {
+  margin: 0 14px 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--ph-amber-bg);
+  border: 1px solid var(--ph-amber-border);
+  color: var(--ph-amber-text);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* 2+1+2 Floating Bottom Dock — BF-841 Scoped Apple Liquid Glass on .ph-dock-bar::before ONLY */
+.ph-dock-host {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 0 12px max(12px, calc(var(--bf-safe-bottom, 0px) - 4px));
+  padding-bottom: max(12px, calc(max(env(safe-area-inset-bottom, 0px), var(--bf-safe-bottom, 0px)) - 4px));
+  pointer-events: none;
+  z-index: var(--z-sticky);
+}
+
+/* BF-1109 (supersedes BF-902 +8px gap): tight bottom clearance matching iOS without overlapping 3-button nav */
+html[data-host-platform='android'] .ph-dock-host,
+html[data-host-platform='harmonyos'] .ph-dock-host {
+  padding-bottom: max(8px, calc(var(--bf-safe-bottom, 0px) - 4px));
+  padding-bottom: max(8px, calc(max(env(safe-area-inset-bottom, 0px), var(--bf-safe-bottom, 0px)) - 4px));
+}
+
+.ph-dock-bar {
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr 78px 1fr 1fr;
+  align-items: center;
+  height: var(--ph-dock-h, 58px);
+  padding: 0 6px;
+  border-radius: calc(var(--ph-dock-h, 58px) / 2);
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  overflow: visible;
+  isolation: isolate;
+  position: relative;
+}
+
+.ph-dock-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  overflow: hidden;
+  background: var(--ph-dock-glass-sheen), var(--ph-dock-glass-bg);
+  border: 1px solid var(--ph-dock-glass-border);
+  box-shadow:
+    var(--ph-dock-glass-specular),
+    0 0 0 0.5px var(--ph-dock-glass-outer-ring),
+    var(--ph-dock-glass-shadow);
+  -webkit-backdrop-filter: blur(22px) saturate(185%);
+  backdrop-filter: blur(22px) saturate(185%);
+}
+
+html[data-host-platform='android'] .ph-dock-bar::before,
+html[data-host-platform='harmonyos'] .ph-dock-bar::before {
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  backdrop-filter: blur(16px) saturate(160%);
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .ph-dock-bar::before {
+    background: var(--ph-dock-glass-fallback-bg);
+  }
+}
+
+html[data-host-platform] .bf-phone-shell[data-memory-pressure='critical'] .ph-dock-bar::before,
+html[data-host-platform][data-memory-pressure='critical'] .ph-dock-bar::before,
+.bf-phone-shell[data-memory-pressure='critical'] .ph-dock-bar::before,
+[data-memory-pressure='critical'] .ph-dock-bar::before {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: var(--ph-dock-glass-fallback-bg);
+}
+
+.ph-dock-item {
+  position: relative;
+  z-index: var(--z-base);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: var(--ph-dock-item-h, 48px);
+  border: none;
+  background: transparent;
+  color: var(--ph-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 0;
+  border-radius: 999px;
+  transition: background 150ms cubic-bezier(0.22, 1, 0.36, 1), color 150ms ease;
+}
+
+.ph-dock-item.is-active {
+  color: var(--ph-text);
+  font-weight: 600;
+  background: var(--ph-dock-active-pill-bg);
+}
+
+.ph-dock-badge {
+  position: absolute;
+  top: 4px;
+  right: calc(50% - 18px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--ph-rose);
+  color: var(--color-text-inverse);
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ph-dock-center-slot {
+  position: relative;
+  z-index: var(--z-base);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--ph-dock-h, 58px);
+}
+
+/* Raised 66x58pt borderless center mascot portal — ZERO green outer ring */
+.ph-dock-center-btn {
+  position: absolute;
+  bottom: 13px;
+  width: 66px;
+  height: 58px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: visible;
+  touch-action: none;
+  user-select: none;
+}
+
+.ph-dock-pager {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.ph-dock-pager-dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--ph-text-muted);
+  opacity: 0.45;
+}
+
+.ph-dock-pager-dot.is-active {
+  width: 10px;
+  background: var(--ph-amber-text);
+  opacity: 1;
+}

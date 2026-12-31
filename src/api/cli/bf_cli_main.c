@@ -154,51 +154,45 @@ static bool_t bf__cli_probe_dir_ipc(dm_in const char *pcDir, dm_out char *pcIpcO
 static bool_t bf__cli_auto_discover_ipc(dm_out char *pcIpcOut, dm_in size_t uIpcCap,
                                         dm_out char *pcDirOut, dm_in size_t uDirCap)
 {
-  const char *pcEnv = NULL;
+  char acEnv[512];
   char acCand[600];
 
   pcIpcOut[0] = '\0';
   pcDirOut[0] = '\0';
-  pcEnv = getenv("BOTFLOW_IPC_PATH");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
+  if (DM_TRUE == bf_env_get("BOTFLOW_IPC_PATH", acEnv, sizeof(acEnv)))
   {
-    bf_cli_str_copy(pcIpcOut, uIpcCap, pcEnv);
-    bf__cli_parent_dir(pcEnv, pcDirOut, uDirCap);
+    bf_cli_str_copy(pcIpcOut, uIpcCap, acEnv);
+    bf__cli_parent_dir(acEnv, pcDirOut, uDirCap);
     return DM_TRUE;
   }
-  pcEnv = getenv("BOTFLOW_DATA_DIR");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]) &&
-      (DM_TRUE == bf__cli_probe_dir_ipc(pcEnv, pcIpcOut, uIpcCap, pcDirOut, uDirCap)))
+  if ((DM_TRUE == bf_env_get("BOTFLOW_DATA_DIR", acEnv, sizeof(acEnv))) &&
+      (DM_TRUE == bf__cli_probe_dir_ipc(acEnv, pcIpcOut, uIpcCap, pcDirOut, uDirCap)))
   {
     return DM_TRUE;
   }
-  pcEnv = getenv("HOME");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
+  if (DM_TRUE == bf_env_get("HOME", acEnv, sizeof(acEnv)))
   {
     if ((snprintf(acCand, sizeof(acCand), "%s/Library/Application Support/botflow-desktop/data",
-                  pcEnv) > 0) &&
+                  acEnv) > 0) &&
         (DM_TRUE == bf__cli_probe_dir_ipc(acCand, pcIpcOut, uIpcCap, pcDirOut, uDirCap)))
     {
       return DM_TRUE;
     }
   }
-  pcEnv = getenv("XDG_CONFIG_HOME");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]) &&
-      (snprintf(acCand, sizeof(acCand), "%s/botflow-desktop/data", pcEnv) > 0) &&
+  if ((DM_TRUE == bf_env_get("XDG_CONFIG_HOME", acEnv, sizeof(acEnv))) &&
+      (snprintf(acCand, sizeof(acCand), "%s/botflow-desktop/data", acEnv) > 0) &&
       (DM_TRUE == bf__cli_probe_dir_ipc(acCand, pcIpcOut, uIpcCap, pcDirOut, uDirCap)))
   {
     return DM_TRUE;
   }
-  pcEnv = getenv("HOME");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]) &&
-      (snprintf(acCand, sizeof(acCand), "%s/.config/botflow-desktop/data", pcEnv) > 0) &&
+  if ((DM_TRUE == bf_env_get("HOME", acEnv, sizeof(acEnv))) &&
+      (snprintf(acCand, sizeof(acCand), "%s/.config/botflow-desktop/data", acEnv) > 0) &&
       (DM_TRUE == bf__cli_probe_dir_ipc(acCand, pcIpcOut, uIpcCap, pcDirOut, uDirCap)))
   {
     return DM_TRUE;
   }
-  pcEnv = getenv("APPDATA");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]) &&
-      (snprintf(acCand, sizeof(acCand), "%s/botflow-desktop/data", pcEnv) > 0) &&
+  if ((DM_TRUE == bf_env_get("APPDATA", acEnv, sizeof(acEnv))) &&
+      (snprintf(acCand, sizeof(acCand), "%s/botflow-desktop/data", acEnv) > 0) &&
       (DM_TRUE == bf__cli_probe_dir_ipc(acCand, pcIpcOut, uIpcCap, pcDirOut, uDirCap)))
   {
     return DM_TRUE;
@@ -211,7 +205,7 @@ static bool_t bf__cli_resolve_auth_token(dm_in const bf_cli_global_opt_st *pstOp
                                          dm_in bool_t bIsIpc, dm_in const char *pcIpcDir,
                                          dm_out char *pcTokOut, dm_in size_t uTokCap)
 {
-  const char *pcEnv = NULL;
+  char acEnv[512];
   char acTokPath[600];
 
   if ((NULL == pcTokOut) || (uTokCap < 2u))
@@ -221,10 +215,8 @@ static bool_t bf__cli_resolve_auth_token(dm_in const bf_cli_global_opt_st *pstOp
   pcTokOut[0] = '\0';
   if ((NULL != pstOpt) && (NULL != pstOpt->pcTokenPath) && ('\0' != pstOpt->pcTokenPath[0]))
   {
-    pcEnv = getenv(pstOpt->pcTokenPath);
-    if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
+    if (DM_TRUE == bf_env_get(pstOpt->pcTokenPath, pcTokOut, uTokCap))
     {
-      bf_cli_str_copy(pcTokOut, uTokCap, pcEnv);
       return DM_TRUE;
     }
     if (DM_TRUE == bf__cli_read_first_line(pstOpt->pcTokenPath, pcTokOut, uTokCap))
@@ -232,10 +224,8 @@ static bool_t bf__cli_resolve_auth_token(dm_in const bf_cli_global_opt_st *pstOp
       return DM_TRUE;
     }
   }
-  pcEnv = getenv("BF_AUTH_TOKEN");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
+  if (DM_TRUE == bf_env_get("BF_AUTH_TOKEN", pcTokOut, uTokCap))
   {
-    bf_cli_str_copy(pcTokOut, uTokCap, pcEnv);
     return DM_TRUE;
   }
   if (DM_TRUE == bIsIpc)
@@ -246,9 +236,8 @@ static bool_t bf__cli_resolve_auth_token(dm_in const bf_cli_global_opt_st *pstOp
     {
       return DM_TRUE;
     }
-    pcEnv = getenv("BOTFLOW_DATA_DIR");
-    if ((NULL != pcEnv) && ('\0' != pcEnv[0]) &&
-        (snprintf(acTokPath, sizeof(acTokPath), "%s/.ipc_token", pcEnv) > 0) &&
+    if ((DM_TRUE == bf_env_get("BOTFLOW_DATA_DIR", acEnv, sizeof(acEnv))) &&
+        (snprintf(acTokPath, sizeof(acTokPath), "%s/.ipc_token", acEnv) > 0) &&
         (DM_TRUE == bf__cli_read_first_line(acTokPath, pcTokOut, uTokCap)))
     {
       return DM_TRUE;

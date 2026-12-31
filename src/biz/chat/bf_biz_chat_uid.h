@@ -27,6 +27,22 @@ int bf_chat_msg_continue_ex(dm_in int64 i64ConvID, dm_in int64 i64BotID,
                             dm_in const char *pcTargetTurnUidOpt, dm_in bf_chat_dispatch_cb pfDone,
                             dm_io void *pvUser);
 
+/**
+ * @brief BF-1135: 续跑指定会话并附带 Follower 对等节点背书的 target_turn_started_ms。
+ */
+int bf_chat_msg_continue_with_ts(dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                 dm_in const char *pcTargetTurnUidOpt,
+                                 dm_in int64 i64TargetStartedMs, dm_in bf_chat_dispatch_cb pfDone,
+                                 dm_io void *pvUser);
+
+/**
+ * @brief BF-1135: 异步按 (conv_id, turn_uid) 查询本机 chat_turn.started_ms（回退
+ * chat_msg.created_ms）。 仅返回 DM_OK 时保证回调 pfDone(iRc, i64StartedMs, NULL, pvUser)；缺席时
+ * i64StartedMs=0。
+ */
+int bf_chat_turn_get_started_ms_async(dm_in int64 i64ConvID, dm_in const char *pcTargetTurnUid,
+                                      dm_in bf_chat_id_cb pfDone, dm_io void *pvUser);
+
 #ifdef __cplusplus
 }
 #endif

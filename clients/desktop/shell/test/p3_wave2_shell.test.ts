@@ -265,6 +265,7 @@ describe('P3 Wave 2 Shell: core-supervisor hygiene, bfplugin:// protocol & persi
       },
     };
     const browserViews = new BrowserViewHost(win, () => view);
+    browserViews.setActiveAccount('acct_test');
     browserViews.getOrCreateView(7);
 
     const wsSent: string[] = [];
@@ -440,6 +441,7 @@ describe('P3 Wave 2 Shell: core-supervisor hygiene, bfplugin:// protocol & persi
       },
     };
     const browserViews = new BrowserViewHost(win, () => view);
+    browserViews.setActiveAccount('acct_test');
     const replies: Array<Record<string, unknown>> = [];
 
     const bridge = new CoreBrowserBridge({

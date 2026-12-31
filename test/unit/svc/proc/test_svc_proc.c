@@ -10,7 +10,6 @@
 #include <dm/mem.h>
 #include <dm/proc_ext.h>
 #include <dm/pty.h>
-#include <dm/screen.h>
 
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "svc/proc/bf_svc_proc.h"

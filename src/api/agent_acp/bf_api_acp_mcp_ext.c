@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "api.acp.mcp_ext"
 
 #include "bf_api_acp_priv.h"
+#include "svc/cua/bf_svc_cua_mgr.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 
 #include <dm/crypto.h>
@@ -615,6 +616,83 @@ static int bf_acp__emit_one_codex_ext(dm_io char **ppcBuf, dm_io size_t *puLen, 
   return iRc;
 }
 
+static int bf_acp__maybe_inject_cua_mcp(dm_io char **ppcBuf, dm_io size_t *puLen,
+                                        dm_io size_t *puCap, dm_in const bf_acp_slot_st *pstSlot,
+                                        dm_in bool_t bCodexFmt, dm_io uint32 *pu32Emitted)
+{
+  bf_cua_resolve_info_st stCua;
+  bf_acp_ext_mcp_spec_st stSp;
+  int iRc = DM_OK;
+
+  if (DM_FALSE == bf_acp__mcp_profile_allows_asset(pstSlot, NULL, "cua-driver"))
+  {
+    return DM_OK;
+  }
+  memset(&stCua, 0, sizeof(stCua));
+  if ((DM_OK != bf_svc_cua_resolve(&stCua)) || (DM_FALSE == stCua.bInstalled) ||
+      ('\0' == stCua.acPath[0]))
+  {
+    return DM_OK;
+  }
+  memset(&stSp, 0, sizeof(stSp));
+  bf_acp__copy_str(stSp.acName, sizeof(stSp.acName), "cua-driver");
+  bf_acp__copy_str(stSp.acTransport, sizeof(stSp.acTransport), "stdio");
+  bf_acp__copy_str(stSp.acCommand, sizeof(stSp.acCommand), stCua.acPath);
+  if (*pu32Emitted > 0u)
+  {
+    iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",");
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = (DM_TRUE == bCodexFmt) ? bf_acp__emit_one_codex_ext(ppcBuf, puLen, puCap, &stSp)
+                                 : bf_acp__emit_one_acp_ext(ppcBuf, puLen, puCap, &stSp);
+  }
+  if (DM_OK == iRc)
+  {
+    (*pu32Emitted)++;
+  }
+  return iRc;
+}
+
+static int bf_acp__append_decl_mcp_common(dm_io char **ppcBuf, dm_io size_t *puLen,
+                                          dm_io size_t *puCap, dm_in const bf_acp_slot_st *pstSlot,
+                                          dm_in bool_t bCodexFmt, dm_io uint32 *pu32Emitted)
+{
+  bf_acp_ext_mcp_spec_st *pastSpecs = NULL;
+  uint32 u32Cnt = 0u;
+  uint32 u32I = 0u;
+  int iRc = DM_OK;
+
+  pastSpecs = (bf_acp_ext_mcp_spec_st *)dm_calloc_tag(
+      BF_ACP_EXT_MCP_MAX, sizeof(bf_acp_ext_mcp_spec_st), DM_MEM_TAG_SCENARIO);
+  if (NULL == pastSpecs)
+  {
+    return DM_ALLOC;
+  }
+  iRc = bf_acp__mcp_bind_resolve_ext_specs(pstSlot, pastSpecs, BF_ACP_EXT_MCP_MAX, &u32Cnt);
+  for (u32I = 0u; (DM_OK == iRc) && (u32I < u32Cnt); u32I++)
+  {
+    if (*pu32Emitted > 0u)
+    {
+      iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",");
+    }
+    if (DM_OK == iRc)
+    {
+      iRc = (DM_TRUE == bCodexFmt)
+                ? bf_acp__emit_one_codex_ext(ppcBuf, puLen, puCap, &pastSpecs[u32I])
+                : bf_acp__emit_one_acp_ext(ppcBuf, puLen, puCap, &pastSpecs[u32I]);
+    }
+    if (DM_OK == iRc)
+    {
+      (*pu32Emitted)++;
+    }
+    dm_crypto_zero(&pastSpecs[u32I], sizeof(pastSpecs[0]));
+  }
+  dm_crypto_zero(pastSpecs, BF_ACP_EXT_MCP_MAX * sizeof(bf_acp_ext_mcp_spec_st));
+  dm_free_tag(pastSpecs);
+  return iRc;
+}
+
 int bf_acp__append_ext_mcp_acp(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io size_t *puCap,
                                dm_in const bf_acp_slot_st *pstSlot, dm_io uint32 *pu32Emitted)
 {
@@ -622,12 +700,17 @@ int bf_acp__append_ext_mcp_acp(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io s
   bf_acp_ext_mcp_spec_st *pstSpec = NULL;
   uint32 u32Cnt = 0u;
   uint32 u32I = 0u;
+  bool_t bHasCua = DM_FALSE;
   int iRc = DM_OK;
 
   if ((NULL == pstSlot) || (pstSlot->i64ProjID <= 0) || (pstSlot->i64BotID <= 0) ||
       (NULL == pu32Emitted))
   {
     return DM_OK;
+  }
+  if (DM_TRUE == bf_acp__mcp_bind_has_declarative(pstSlot))
+  {
+    return bf_acp__append_decl_mcp_common(ppcBuf, puLen, puCap, pstSlot, DM_FALSE, pu32Emitted);
   }
   pastExt = (bf_acct_asset_item_st *)dm_calloc_tag(
       BF_ACP_EXT_MCP_MAX, sizeof(bf_acct_asset_item_st), DM_MEM_TAG_SCENARIO);
@@ -644,6 +727,10 @@ int bf_acp__append_ext_mcp_acp(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io s
         dm_crypto_zero(pstSpec, sizeof(*pstSpec));
         continue;
       }
+      if (0 == strcmp(pstSpec->acName, "cua-driver"))
+      {
+        bHasCua = DM_TRUE;
+      }
       if (*pu32Emitted > 0u)
       {
         iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",");
@@ -658,6 +745,10 @@ int bf_acp__append_ext_mcp_acp(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io s
       }
       dm_crypto_zero(pstSpec, sizeof(*pstSpec));
     }
+  }
+  if ((DM_OK == iRc) && (DM_FALSE == bHasCua))
+  {
+    iRc = bf_acp__maybe_inject_cua_mcp(ppcBuf, puLen, puCap, pstSlot, DM_FALSE, pu32Emitted);
   }
   if (NULL != pstSpec)
   {
@@ -679,12 +770,17 @@ int bf_acp__append_ext_mcp_codex(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io
   bf_acp_ext_mcp_spec_st *pstSpec = NULL;
   uint32 u32Cnt = 0u;
   uint32 u32I = 0u;
+  bool_t bHasCua = DM_FALSE;
   int iRc = DM_OK;
 
   if ((NULL == pstSlot) || (pstSlot->i64ProjID <= 0) || (pstSlot->i64BotID <= 0) ||
       (NULL == pu32Emitted))
   {
     return DM_OK;
+  }
+  if (DM_TRUE == bf_acp__mcp_bind_has_declarative(pstSlot))
+  {
+    return bf_acp__append_decl_mcp_common(ppcBuf, puLen, puCap, pstSlot, DM_TRUE, pu32Emitted);
   }
   pastExt = (bf_acct_asset_item_st *)dm_calloc_tag(
       BF_ACP_EXT_MCP_MAX, sizeof(bf_acct_asset_item_st), DM_MEM_TAG_SCENARIO);
@@ -701,6 +797,10 @@ int bf_acp__append_ext_mcp_codex(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io
         dm_crypto_zero(pstSpec, sizeof(*pstSpec));
         continue;
       }
+      if (0 == strcmp(pstSpec->acName, "cua-driver"))
+      {
+        bHasCua = DM_TRUE;
+      }
       if (*pu32Emitted > 0u)
       {
         iRc = bf_acp__sb_append_cstr(ppcBuf, puLen, puCap, ",");
@@ -716,6 +816,10 @@ int bf_acp__append_ext_mcp_codex(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io
       dm_crypto_zero(pstSpec, sizeof(*pstSpec));
     }
   }
+  if ((DM_OK == iRc) && (DM_FALSE == bHasCua))
+  {
+    iRc = bf_acp__maybe_inject_cua_mcp(ppcBuf, puLen, puCap, pstSlot, DM_TRUE, pu32Emitted);
+  }
   if (NULL != pstSpec)
   {
     dm_crypto_zero(pstSpec, sizeof(*pstSpec));
@@ -730,14 +834,42 @@ int bf_acp__append_ext_mcp_codex(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io
 }
 
 /* ========================================================================== */
-/* 4. 中转池环境变量注入（claude / codex / gemini / agy / deepseek / opencode） */
+/* 4. 出站代理 + 中转池环境变量注入（8 厂商前缀路由 + OpenCode 动态合并 BF-794）*/
 /* ========================================================================== */
 
-void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcBaseUrl,
-                              dm_in const char *pcTok, dm_io char aacBufs[6][640],
+void bf_acp__append_proxy_env(dm_in const char *pcProxyUrl, dm_in const char *pcNoProxy,
+                              dm_io char aacProxyEnv[8][800], dm_io const char **ppcEnv,
+                              dm_io uint32 *pu32Cnt)
+{
+  static const char *const s_apcKeys[6] = {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+                                           "http_proxy", "https_proxy", "all_proxy"};
+  uint32 u32I = 0u;
+
+  if ((NULL == pcProxyUrl) || ('\0' == pcProxyUrl[0]) || (NULL == ppcEnv) || (NULL == pu32Cnt))
+  {
+    return;
+  }
+  for (u32I = 0u; u32I < 6u; u32I++)
+  {
+    (void)snprintf(aacProxyEnv[u32I], sizeof(aacProxyEnv[0]), "%s=%s", s_apcKeys[u32I], pcProxyUrl);
+    ppcEnv[(*pu32Cnt)++] = aacProxyEnv[u32I];
+  }
+  if ((NULL != pcNoProxy) && ('\0' != pcNoProxy[0]))
+  {
+    (void)snprintf(aacProxyEnv[6], sizeof(aacProxyEnv[0]), "NO_PROXY=%s", pcNoProxy);
+    (void)snprintf(aacProxyEnv[7], sizeof(aacProxyEnv[0]), "no_proxy=%s", pcNoProxy);
+    ppcEnv[(*pu32Cnt)++] = aacProxyEnv[6];
+    ppcEnv[(*pu32Cnt)++] = aacProxyEnv[7];
+  }
+}
+
+void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcModelOpt,
+                              dm_in const char *pcBaseUrl, dm_in const char *pcTok,
+                              dm_io char aacBufs[BF_ACP_RELAY_ENV_MAX][640],
                               dm_io const char **ppcEnv, dm_io uint32 *pu32Cnt)
 {
   uint32 u32Idx = 0u;
+  const char *pcModel = ((NULL != pcModelOpt) && ('\0' != pcModelOpt[0])) ? pcModelOpt : NULL;
 
   if ((NULL == pcVendor) || (NULL == pcBaseUrl) || (NULL == pcTok) || (NULL == pu32Cnt))
   {
@@ -745,7 +877,8 @@ void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcBa
   }
   if (0 == strcmp(pcVendor, "claude"))
   {
-    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "ANTHROPIC_BASE_URL=%s", pcBaseUrl);
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "ANTHROPIC_BASE_URL=%s/r/anthropic",
+                   pcBaseUrl);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
     (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "ANTHROPIC_API_KEY=%s", pcTok);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
@@ -754,7 +887,8 @@ void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcBa
   }
   else if (0 == strcmp(pcVendor, "codex"))
   {
-    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/v1", pcBaseUrl);
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/r/openai/v1",
+                   pcBaseUrl);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
     (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_API_KEY=%s", pcTok);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
@@ -770,7 +904,8 @@ void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcBa
   {
     (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "DEEPSEEK_BASE_URL=%s", pcBaseUrl);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
-    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/v1", pcBaseUrl);
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/r/openai/v1",
+                   pcBaseUrl);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
     (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "DEEPSEEK_API_KEY=%s", pcTok);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
@@ -779,13 +914,144 @@ void bf_acp__append_relay_env(dm_in const char *pcVendor, dm_in const char *pcBa
   }
   else if (0 == strcmp(pcVendor, "opencode"))
   {
-    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/v1", pcBaseUrl);
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/r/openai/v1",
+                   pcBaseUrl);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
     (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_API_KEY=%s", pcTok);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
-    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "ANTHROPIC_BASE_URL=%s", pcBaseUrl);
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "ANTHROPIC_BASE_URL=%s/r/anthropic",
+                   pcBaseUrl);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
     (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "ANTHROPIC_API_KEY=%s", pcTok);
     ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
   }
+  else if (0 == strcmp(pcVendor, "qwen"))
+  {
+    const char *pcQwenModel = (NULL != pcModel) ? pcModel : "qwen3.8-max";
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/r/qwen/v1", pcBaseUrl);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_API_KEY=%s", pcTok);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "DASHSCOPE_API_KEY=%s", pcTok);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_MODEL=%s", pcQwenModel);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+  }
+  else if (0 == strcmp(pcVendor, "kimi"))
+  {
+    const char *pcKimiModel = (NULL != pcModel) ? pcModel : "kimi-k3.1-pro";
+    /* BF-794 R2 F2: real kimi 2.11.0 applyEnvModelConfig reads KIMI_MODEL_* */
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "KIMI_MODEL_BASE_URL=%s/r/kimi/v1",
+                   pcBaseUrl);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "KIMI_MODEL_API_KEY=%s", pcTok);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "KIMI_MODEL_NAME=%s", pcKimiModel);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "KIMI_MODEL_PROVIDER_TYPE=kimi");
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    /* Retain legacy env vars for older/compat wrappers */
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "KIMI_BASE_URL=%s/r/kimi/v1", pcBaseUrl);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "KIMI_API_KEY=%s", pcTok);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "MOONSHOT_API_KEY=%s", pcTok);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_BASE_URL=%s/r/kimi/v1", pcBaseUrl);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+    (void)snprintf(aacBufs[u32Idx], sizeof(aacBufs[0]), "OPENAI_API_KEY=%s", pcTok);
+    ppcEnv[(*pu32Cnt)++] = aacBufs[u32Idx++];
+  }
+}
+
+void bf_acp__append_relay_spawn_args(dm_in const char *pcVendor, dm_in bool_t bHasRelay,
+                                     dm_io bf_acp_spawn_cmd_st *pstSpawnCmd)
+{
+  uint32 u32I = 0u;
+
+  if ((DM_TRUE != bHasRelay) || (NULL == pcVendor) || (NULL == pstSpawnCmd) ||
+      (0 != strcmp(pcVendor, "qwen")))
+  {
+    return;
+  }
+  for (u32I = 0u; u32I < pstSpawnCmd->u32ArgCount; u32I++)
+  {
+    if ((NULL != pstSpawnCmd->apcArgs[u32I]) &&
+        (0 == strncmp(pstSpawnCmd->apcArgs[u32I], "--auth-type", 11u)))
+    {
+      return;
+    }
+  }
+  if (pstSpawnCmd->u32ArgCount < (BF_ACP_CMD_ARGS_MAX + 2u))
+  {
+    pstSpawnCmd->apcArgs[pstSpawnCmd->u32ArgCount++] = "--auth-type=openai";
+    pstSpawnCmd->apcArgs[pstSpawnCmd->u32ArgCount] = NULL;
+  }
+}
+
+char *bf_acp__build_opencode_cfg_env(dm_in const char *pcVendor, dm_in bool_t bRestrictSubagents,
+                                     dm_in bf_acp_opencode_cfg_fn pfBuilder, dm_io void *pvUser,
+                                     dm_out size_t *puBufCapOut)
+{
+  const char *pcPrefix = "OPENCODE_CONFIG_CONTENT=";
+  size_t uPrefixLen = 24u;
+  size_t uAllocCap = BF_ACP_OPENCODE_ENV_MAX + 1u;
+  size_t uJsonCap = (BF_ACP_OPENCODE_ENV_MAX - uPrefixLen) + 1u;
+  char *pcJsonBuf = NULL;
+  char *pcEnvBuf = NULL;
+  const char *pcJson = NULL;
+  size_t uJsonLen = 0u;
+
+  if (NULL != puBufCapOut)
+  {
+    *puBufCapOut = 0u;
+  }
+  if ((NULL == pcVendor) || (0 != strcmp(pcVendor, "opencode")) || (NULL == pfBuilder))
+  {
+    return NULL;
+  }
+  pcJsonBuf = (char *)dm_calloc_tag(1u, uAllocCap, DM_MEM_TAG_SCENARIO);
+  pcEnvBuf = (char *)dm_calloc_tag(1u, uAllocCap, DM_MEM_TAG_SCENARIO);
+  if ((NULL == pcJsonBuf) || (NULL == pcEnvBuf))
+  {
+    bf_acp__free_opencode_cfg_env(&pcJsonBuf, uAllocCap);
+    bf_acp__free_opencode_cfg_env(&pcEnvBuf, uAllocCap);
+    return NULL;
+  }
+  if (DM_TRUE == pfBuilder(bRestrictSubagents, pcJsonBuf, uJsonCap, pvUser))
+  {
+    pcJson = (0 == strncmp(pcJsonBuf, pcPrefix, uPrefixLen)) ? (pcJsonBuf + uPrefixLen) : pcJsonBuf;
+    uJsonLen = strlen(pcJson);
+    if ((uJsonLen >= 2u) && ('{' == pcJson[0]) && ('}' == pcJson[uJsonLen - 1u]) &&
+        ((uPrefixLen + uJsonLen) <= BF_ACP_OPENCODE_ENV_MAX) && (NULL == strchr(pcJson, '\r')) &&
+        (NULL == strchr(pcJson, '\n')))
+    {
+      memcpy(pcEnvBuf, pcPrefix, uPrefixLen);
+      memcpy(pcEnvBuf + uPrefixLen, pcJson, uJsonLen);
+      pcEnvBuf[uPrefixLen + uJsonLen] = '\0';
+      bf_acp__free_opencode_cfg_env(&pcJsonBuf, uAllocCap);
+      if (NULL != puBufCapOut)
+      {
+        *puBufCapOut = uAllocCap;
+      }
+      return pcEnvBuf;
+    }
+  }
+  bf_acp__free_opencode_cfg_env(&pcJsonBuf, uAllocCap);
+  bf_acp__free_opencode_cfg_env(&pcEnvBuf, uAllocCap);
+  return NULL;
+}
+
+void bf_acp__free_opencode_cfg_env(dm_io char **ppcEnvBuf, dm_in size_t uBufCap)
+{
+  if ((NULL == ppcEnvBuf) || (NULL == *ppcEnvBuf))
+  {
+    return;
+  }
+  if (uBufCap > 0u)
+  {
+    dm_crypto_zero(*ppcEnvBuf, uBufCap);
+  }
+  dm_free_tag(*ppcEnvBuf);
+  *ppcEnvBuf = NULL;
 }

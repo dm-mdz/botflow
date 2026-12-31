@@ -11,6 +11,7 @@
 
 #include "bf_biz_tool_output_filter.h"
 #include "bf_biz_tool_priv.h"
+#include "svc/cua/bf_svc_cua_mgr.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/push/bf_svc_push.h"
 
@@ -447,8 +448,25 @@ int bf_biz_tool_init(dm_in const bf_biz_tool_opt_st *pstOpt)
   }
 
   g_stBizTool.bInited = DM_TRUE;
+  (void)bf_svc_cua_mgr_init(g_stBizTool.acDataDir);
   (void)bf_tool_output_spill_cleanup(NULL, 0, 0);
   return DM_OK;
+}
+
+void bf_biz_tool_reset_account_state(void)
+{
+  if (DM_FALSE == g_stBizTool.bInited)
+  {
+    return;
+  }
+  bf__tool_term_fini_all();
+  bf__tool_cua_reset();
+  dm_mutex_lock(&g_stBizTool.stLock);
+  memset(g_stBizTool.astBrowserLocks, 0, sizeof(g_stBizTool.astBrowserLocks));
+  memset(g_stBizTool.abBrowserLockUsed, 0, sizeof(g_stBizTool.abBrowserLockUsed));
+  memset(g_stBizTool.astAclCache, 0, sizeof(g_stBizTool.astAclCache));
+  dm_crypto_zero(g_stBizTool.astTokens, sizeof(g_stBizTool.astTokens));
+  dm_mutex_unlock(&g_stBizTool.stLock);
 }
 
 void bf_biz_tool_fini(void)
@@ -457,6 +475,7 @@ void bf_biz_tool_fini(void)
   {
     return;
   }
+  bf_svc_cua_mgr_fini();
   (void)bf_tool_output_spill_cleanup(NULL, 0, 0);
   bf__tool_term_fini_all();
   bf__tool_cua_reset();

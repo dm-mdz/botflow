@@ -45,6 +45,8 @@ typedef struct bf__cluster_node_slot
 typedef struct bf__cluster_allow_slot
 {
   bool_t bUsed;
+  uint32 u32ActiveConns;
+  int64 i64LastActiveMs;
   bf_cluster_allow_ent_st stEnt;
 } bf__cluster_allow_slot_st;
 
@@ -99,6 +101,7 @@ typedef struct bf__cluster_ctx
   uint32 u32WatchdogJobID;
   bool_t bWatchdogDbBusy;
   uint64 u64LastWdDbMonoMs;
+  uint64 u64LastLocalNodePushMonoMs;
 
   /* 内存镜像表（DB 为持久化正本，主线程热路径 O(N) 零阻塞读，写经 dm_db_submit 落盘） */
   bf__cluster_node_slot_st astNodes[BF_CLUSTER_NODE_MAX];
@@ -134,6 +137,7 @@ bool_t bf__cluster_is_write_allowed(void);
 
 /* 后台 DB 迁移、冷启动装载与异步持久化提交函数（均在后台 DB 线程安全执行） */
 int bf__cluster_migrate_and_load_init(dm_in dm_db_st *pstDb);
+int bf__cluster_exec_audit_migrate_init(dm_in dm_db_st *pstDb);
 int bf__cluster_submit_save_state(void);
 int bf__cluster_submit_save_node(dm_in const bf_cluster_node_st *pstNode);
 int bf__cluster_submit_save_account(void);
@@ -146,6 +150,9 @@ void bf__cluster_sync_register(void);
 void bf__cluster_token_sync_register(void);
 void bf__cluster_token_revoke_all(void);
 void bf__cluster_load_allowlist_init(dm_in dm_db_st *pstDb);
+void bf__cluster_append_allow_controls_view(dm_out bf_bot_managed_dev_view_st *pastOut,
+                                            dm_in uint32 u32MaxOut, dm_io uint32 *pu32Cnt,
+                                            dm_io uint32 *pu32Filled);
 int bf__cluster_digest_sql_db(dm_in dm_db_st *pstDb, dm_in const char *pcType,
                               dm_in const char *pcSql, dm_out bf_sync_digest_st *pstOut);
 void bf__cluster_notify_peer_discovered(dm_in const char *pcPeerID, dm_in const char *pcHost,
@@ -162,6 +169,7 @@ void bf__cluster_emit_role_changed(dm_in const char *pcRole, dm_in uint64 u64Epo
                                    dm_in const char *pcPrimary);
 void bf__cluster_demote_to_follower(dm_in uint64 u64NewEpoch, dm_in const char *pcNewPrimary,
                                     dm_in const char *pcReason);
+void bf_cluster_force_push_local_node(dm_in const char *pcReason, dm_in bool_t bBypassCooldown);
 void bf__cluster_on_sleep_jump(dm_in uint64 u64NowMonoMs);
 void bf__cluster_check_lease_unfreeze(dm_in uint64 u64NowMonoMs);
 void bf__cluster_rollback_handover(dm_in const char *pcReason);
@@ -192,5 +200,7 @@ void bf__cluster_dfx_handover(dm_in bool_t bOk, dm_in int iRc, dm_in const char 
                               dm_in const char *pcTargetDev, dm_in uint64 u64Epoch,
                               dm_in const char *pcReason);
 int bf__cluster_compare_two_nodes(dm_in const char *pcDevA, dm_in const char *pcDevB);
+
+void bf__cl_remote_bind_hooks(void);
 
 #endif /* BF_BIZ_CLUSTER_PRIV_H */

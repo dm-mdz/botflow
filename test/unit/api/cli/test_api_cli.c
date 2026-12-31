@@ -15,7 +15,9 @@
 #define BF_CLI_USE_DM_MEM 1
 
 #include "api/cli/bf_cli_cmds_inc.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_db_fixture.h"
+#include "../../common/bf_test_rpc_sync.h"
+#include "../../common/bf_test_vault_helper.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 
@@ -635,12 +637,14 @@ static void test_audit_p1_5_cli_regressions(void)
 
   /* 4. --file supports > 64KiB (80KiB import, no 4096B truncation!) */
   {
-    char acPath[256];
+    char acImportDir[256];
+    char acPath[320];
     const size_t uFileLen = 80u * 1024u;
     char *pcBuf = (char *)dm_malloc_tag(uFileLen, DM_MEM_TAG_SCENARIO);
     FILE *pf = NULL;
     const char *apcE[] = {"botflow-cli", "proj", "import", "--file", acPath, "--json"};
-    (void)snprintf(acPath, sizeof(acPath), "/tmp/bf_cli_test_import_%d.json", (int)rand());
+    CHECK_EQ(bf_test_db_fixture_make_dir("cli_import", acImportDir, sizeof(acImportDir)), DM_OK);
+    (void)snprintf(acPath, sizeof(acPath), "%s/import.json", acImportDir);
     CHECK(NULL != pcBuf);
     memset(pcBuf, 'x', uFileLen);
     pf = fopen(acPath, "wb");
@@ -652,7 +656,7 @@ static void test_audit_p1_5_cli_regressions(void)
     memset(&stMock, 0, sizeof(stMock));
     iExit = run_cli_capture(6, apcE, NULL, mock_transport, &stMock, acOut, sizeof(acOut), acErr,
                             sizeof(acErr));
-    (void)remove(acPath);
+    (void)dm_fs_rm_rf(acImportDir);
     CHECK_EQ(iExit, BF_CLI_EXIT_OK);
     CHECK(stMock.uLastReqLen > uFileLen);
     assert_valid_json(acOut);
@@ -813,6 +817,7 @@ static void test_real_uds_ipc_sensitive_wire(void)
   stSecHooks.pcDataDir = acDir;
   stSecHooks.bIsolatedSecrets = DM_TRUE;
   CHECK_EQ(bf_svc_sec_init(&stSecHooks), DM_OK);
+  CHECK_EQ(bf_test_vault_unlock(acDir), DM_OK);
   memset(&stRpcOpt, 0, sizeof(stRpcOpt));
   stRpcOpt.pcLocalDeviceID = "dev_uds";
   stRpcOpt.pcIpcPath = acSock;
@@ -841,6 +846,7 @@ static void test_real_uds_ipc_sensitive_wire(void)
   }
   bf_api_local_rpc_fini();
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   dm_db_close();
   dm_link_fini();
   for (iLoops = 0; iLoops < 20; iLoops++)

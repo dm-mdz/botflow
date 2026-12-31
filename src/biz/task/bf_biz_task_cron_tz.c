@@ -10,6 +10,7 @@
 #define DM_LOG_MOD "biz.task.cron"
 
 #include "bf_biz_task_priv.h"
+#include "common/bf_common_util.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -31,40 +32,12 @@ typedef struct task_tz_spec
   int32 i32DstOffsetMin;
 } task_tz_spec_st;
 
-static dm_mutex_t g_stTzMu;
-static bool_t g_bTzMuInited = DM_FALSE;
-
 void task_tz__init(void)
 {
-  if (DM_TRUE == g_bTzMuInited)
-  {
-    dm_mutex_destroy(&g_stTzMu);
-    g_bTzMuInited = DM_FALSE;
-  }
-  if (0 == dm_mutex_init(&g_stTzMu))
-  {
-    g_bTzMuInited = DM_TRUE;
-  }
 }
 
 void task_tz__fini(void)
 {
-  if (DM_TRUE == g_bTzMuInited)
-  {
-    dm_mutex_destroy(&g_stTzMu);
-    g_bTzMuInited = DM_FALSE;
-  }
-}
-
-static void task_tz__ensure_mu(void)
-{
-  if (DM_FALSE == g_bTzMuInited)
-  {
-    if (0 == dm_mutex_init(&g_stTzMu))
-    {
-      g_bTzMuInited = DM_TRUE;
-    }
-  }
 }
 
 /* Howard Hinnant 纯整数 days_from_civil（1970-01-01 -> 0，0 OS 依赖） */
@@ -148,35 +121,12 @@ static int32 task_tz__host_local_offset_min(dm_in int64 i64UtcSec)
   time_t tSec = (time_t)i64UtcSec;
   struct tm stLoc;
   struct tm stUtc;
-  bool_t bOk = DM_FALSE;
   int64 i64LocMin = 0;
   int64 i64UtcMin = 0;
 
   memset(&stLoc, 0, sizeof(stLoc));
   memset(&stUtc, 0, sizeof(stUtc));
-  task_tz__ensure_mu();
-  if (DM_TRUE == g_bTzMuInited)
-  {
-    dm_mutex_lock(&g_stTzMu);
-  }
-  {
-    struct tm *pstL = localtime(&tSec);
-    if (NULL != pstL)
-    {
-      stLoc = *pstL;
-      struct tm *pstU = gmtime(&tSec);
-      if (NULL != pstU)
-      {
-        stUtc = *pstU;
-        bOk = DM_TRUE;
-      }
-    }
-  }
-  if (DM_TRUE == g_bTzMuInited)
-  {
-    dm_mutex_unlock(&g_stTzMu);
-  }
-  if (DM_FALSE == bOk)
+  if (DM_FALSE == bf_time_local_and_utc(tSec, &stLoc, &stUtc))
   {
     return 0;
   }

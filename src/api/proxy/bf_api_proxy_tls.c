@@ -56,6 +56,7 @@ typedef struct proxy_tls_write_req
 typedef struct proxy_dns_req
 {
   dm_getaddrinfo_st stReq;
+  uint32 u32Epoch;
   struct bf_proxy_tls_conn *pstConn;
   char acHost[BF_PROXY_HOST_MAX];
   uint16 u16Port;
@@ -121,6 +122,7 @@ static proxy_dns_cache_ent_st g_astDnsCache[BF_PROXY_DNS_CACHE_MAX];
 static bf_proxy_tls_conn_st *g_pstActiveTlsConns = NULL;
 static uint32 g_u32ActiveTlsConns = 0u;
 static uint32 g_u32PendingDnsReqs = 0u;
+static uint32 g_u32TlsEpoch = 0u;
 
 /* ==================== LAN / Private Host Classifier (P7-Q2A) ==================== */
 
@@ -534,6 +536,7 @@ void bf_proxy_tls_close(dm_io bf_proxy_tls_conn_st *pstConn)
   pstConn->bClosing = DM_TRUE;
   if (NULL != pstConn->pstDnsReq)
   {
+    (void)dm_cancel((dm_req_st *)&pstConn->pstDnsReq->stReq);
     pstConn->pstDnsReq->pstConn = NULL;
     pstConn->pstDnsReq = NULL;
   }
@@ -1148,6 +1151,18 @@ static void tls__on_gai_done(dm_io dm_getaddrinfo_st *pstReq, dm_in int iStatus,
   {
     g_u32PendingDnsReqs--;
   }
+  if ((NULL == pstDns) || (pstDns->u32Epoch != g_u32TlsEpoch))
+  {
+    if (NULL != pstRes)
+    {
+      dm_freeaddrinfo(pstRes);
+    }
+    if (NULL != pstDns)
+    {
+      dm_free_tag(pstDns);
+    }
+    return;
+  }
   if (NULL != pstC)
   {
     pstC->pstDnsReq = NULL;
@@ -1282,6 +1297,7 @@ bf_proxy_tls_conn_st *bf_proxy_tls_dial(dm_in const bf_proxy_url_parts_st *pstUr
       bf_proxy_tls_close(pstC);
       return NULL;
     }
+    pstDns->u32Epoch = g_u32TlsEpoch;
     pstDns->pstConn = pstC;
     bf_str_copy(pstDns->acHost, sizeof(pstDns->acHost), pstUrl->acHost);
     pstDns->u16Port = pstUrl->u16Port;
@@ -1350,13 +1366,14 @@ void bf__proxy_tls_global_fini(void)
   bf_proxy_tls_conn_st *pstCur = g_pstActiveTlsConns;
   uint32 u32Spin = 0u;
 
+  g_u32TlsEpoch++;
   while (NULL != pstCur)
   {
     bf_proxy_tls_conn_st *pstNext = pstCur->pstNext;
     bf_proxy_tls_close(pstCur);
     pstCur = pstNext;
   }
-  for (u32Spin = 0u; (u32Spin < 256u) && ((g_u32ActiveTlsConns > 0u) || (g_u32PendingDnsReqs > 0u));
+  for (u32Spin = 0u; (u32Spin < 512u) && ((g_u32ActiveTlsConns > 0u) || (g_u32PendingDnsReqs > 0u));
        u32Spin++)
   {
     (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);

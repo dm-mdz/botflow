@@ -1,0 +1,437 @@
+.bf-set {
+  display: grid;
+  grid-template-columns: 204px minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.bf-set .bf-nav {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-5) var(--space-3) var(--space-4);
+  background: var(--color-bg-sidebar);
+  border-right: 1px solid var(--color-border-subtle);
+  min-width: 0;
+}
+.bf-set .bf-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: var(--space-4);
+}
+.bf-set .bf-title {
+  margin: 0 0 0 var(--space-2);
+  font-size: var(--bf-st-fs-title, 0.94rem);
+  font-weight: 600;
+}
+.bf-set .bf-nav-x,
+.bf-set .bf-nb-chev,
+.bf-set .bf-set-back {
+  display: none;
+}
+.bf-set .bf-nb-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.bf-set .bf-set-head-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bf-set .bf-set-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+.bf-set .bf-nb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  text-align: left;
+  font-size: var(--bf-st-fs-body, 0.8125rem);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.bf-set .bf-nb-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bf-set .bf-nb-badge {
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.bf-set .bf-nb:hover {
+  background: var(--color-surface-hover);
+}
+.bf-set .bf-nb.is-active {
+  background: var(--color-surface-active);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.bf-set .bf-ver {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: var(--space-3) var(--space-2) var(--space-1);
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  color: var(--color-text-muted);
+}
+.bf-set .bf-ver-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bf-set .bf-ver-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.bf-set .bf-ver-brand {
+  color: var(--color-text-primary);
+  font-size: var(--bf-st-fs-body, 0.8125rem);
+  font-weight: 600;
+}
+.bf-set .bf-ver-icon-btn {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-card);
+  color: var(--color-text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.bf-set .bf-ver-icon-btn:hover:not(:disabled),
+.bf-set .bf-ver-icon-btn:focus-visible:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-accent);
+  border-color: var(--color-accent);
+}
+.bf-set .bf-ver-icon-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+.bf-set .bf-ver-icon-btn.is-spin svg {
+  animation: bf-ver-spin 0.9s linear infinite;
+}
+.bf-set .bf-ver-tip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  right: 0;
+  white-space: nowrap;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-text-primary);
+  color: var(--color-bg-canvas);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  line-height: 1.2;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(3px);
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: var(--z-popover);
+}
+.bf-set .bf-ver-icon-btn:hover .bf-ver-tip,
+.bf-set .bf-ver-icon-btn:focus-visible .bf-ver-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+@keyframes bf-ver-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+.bf-set .bf-upd-ok {
+  color: var(--color-success);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+}
+.bf-set .bf-upd-box {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent-subtle);
+}
+.bf-set .bf-upd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+}
+.bf-set .bf-upd-new {
+  color: var(--color-accent);
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bf-set .bf-upd-err {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  color: var(--color-warning);
+}
+.bf-set .bf-upd-err-msg {
+  width: 100%;
+  line-height: 1.3;
+}
+.bf-set .bf-upd-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.bf-set .bf-upd-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--color-accent);
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bf-set .bf-upd-link:hover {
+  text-decoration: underline;
+}
+.bf-set .bf-upd-notes {
+  margin: 0;
+  font-size: var(--bf-st-fs-caption, 0.75rem);
+  line-height: 1.35;
+  color: var(--color-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.bf-set .bf-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-5);
+  background: var(--color-surface-card);
+}
+.bf-set .bf-set-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-4);
+}
+.bf-set .bf-set-head h3 {
+  margin: 0;
+  font-size: var(--bf-st-fs-title, 0.94rem);
+  font-weight: 600;
+  line-height: 28px;
+}
+.bf-set .bf-set-x {
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-muted);
+  font-size: 1.2rem;
+  cursor: pointer;
+}
+.bf-set .bf-cnt {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  font-size: var(--bf-st-fs-body, 0.8125rem);
+}
+
+/* T4-ISS-19 + BF-912: Mobile portrait 2-level Master-Detail settings (inset grouped menu -> single-column detail) */
+.bf-set.is-mobile-portrait {
+  --bf-st-fs-title: 1.05rem;
+  --bf-st-fs-card: 0.94rem;
+  --bf-st-fs-body: 0.90rem;
+  --bf-st-fs-caption: 0.80rem;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.bf-set.is-mobile-portrait .bf-nav {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 14px 12px 16px;
+  gap: 12px;
+  border-right: none;
+  background: var(--color-surface-card);
+  box-sizing: border-box;
+}
+.bf-set.is-mobile-portrait .bf-nav-head {
+  margin-bottom: 0;
+  padding: 0 4px 10px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.bf-set.is-mobile-portrait .bf-title {
+  margin: 0;
+  font-size: var(--bf-st-fs-title, 1.05rem);
+  font-weight: 600;
+}
+.bf-set.is-mobile-portrait .bf-nav-x {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+.bf-set.is-mobile-portrait .bf-set-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  flex: 0 0 auto;
+  padding: 4px;
+  border-radius: 14px;
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  overflow: hidden;
+}
+.bf-set.is-mobile-portrait .bf-nb {
+  position: relative;
+  min-height: 48px;
+  padding: 12px 14px;
+  font-size: var(--bf-st-fs-card);
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-text-primary);
+}
+.bf-set.is-mobile-portrait .bf-nb + .bf-nb::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 44px;
+  right: 12px;
+  height: 1px;
+  background: var(--color-border-subtle);
+  pointer-events: none;
+}
+.bf-set.is-mobile-portrait .bf-nb.is-active {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+.bf-set.is-mobile-portrait .bf-nb-lead {
+  gap: 12px;
+}
+.bf-set.is-mobile-portrait .bf-nb-chev {
+  display: inline-flex;
+  color: var(--color-text-muted);
+}
+.bf-set.is-mobile-portrait .bf-ver {
+  margin-top: auto;
+  padding: 12px 14px;
+  border-top: none;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 14px;
+  background: var(--color-surface-elevated);
+}
+.bf-set.is-mobile-portrait:not(.is-mobile-detail) .bf-body {
+  display: none;
+}
+.bf-set.is-mobile-portrait.is-mobile-detail .bf-nav {
+  display: none;
+}
+.bf-set.is-mobile-portrait.is-mobile-detail .bf-body {
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  box-sizing: border-box;
+}
+.bf-set.is-mobile-portrait.is-mobile-detail .bf-set-head {
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.bf-set.is-mobile-portrait.is-mobile-detail .bf-set-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 10px;
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.bf-set.is-mobile-portrait .bf-set-x {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+}
+
+/* T4-ISS-19: max-width 980px MUST precede 640px & skip mobile portrait so narrow viewports never revert to 2-col grid */
+@media (max-width: 980px) {
+  .bf-set:not(.is-mobile-portrait) {
+    grid-template-columns: 176px minmax(0, 1fr);
+  }
+  .bf-set:not(.is-mobile-portrait) .bf-body {
+    padding: var(--space-4);
+  }
+}
+@media (max-width: 640px) {
+  .bf-set {
+    display: flex;
+    flex-direction: column;
+  }
+  .bf-set:not(.is-mobile-detail) .bf-body {
+    display: none;
+  }
+  .bf-set.is-mobile-detail .bf-nav {
+    display: none;
+  }
+}

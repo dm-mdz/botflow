@@ -162,7 +162,7 @@ void dm__posix_clear_cloexec(dm_in int iFd)
   return;
 }
 
-static char **dm__posix_host_environ(void)
+char **dm__posix_host_environ(void)
 {
 #if defined(__APPLE__)
   char ***pppcEnv = _NSGetEnviron();
@@ -432,18 +432,12 @@ int dm__posix_fd_read(dm_in int iFd, dm_out uint8 *pu8Buf, dm_in uint32 u32Cap,
 int dm__posix_fd_write(dm_in int iFd, dm_in const uint8 *pu8Data, dm_in uint32 u32Len,
                        dm_out uint32 *pu32WrittenOut)
 {
-  static uint32 s_u32SigpipeIgnored = 0u;
   ssize_t lN = 0;
 
   *pu32WrittenOut = 0u;
   if (iFd < 0)
   {
     return DM_IO;
-  }
-  if (0u == __atomic_load_n(&s_u32SigpipeIgnored, __ATOMIC_ACQUIRE))
-  {
-    (void)signal(SIGPIPE, SIG_IGN);
-    __atomic_store_n(&s_u32SigpipeIgnored, 1u, __ATOMIC_RELEASE);
   }
 
   do
@@ -478,4 +472,46 @@ void dm__plat_cancel_reset(dm_io dm_proc_cancel_st *pstCancel)
 bool_t dm__plat_cancel_is_set(dm_in const dm_proc_cancel_st *pstCancel)
 {
   return (0u != __atomic_load_n(&pstCancel->u32Flag, __ATOMIC_ACQUIRE)) ? DM_TRUE : DM_FALSE;
+}
+
+#if !defined(F_SETNOSIGPIPE)
+static dm_once_t g_stPosixSigpipeOnce = DM_ONCE_INIT;
+
+static void dm__posix_ignore_sigpipe_once(void)
+{
+  struct sigaction stOld;
+  struct sigaction stAct;
+
+  memset(&stOld, 0, sizeof(stOld));
+  if ((0 == sigaction(SIGPIPE, NULL, &stOld)) && (SIG_DFL == stOld.sa_handler))
+  {
+    memset(&stAct, 0, sizeof(stAct));
+    stAct.sa_handler = SIG_IGN;
+    (void)sigemptyset(&stAct.sa_mask);
+    (void)sigaction(SIGPIPE, &stAct, NULL);
+  }
+}
+#endif
+
+void dm__posix_ensure_nosigpipe(dm_in int iFd)
+{
+#if defined(F_SETNOSIGPIPE)
+  if (iFd >= 0)
+  {
+    (void)fcntl(iFd, F_SETNOSIGPIPE, 1);
+  }
+#else
+  (void)iFd;
+  dm_once(&g_stPosixSigpipeOnce, dm__posix_ignore_sigpipe_once);
+#endif
+}
+
+void dm__posix_reset_child_sigpipe(void)
+{
+  struct sigaction stDfl;
+
+  memset(&stDfl, 0, sizeof(stDfl));
+  stDfl.sa_handler = SIG_DFL;
+  (void)sigemptyset(&stDfl.sa_mask);
+  (void)sigaction(SIGPIPE, &stDfl, NULL);
 }

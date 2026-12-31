@@ -934,10 +934,31 @@ static int sync__apply_item_del_db(dm_in dm_db_st *pstDb, dm_in bf__sync_entity_
   uint32 u32K = 0u;
   uint32 u32KCnt = 0u;
   bool_t bHadTomb = DM_FALSE;
+  bool_t bRowStillExists = DM_FALSE;
   int iRc = DM_OK;
 
   *pbChanged = DM_FALSE;
   (void)sync__tombstone_exists_db(pstDb, pcType, pcUid, &bHadTomb);
+  if (DM_TRUE == bHadTomb)
+  {
+    if (NULL != pstEnt->stReg.pfSerialize)
+    {
+      char *pcProbe = NULL;
+      if ((DM_OK == pstEnt->stReg.pfSerialize(pstDb, pcUid, &pcProbe, pstEnt->stReg.pvCtx)) &&
+          (NULL != pcProbe))
+      {
+        bRowStillExists = DM_TRUE;
+      }
+      if (NULL != pcProbe)
+      {
+        dm_free_tag(pcProbe);
+      }
+    }
+    if (DM_FALSE == bRowStillExists)
+    {
+      return DM_OK;
+    }
+  }
   if (NULL != g_stSync.pfChildren)
   {
     u32KCnt = g_stSync.pfChildren(pstDb, pcType, pcUid, aacKids, 64u, g_stSync.pvGuardUser);
@@ -953,7 +974,7 @@ static int sync__apply_item_del_db(dm_in dm_db_st *pstDb, dm_in bf__sync_entity_
   {
     iRc = pstEnt->stReg.pfDelete(pstDb, pcUid, pstEnt->stReg.pvCtx);
   }
-  if ((DM_OK == iRc) && (DM_FALSE == bHadTomb))
+  if ((DM_OK == iRc) && ((DM_FALSE == bHadTomb) || (DM_TRUE == bRowStillExists)))
   {
     *pbChanged = DM_TRUE;
   }
@@ -1286,39 +1307,14 @@ fail:
   return iRc;
 }
 
-void bf_svc_sync_fini(void)
+void sync_quiesce_drop_pending(void)
 {
   uint32 u32I = 0u;
-
-  if (DM_TRUE != g_stSync.bInited)
-  {
-    return;
-  }
-  g_stSync.bInited = DM_FALSE;
-  sync__pace_fini();
-
   if (DM_TRUE == g_stSync.bDebounceArmed)
   {
     g_stSync.bDebounceArmed = DM_FALSE;
     (void)sched_cancel_key("sync.dirty.debounce");
   }
-
-  if (DM_TRUE == g_stSync.bWakeInited)
-  {
-    if (!dm_is_closing((dm_handle_st *)&g_stSync.stMainWake))
-    {
-      dm_close((dm_handle_st *)&g_stSync.stMainWake, sync__on_wake_closed);
-    }
-    while (DM_FALSE == g_stSync.bWakeClosed)
-    {
-      if (0 == dm_run(dm_default_loop(), DM_RUN_NOWAIT))
-      {
-        break;
-      }
-    }
-    g_stSync.bWakeInited = DM_FALSE;
-  }
-
   if (DM_TRUE == g_stSync.bTxLockInited)
   {
     bf__sync_tx_frame_st *pstLeft = NULL;
@@ -1328,27 +1324,53 @@ void bf_svc_sync_fini(void)
     g_stSync.pstTxTail = NULL;
     dm_mutex_unlock(&g_stSync.stTxLock);
     sync__tx_frame_list_free(pstLeft);
-    g_stSync.bTxLockInited = DM_FALSE;
-    dm_mutex_destroy(&g_stSync.stTxLock);
   }
-
   if (DM_TRUE == g_stSync.bLockInited)
   {
     dm_mutex_lock(&g_stSync.stDirtyLock);
     if (NULL != g_stSync.pstDirty)
     {
       for (u32I = 0u; u32I < g_stSync.u32DirtyCap; u32I++)
-      {
         if (DM_TRUE == g_stSync.pstDirty[u32I].bUsed)
-        {
           sync__dirty_clear_slot(&g_stSync.pstDirty[u32I]);
-        }
-      }
+    }
+    g_stSync.u32DirtyCnt = 0u;
+    g_stSync.bNeedArmTimer = DM_FALSE;
+    g_stSync.bNeedImmediateFlush = DM_FALSE;
+    dm_mutex_unlock(&g_stSync.stDirtyLock);
+  }
+}
+
+void bf_svc_sync_fini(void)
+{
+  if (DM_TRUE != g_stSync.bInited)
+    return;
+  g_stSync.bInited = DM_FALSE;
+  sync__pace_fini();
+  sync_quiesce_drop_pending();
+  if (DM_TRUE == g_stSync.bWakeInited)
+  {
+    if (!dm_is_closing((dm_handle_st *)&g_stSync.stMainWake))
+      dm_close((dm_handle_st *)&g_stSync.stMainWake, sync__on_wake_closed);
+    while (DM_FALSE == g_stSync.bWakeClosed)
+      if (0 == dm_run(dm_default_loop(), DM_RUN_NOWAIT))
+        break;
+    g_stSync.bWakeInited = DM_FALSE;
+  }
+  if (DM_TRUE == g_stSync.bTxLockInited)
+  {
+    g_stSync.bTxLockInited = DM_FALSE;
+    dm_mutex_destroy(&g_stSync.stTxLock);
+  }
+  if (DM_TRUE == g_stSync.bLockInited)
+  {
+    dm_mutex_lock(&g_stSync.stDirtyLock);
+    if (NULL != g_stSync.pstDirty)
+    {
       dm_free_tag(g_stSync.pstDirty);
       g_stSync.pstDirty = NULL;
     }
     g_stSync.u32DirtyCap = 0u;
-    g_stSync.u32DirtyCnt = 0u;
     dm_mutex_unlock(&g_stSync.stDirtyLock);
     g_stSync.bLockInited = DM_FALSE;
     dm_mutex_destroy(&g_stSync.stDirtyLock);
@@ -1358,13 +1380,11 @@ void bf_svc_sync_fini(void)
     dm_free_tag(g_stSync.pstDirty);
     g_stSync.pstDirty = NULL;
   }
-
   if (DM_TRUE == g_stSync.bSchedHeld)
   {
     g_stSync.bSchedHeld = DM_FALSE;
     bf_svc_sched_release_local();
   }
-
   memset(&g_stSync, 0, sizeof(g_stSync));
 }
 
@@ -1409,6 +1429,40 @@ int sync_notify_change(dm_in const char *pcEntityType, dm_in const char *pcUid,
 int sync_notify_delete(dm_in const char *pcEntityType, dm_in const char *pcUid)
 {
   return sync__dirty_enqueue_core(pcEntityType, pcUid, DM_TRUE, NULL, DM_FALSE);
+}
+
+int sync_record_delete_tombstone_db(dm_in dm_db_st *pstDb, dm_in const char *pcEntityType,
+                                    dm_in const char *pcUid)
+{
+  dm_stmt_st *pstChk = NULL;
+  bool_t bHasTbl = DM_FALSE;
+  int iRc = DM_OK;
+
+  if ((NULL == pstDb) || (NULL == pcEntityType) || ('\0' == pcEntityType[0]) || (NULL == pcUid) ||
+      ('\0' == pcUid[0]))
+  {
+    return DM_INVALID;
+  }
+  iRc = dm_db_prep(
+      pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_tombstone';", &pstChk);
+  if (DM_OK != iRc)
+  {
+    return DM_OK;
+  }
+  bHasTbl = (DM_DB_ROW == dm_db_step(pstChk)) ? DM_TRUE : DM_FALSE;
+  dm_db_finalize(pstChk);
+  if (DM_FALSE == bHasTbl)
+  {
+    return DM_OK;
+  }
+  iRc = sync__tombstone_upsert_db(pstDb, pcEntityType, pcUid, sync__now_ms(),
+                                  g_stSync.u64ClusterEpoch);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)sync__hash_delete_db(pstDb, pcEntityType, pcUid);
+  return DM_OK;
 }
 
 void sync_set_clock_offset_ms(dm_in int64 i64OffsetMs)

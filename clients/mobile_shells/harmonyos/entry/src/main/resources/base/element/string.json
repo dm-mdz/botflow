@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "BotFlow 鸿蒙客户端"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "BotFlow 主入口"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "BotFlow"
+    },
+    {
+      "name": "camera_perm_reason",
+      "value": "用于扫描电脑端配对二维码或拍摄图片附件"
+    },
+    {
+      "name": "mic_perm_reason",
+      "value": "用于语音输入识别与远程会话语音采集"
+    },
+    {
+      "name": "bg_running_perm_reason",
+      "value": "用于切换后台时安全完成远程会话收尾与连接清理"
+    }
+  ]
+}

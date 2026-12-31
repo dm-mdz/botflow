@@ -18,7 +18,6 @@
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include "api/agent_acp/bf_api_acp.h"
 #include "api/agent_acp/bf_api_acp_priv.h"

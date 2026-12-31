@@ -20,8 +20,9 @@
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "api/local_rpc/bf_rpc_priv.h"
 #include "biz/cluster/bf_biz_cluster.h"
+#include "../../common/bf_test_db_fixture.h"
 #include "common/bf_common_util.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sync/bf_svc_sync.h"
@@ -250,8 +251,11 @@ static void t686__fini_env(void)
 
 static int tc_bf686_01_ttl_and_fingerprint_invalidation(void)
 {
-  const char *pcDb = "/tmp/test_bf686_01.sqlite";
-  const char *pcBin = "/tmp/test_bf686_fake_cli_bin";
+  char acDir[256];
+  char acDb[320];
+  char acBin[320];
+  const char *pcDb = acDb;
+  const char *pcBin = acBin;
   bf_cat_probe_item_st stIt;
   bf_cat_runtime_model_st stM;
   char acFp1[192];
@@ -259,8 +263,9 @@ static int tc_bf686_01_ttl_and_fingerprint_invalidation(void)
   FILE *fp = NULL;
   t686_rpc_cap_st stCap;
 
-  (void)remove(pcDb);
-  (void)remove(pcBin);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf686_01", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf686_01.sqlite", acDir);
+  (void)snprintf(acBin, sizeof(acBin), "%s/test_bf686_fake_cli_bin", acDir);
   CHECK_EQ(t686__init_env(pcDb), DM_OK);
 
   fp = fopen(pcBin, "wb");
@@ -310,14 +315,15 @@ static int tc_bf686_01_ttl_and_fingerprint_invalidation(void)
   CHECK(NULL != strstr(stCap.acResp, "\"updated_ms\":"));
 
   t686__fini_env();
-  (void)remove(pcBin);
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
 static int tc_bf686_02_shared_admission_probing_vs_throttled_and_gen_fence(void)
 {
-  const char *pcDb = "/tmp/test_bf686_02.sqlite";
+  char acDir[256];
+  char acDb[320];
+  const char *pcDb = acDb;
   bf_cat_runtime_model_st stM;
   t686_rpc_cap_st stCap;
   bf_cat_admit_res_st stAdmit;
@@ -325,7 +331,8 @@ static int tc_bf686_02_shared_admission_probing_vs_throttled_and_gen_fence(void)
   uint64 u64GenAfter = 0u;
   uint32 u32Cnt = 0u;
 
-  (void)remove(pcDb);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf686_02", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf686_02.sqlite", acDir);
   CHECK_EQ(t686__init_env(pcDb), DM_OK);
   catalog_refresh_policy_set(1200000u, 60000u);
 
@@ -426,17 +433,20 @@ static int tc_bf686_02_shared_admission_probing_vs_throttled_and_gen_fence(void)
   catalog_refresh_mark_done("codex", u64GenAfter);
 
   t686__fini_env();
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
 static int tc_bf686_03_cross_device_proxy_fallback_and_mobile_perm(void)
 {
-  const char *pcDb = "/tmp/test_bf686_03.sqlite";
+  char acDir[256];
+  char acDb[320];
+  const char *pcDb = acDb;
   t686_rpc_cap_st stCap;
   uint8 au8Pub[32] = {1};
 
-  (void)remove(pcDb);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf686_03", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf686_03.sqlite", acDir);
   CHECK_EQ(t686__init_env(pcDb), DM_OK);
   catalog_refresh_policy_set(1200000u, 60000u);
 
@@ -502,7 +512,7 @@ static int tc_bf686_03_cross_device_proxy_fallback_and_mobile_perm(void)
 
   bf_svc_sync_transport_stop();
   t686__fini_env();
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 

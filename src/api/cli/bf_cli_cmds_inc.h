@@ -7,7 +7,9 @@
 #ifndef BF_CLI_CMDS_INC_H
 #define BF_CLI_CMDS_INC_H
 
+#include "bf_cli_browser_inc.h"
 #include "bf_cli_core.h"
+#include "common/bf_common_util.h"
 
 typedef struct bf_cli_cmd_spec
 {
@@ -254,6 +256,11 @@ static const bf_cli_cmd_spec_st g_astCliCmds[] = {
      NULL, DM_FALSE, DM_FALSE, NULL, NULL, DM_TRUE},
     {"tool", "browser", "cdp", BF_RPC_TOOL_BROWSER_CDP, "tool.browser.cdp", "tool browser cdp",
      NULL, DM_FALSE, DM_FALSE, NULL, NULL, DM_FALSE},
+    {"tool", "browser", "act", BF_RPC_TOOL_BROWSER_ACT, "tool.browser.act", "tool browser act",
+     NULL, DM_FALSE, DM_FALSE, NULL, NULL, DM_FALSE},
+    {"tool", "browser", "takeover-resolve", BF_RPC_TOOL_BROWSER_TAKEOVER_RESOLVE,
+     "tool.browser.takeover.resolve", "tool browser takeover-resolve", NULL, DM_FALSE, DM_FALSE,
+     NULL, NULL, DM_FALSE},
     {"tool", "browser", "extract", BF_RPC_TOOL_BROWSER_EXTRACT, "tool.browser.extract",
      "tool browser extract", NULL, DM_FALSE, DM_FALSE, NULL, NULL, DM_FALSE},
     {"tool", "browser", "autofill", BF_RPC_TOOL_BROWSER_AUTOFILL, "tool.browser.autofill",
@@ -466,68 +473,8 @@ static inline void bf_cli_append_str_csv(dm_io bf_cli_jb_st *pstJ, dm_in const c
 }
 
 #include "bf_cli_handoff_inc.h"
-
-/* 构造 --devices dev_c:7,dev_d:3 -> items:[{target_device_id,enabled,scope_mask}] */
-static inline int bf_cli_append_managed_csv(dm_io bf_cli_jb_st *pstJ, dm_in const char *pcCsv)
-{
-  const char *pcP = pcCsv;
-  bool_t bFirst = DM_TRUE;
-  bf_cli_jb_comma(pstJ);
-  bf_cli_jb_put(pstJ, "\"items\":[");
-  while ((NULL != pcP) && ('\0' != *pcP))
-  {
-    char acDev[64];
-    char acMask[16];
-    size_t uDLen = 0u;
-    size_t uMLen = 0u;
-    int64 i64Mask = 7;
-    while (('\0' != *pcP) && (':' != *pcP) && (',' != *pcP) && (uDLen < (sizeof(acDev) - 1u)))
-    {
-      acDev[uDLen++] = *pcP++;
-    }
-    acDev[uDLen] = '\0';
-    if (':' == *pcP)
-    {
-      pcP++;
-      while (('\0' != *pcP) && (',' != *pcP) && (uMLen < (sizeof(acMask) - 1u)))
-      {
-        acMask[uMLen++] = *pcP++;
-      }
-      acMask[uMLen] = '\0';
-      if (!bf_cli_parse_i64(acMask, &i64Mask))
-      {
-        return DM__INVALID;
-      }
-    }
-    if (',' == *pcP)
-    {
-      pcP++;
-    }
-    if (0u == uDLen)
-    {
-      return DM__INVALID;
-    }
-    if (DM_FALSE == bFirst)
-    {
-      bf_cli_jb_put_n(pstJ, ",", 1u);
-    }
-    bFirst = DM_FALSE;
-    bf_cli_jb_put(pstJ, "{\"target_device_id\":");
-    bf_cli_jb_jstr(pstJ, acDev);
-    bf_cli_jb_put(pstJ, ",\"enabled\":true,\"scope_mask\":");
-    {
-      char acN[32];
-      int iN = snprintf(acN, sizeof(acN), "%lld", (long long)i64Mask);
-      if (iN > 0)
-      {
-        bf_cli_jb_put_n(pstJ, acN, (size_t)iN);
-      }
-    }
-    bf_cli_jb_put_n(pstJ, "}", 1u);
-  }
-  bf_cli_jb_put_n(pstJ, "]", 1u);
-  return DM_OK;
-}
+#include "bf_cli_judge_inc.h"
+#include "bf_cli_vault_run_inc.h"
 
 /* 匹配命令并消费 4 级嵌套子命令（如 tool browser acl set / tool cua lease release） */
 static inline const bf_cli_cmd_spec_st *bf_cli_match_cmd(dm_in int argc, dm_in char *const *argv,
@@ -586,6 +533,14 @@ static inline const bf_cli_cmd_spec_st *bf_cli_match_cmd(dm_in int argc, dm_in c
   if (NULL == pstMatch)
   {
     pstMatch = bf_cli_match_handoff_cmd(argc, argv, piIdx);
+  }
+  if (NULL == pstMatch)
+  {
+    pstMatch = bf_cli_match_judge_cmd(argc, argv, piIdx);
+  }
+  if (NULL == pstMatch)
+  {
+    pstMatch = bf_cli_match_vault_ext_cmd(argc, argv, piIdx);
   }
   if (NULL == pstMatch)
   {
@@ -695,12 +650,15 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
   const bf_cli_cmd_spec_st *pstSpec = NULL;
   bf_cli_jb_st stJ;
   bool_t bSeenCmd = DM_FALSE;
+  bool_t bSeenDashDash = DM_FALSE;
   bool_t bPosConsumed = DM_FALSE;
   bool_t bHandoffDeferSet = DM_FALSE;
+  bf_cli_vault_run_state_st stVaultRun;
   char acSecret[BF_CLI_SECRET_CAP];
 
   memset(pstOpt, 0, sizeof(*pstOpt));
   memset(pstReq, 0, sizeof(*pstReq));
+  memset(&stVaultRun, 0, sizeof(stVaultRun));
   memset(acSecret, 0, sizeof(acSecret));
   pstOpt->pcHost = "127.0.0.1";
   pstOpt->u32TimeoutMs = 15000u;
@@ -710,6 +668,21 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
   while (i < argc)
   {
     const char *pcA = argv[i];
+    if (DM_TRUE == bSeenDashDash)
+    {
+      if (iCmdArgc < 127)
+        apcCmdArgv[iCmdArgc++] = pcA;
+      i++;
+      continue;
+    }
+    if (0 == strcmp(pcA, "--"))
+    {
+      bSeenDashDash = DM_TRUE;
+      if (iCmdArgc < 127)
+        apcCmdArgv[iCmdArgc++] = pcA;
+      i++;
+      continue;
+    }
     if (0 == strcmp(pcA, "--json"))
     {
       pstOpt->bJson = DM_TRUE;
@@ -860,20 +833,38 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
     if (0 == strcmp(pcA, "--secret-stdin"))
     {
       const char *pcKey = (NULL != pstSpec->pcSecretKey) ? pstSpec->pcSecretKey : "secret";
-      int iReadRc = bf_cli_read_stdin(pfIn, acSecret, sizeof(acSecret), DM_TRUE);
       pstReq->bHasSecretInput = DM_TRUE;
       pstReq->stReqBuf.bSensitive = DM_TRUE;
-      if (DM_OK != iReadRc)
+      if (BF_RPC_SEC_VAULT_UPSERT == pstReq->u32LinkID)
       {
-        bf_cli_zero_mem(acSecret, sizeof(acSecret));
-        bf_cli_rpc_req_fini(pstReq);
-        bf_cli_str_copy(pcErrMsg, uErrCap,
-                        (DM__OVERFLOW == iReadRc) ? "secret from stdin exceeds 4095B limit"
-                                                  : "empty secret from stdin");
-        return iReadRc;
+        bf_cli_dynbuf_st stSecDyn;
+        int iReadRc = bf_cli_read_stdin_dyn(pfIn, &stSecDyn, 49152u, DM_FALSE, DM_TRUE);
+        if (DM_OK != iReadRc)
+        {
+          bf_cli_rpc_req_fini(pstReq);
+          bf_cli_str_copy(pcErrMsg, uErrCap,
+                          (DM__OVERFLOW == iReadRc) ? "secret from stdin exceeds 49152B limit"
+                                                    : "empty secret from stdin");
+          return iReadRc;
+        }
+        bf_cli_jb_kv_str(&stJ, pcKey, (NULL != stSecDyn.pcBuf) ? stSecDyn.pcBuf : "");
+        bf_cli_dynbuf_fini(&stSecDyn, DM_TRUE);
       }
-      bf_cli_jb_kv_str(&stJ, pcKey, acSecret);
-      bf_cli_zero_mem(acSecret, sizeof(acSecret));
+      else
+      {
+        int iReadRc = bf_cli_read_stdin(pfIn, acSecret, sizeof(acSecret), DM_TRUE);
+        if (DM_OK != iReadRc)
+        {
+          bf_cli_zero_mem(acSecret, sizeof(acSecret));
+          bf_cli_rpc_req_fini(pstReq);
+          bf_cli_str_copy(pcErrMsg, uErrCap,
+                          (DM__OVERFLOW == iReadRc) ? "secret from stdin exceeds 4095B limit"
+                                                    : "empty secret from stdin");
+          return iReadRc;
+        }
+        bf_cli_jb_kv_str(&stJ, pcKey, acSecret);
+        bf_cli_zero_mem(acSecret, sizeof(acSecret));
+      }
       pstReq->u8FrameFlags |= (uint8)DM_FRAME_F_SENSITIVE;
       iIdx++;
       continue;
@@ -881,17 +872,19 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
     if ((0 == strcmp(pcA, "--secret-env")) && ((iIdx + 1) < iCmdArgc))
     {
       const char *pcEnv = apcCmdArgv[++iIdx];
-      const char *pcVal = getenv(pcEnv);
+      char acVal[BF_CLI_SECRET_CAP];
       const char *pcKey = (NULL != pstSpec->pcSecretKey) ? pstSpec->pcSecretKey : "secret";
       pstReq->bHasSecretInput = DM_TRUE;
       pstReq->stReqBuf.bSensitive = DM_TRUE;
-      if ((NULL == pcVal) || ('\0' == pcVal[0]))
+      if (DM_TRUE != bf_env_get(pcEnv, acVal, sizeof(acVal)))
       {
+        bf_cli_zero_mem(acVal, sizeof(acVal));
         bf_cli_rpc_req_fini(pstReq);
         bf_cli_str_copy(pcErrMsg, uErrCap, "secret env variable empty or unset");
         return DM__INVALID;
       }
-      bf_cli_jb_kv_str(&stJ, pcKey, pcVal);
+      bf_cli_jb_kv_str(&stJ, pcKey, acVal);
+      bf_cli_zero_mem(acVal, sizeof(acVal));
       pstReq->u8FrameFlags |= (uint8)DM_FRAME_F_SENSITIVE;
       iIdx++;
       continue;
@@ -922,6 +915,39 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
     {
       iIdx++;
       continue;
+    }
+    {
+      bool_t bJHandled = DM_FALSE;
+      int iJRc = bf_cli_handle_judge_opt(pstReq->u32LinkID, pcA, &iIdx, iCmdArgc, apcCmdArgv, pfIn,
+                                         &stJ, &bJHandled, pcErrMsg, uErrCap);
+      if (DM_OK != iJRc)
+      {
+        bf_cli_zero_mem(acSecret, sizeof(acSecret));
+        bf_cli_rpc_req_fini(pstReq);
+        return iJRc;
+      }
+      if (DM_TRUE == bJHandled)
+      {
+        iIdx++;
+        continue;
+      }
+    }
+    {
+      bool_t bVExt = DM_FALSE;
+      int iVExtRc = bf_cli_handle_vault_ext_opt(pstReq->u32LinkID, pcA, &iIdx, iCmdArgc, apcCmdArgv,
+                                                &stJ, &stVaultRun, &bVExt);
+      if (DM_OK != iVExtRc)
+      {
+        bf_cli_zero_mem(acSecret, sizeof(acSecret));
+        bf_cli_rpc_req_fini(pstReq);
+        bf_cli_str_copy(pcErrMsg, uErrCap, "invalid vault run/grant/audit option");
+        return iVExtRc;
+      }
+      if (DM_TRUE == bVExt)
+      {
+        iIdx++;
+        continue;
+      }
     }
     if (0 == strcmp(pcA, "--include-archived"))
     {
@@ -1190,21 +1216,12 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
       }
       else if ((0 == strcmp(pcA, "--spec-file")) || (0 == strcmp(pcA, "--file")))
       {
-        bf_cli_dynbuf_st stFileBuf;
-        int iReadRc =
-            bf_cli_read_file_dyn(pcVal, &stFileBuf, BF_CLI_FILE_IMPORT_MAX, pstReq->bIsSensitive);
-        if (DM_OK != iReadRc)
+        int iSpecRc = bf_cli_browser_append_spec_file(pcA, pcVal, pstReq, &stJ, pcErrMsg, uErrCap);
+        if (DM_OK != iSpecRc)
         {
           bf_cli_rpc_req_fini(pstReq);
-          bf_cli_str_copy(pcErrMsg, uErrCap,
-                          (DM__OVERFLOW == iReadRc)
-                              ? "input file exceeds 16MiB limit; refusing to truncate"
-                              : "failed to read input file");
-          return iReadRc;
+          return iSpecRc;
         }
-        bf_cli_jb_kv_str(&stJ, (0 == strcmp(pcA, "--spec-file")) ? "spec_json" : "payload_json",
-                         (NULL != stFileBuf.pcBuf) ? stFileBuf.pcBuf : "");
-        bf_cli_dynbuf_fini(&stFileBuf, DM_TRUE);
       }
       else if ((0 == strcmp(pcA, "--device")) || (0 == strcmp(pcA, "--target")) ||
                (0 == strcmp(pcA, "--node")) || (0 == strcmp(pcA, "--exec-device")))
@@ -1285,7 +1302,10 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
         else if (0 == strcmp(pcA, "--lock-kind"))
           pcJKey = "lock_kind";
         else if (0 == strcmp(pcA, "--origin"))
-          pcJKey = "expected_origin";
+          pcJKey = ((BF_RPC_TOOL_BROWSER_TAKEOVER_RESOLVE == pstReq->u32LinkID) ||
+                    (BF_RPC_TOOL_BROWSER_LOCK == pstReq->u32LinkID))
+                       ? "origin"
+                       : "expected_origin";
         else if (0 == strcmp(pcA, "--ref-id"))
           pcJKey = "ref_id";
         else if (0 == strcmp(pcA, "--ticket-id"))
@@ -1296,9 +1316,20 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
       }
       else
       {
-        bf_cli_rpc_req_fini(pstReq);
-        bf_cli_str_copy(pcErrMsg, uErrCap, "unknown option");
-        return DM__INVALID;
+        bool_t bBrHandled = DM_FALSE;
+        int iBrRc =
+            bf_cli_browser_try_opt(pcA, pcVal, pstOpt, &stJ, pcErrMsg, uErrCap, &bBrHandled);
+        if (DM_OK != iBrRc)
+        {
+          bf_cli_rpc_req_fini(pstReq);
+          return iBrRc;
+        }
+        if (DM_FALSE == bBrHandled)
+        {
+          bf_cli_rpc_req_fini(pstReq);
+          bf_cli_str_copy(pcErrMsg, uErrCap, "unknown option");
+          return DM__INVALID;
+        }
       }
     }
     else
@@ -1311,6 +1342,8 @@ static inline int bf_cli_parse_args(dm_in int argc, dm_in char *const *argv, dm_
   }
 
   bf_cli_handoff_finalize(pstReq, &stJ, bHandoffDeferSet);
+  bf_cli_judge_finalize(pstReq, &stJ);
+  bf_cli_vault_ext_finalize(pstReq, &stVaultRun, &stJ);
   bf_cli_jb_put_n(&stJ, "}", 1u);
   bf_cli_zero_mem(acSecret, sizeof(acSecret));
   if (DM_TRUE == stJ.bOverflow)

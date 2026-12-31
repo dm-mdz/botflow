@@ -1,0 +1,212 @@
+.bf-uv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: var(--space-3);
+}
+.bf-uv-grid.is-single {
+  grid-template-columns: 1fr;
+}
+.bf-uv-card {
+  min-width: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.bf-uv-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  color: var(--color-text-secondary);
+}
+.bf-uv-head h3 {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.bf-uv-summary {
+  margin-left: auto;
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.bf-uv-badge {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-muted);
+  font-size: 0.68rem;
+  white-space: nowrap;
+}
+.bf-chart-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bf-bar-tooltip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: var(--z-popover);
+  pointer-events: none;
+  min-width: 210px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: var(--shadow-float);
+  font-size: 0.7rem;
+  color: var(--color-text-secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.bf-tt-hdr,
+.bf-tt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.bf-tt-hdr {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  border-bottom: 1px solid var(--color-border-subtle);
+  padding-bottom: 3px;
+}
+.bf-tt-row .is-mono {
+  font-family: var(--font-mono);
+  color: var(--color-text-primary);
+}
+.bf-bar-chart {
+  display: grid;
+  gap: 8px;
+  height: 132px;
+  align-items: end;
+}
+.bf-bar-chart.is-compact-today {
+  height: 56px;
+}
+.bf-bar-chart.is-dense {
+  gap: 3px;
+}
+.bf-bar-val {
+  font-size: 0.62rem;
+  font-family: var(--font-mono);
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  min-height: 0.9em;
+}
+.bf-bar-col {
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.bf-bar-col:focus-visible {
+  outline: 1.5px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+.bf-bar-col.is-selected .bf-bar-track {
+  box-shadow: 0 0 0 1.5px var(--color-accent);
+}
+.bf-bar-col.is-selected .bf-bar-lbl {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+.bf-bar-track {
+  flex: 1;
+  width: 100%;
+  max-width: 24px;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-elevated);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+.bf-bar-fill {
+  width: 100%;
+  border-radius: var(--radius-sm);
+  background: var(--color-accent);
+  transition: height 0.25s ease;
+}
+.bf-bar-lbl {
+  font-size: 0.68rem;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  min-height: 1em;
+}
+.bf-bar-lbl.is-hidden {
+  visibility: hidden;
+}
+.bf-share-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.bf-share-row {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.bf-share-top {
+  min-width: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+}
+.bf-share-name {
+  font-weight: 600;
+  color: var(--color-text-primary);
+  text-transform: uppercase;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bf-share-meta {
+  min-width: 0;
+  max-width: 100%;
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bf-share-track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+  overflow: hidden;
+}
+.bf-share-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+.bf-uv-empty {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--color-text-muted);
+}

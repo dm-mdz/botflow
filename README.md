@@ -46,9 +46,9 @@
   - Single-source schema contract (`schema/*.json` -> `tools/gen_schema.py`) generating C, TypeScript, and Dart wire/RPC/catalog bindings with zero drift.
   - Strictly bounded sensitive data path (`DM_FRAME_F_SENSITIVE = 0x04`) and isolated single-writer SQLite WAL thread.
 - **3 Form Factors × 6 Operating Systems**:
-  1. **Desktop App (`clients/desktop/`)** — **macOS, Windows, Linux**: Electron thin shell (`clients/desktop/shell/`) + Svelte 5 / TypeScript UI (`clients/desktop/ui/`) talking to local `botflow-core` over authenticated loopback HTTP/WS.
+  1. **Desktop App (`clients/desktop/`)** — **macOS, Windows, Linux**: Electron thin shell (`clients/desktop/shell/`) + shared Svelte 5 / TypeScript frontend (`packages/core/`, `packages/ui/`) talking to local `botflow-core` over authenticated loopback HTTP/WS.
   2. **CLI & Headless Daemon (`botflow-cli`, `botflow-core --headless`)** — **macOS, Windows, Linux**: Zero-dependency C11 CLI with standardized `0..9` exit codes for automation and server deployments.
-  3. **Portable & Tablet Clients (`clients/portable/`, `clients/tablet_shell/`)** — **Android, iOS, iPadOS, HarmonyOS**: Flutter portable client (and native iPadOS adaptive shell) connecting to a user-owned Primary node over LAN, OS-level VPN/tunnel, or direct peer endpoints, without local harness execution or privileged lease-release controls.
+  3. **Mobile & Tablet Thin Shells (`clients/mobile_shells/` consuming `packages/core/`, `packages/ui/`)** — **Android, iOS, iPadOS, HarmonyOS**: Flutter portable client (and native iPadOS adaptive shell) connecting to a user-owned Primary node over LAN, OS-level VPN/tunnel, or direct peer endpoints, without local harness execution or privileged lease-release controls.
 
 ---
 

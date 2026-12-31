@@ -10,6 +10,7 @@
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "biz/cluster/bf_biz_cluster.h"
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sync/bf_svc_sync.h"
@@ -773,6 +774,7 @@ typedef struct bf712_preauth_cli_ctx
 {
   uint8 au8CliPriv[DM_CRYPTO_ED25519_PRIV_LEN];
   uint8 au8CliPub[DM_CRYPTO_ED25519_PUB_LEN];
+  char acGroupTag[40];
   bool_t bForgeBadSig;
   uint64 u64ClaimEpoch;
   bool_t bEofOrErr;
@@ -830,9 +832,9 @@ static void test__preauth_on_connect(dm_io dm_connect_st *pstReq, dm_in int iSta
                   "{\"proto_ver\":3,\"device_id\":\"dev_b\",\"name\":\"NodeB\","
                   "\"os\":\"macos\",\"device_form_factor\":\"desktop\",\"role\":\"primary\","
                   "\"role_tier\":20,\"cluster_epoch\":%llu,\"primary_device_id\":\"dev_b\","
-                  "\"group_tag\":\"\",\"ed25519_pub\":\"%s\","
+                  "\"group_tag\":\"%s\",\"ed25519_pub\":\"%s\","
                   "\"nonce\":\"nonce-preauth-712\",\"sig_hex\":\"%s\",\"sync_port\":0}",
-                  (unsigned long long)pstM->u64ClaimEpoch, acPubHex, acSigHex);
+                  (unsigned long long)pstM->u64ClaimEpoch, pstM->acGroupTag, acPubHex, acSigHex);
   (void)sync__tr_send_stream_framed(&pstM->stCliTcp, BF_CHAN_ID_CTRL, BF_SYNC_OP_HELLO, 1u, acHello,
                                     (uint32)iLen);
 }
@@ -855,6 +857,9 @@ static int tc_bf712_04_zero_mutation_before_ed25519_verify(const char *pcDir)
   bf712_preauth_cli_ctx_st stBadCli;
   bf712_preauth_cli_ctx_st stGoodCli;
   struct sockaddr_in stAddr;
+  char acEnroll[] = "{\"action\":\"login\",\"account_name\":\"bf712@example.com\","
+                    "\"passphrase\":\"bf712-pass-1234\"}";
+  char acGroupTag[40];
   uint64 u64Ep = 0u;
   uint16 u16Port = 0u;
   uint32 u32Guard = 0u;
@@ -878,6 +883,12 @@ static int tc_bf712_04_zero_mutation_before_ed25519_verify(const char *pcDir)
   CHECK(DM_OK == bf_cluster_primary_promote_at("dev_a", 4u, &u64Ep));
   CHECK(4u == u64Ep);
 
+  /* Enroll local node so strict unenrolled DM_PERM accepts matching 32-hex group_tag */
+  CHECK(DM_OK == bf_cluster_enroll_rpc(DM_FRAME_F_SENSITIVE, acEnroll, strlen(acEnroll), NULL));
+  memset(acGroupTag, 0, sizeof(acGroupTag));
+  CHECK(DM_OK == bf_cluster_lan_group_tag_get(acGroupTag, sizeof(acGroupTag)));
+  CHECK(32u == strlen(acGroupTag));
+
   /* Start REAL cluster sync transport (uses real bf__clt_sync_verify_peer & bf__clt_sync_on_hb) */
   CHECK(DM_OK == bf_cluster_sync_transport_start(0u, NULL, NULL));
   u16Port = bf_svc_sync_transport_port();
@@ -888,6 +899,7 @@ static int tc_bf712_04_zero_mutation_before_ed25519_verify(const char *pcDir)
    *    0 role / epoch / primary / freeze mutation! */
   memset(&stBadCli, 0, sizeof(stBadCli));
   CHECK(DM_OK == dm_crypto_ed25519_keygen(stBadCli.au8CliPriv, stBadCli.au8CliPub));
+  snprintf(stBadCli.acGroupTag, sizeof(stBadCli.acGroupTag), "%s", acGroupTag);
   stBadCli.bForgeBadSig = DM_TRUE;
   stBadCli.u64ClaimEpoch = 99u;
   CHECK(0 == dm_tcp_init(dm_default_loop(), &stBadCli.stCliTcp));
@@ -920,6 +932,7 @@ static int tc_bf712_04_zero_mutation_before_ed25519_verify(const char *pcDir)
   memset(&stGoodCli, 0, sizeof(stGoodCli));
   memcpy(stGoodCli.au8CliPriv, stBadCli.au8CliPriv, sizeof(stGoodCli.au8CliPriv));
   memcpy(stGoodCli.au8CliPub, stBadCli.au8CliPub, sizeof(stGoodCli.au8CliPub));
+  snprintf(stGoodCli.acGroupTag, sizeof(stGoodCli.acGroupTag), "%s", acGroupTag);
   stGoodCli.bForgeBadSig = DM_FALSE;
   stGoodCli.u64ClaimEpoch = 5u;
   CHECK(0 == dm_tcp_init(dm_default_loop(), &stGoodCli.stCliTcp));
@@ -958,33 +971,51 @@ static int tc_bf712_04_zero_mutation_before_ed25519_verify(const char *pcDir)
 
 int main(void)
 {
-  char acTmpDir[192];
+  char acTmpDir[BF_TEST_DB_PATH_CAP];
+  size_t uLeaked = 0u;
 
-  snprintf(acTmpDir, sizeof(acTmpDir), "/tmp/bf712_ut_%u",
-           (unsigned)dm_os_getpid());
-  (void)dm_fs_mkdir_p(acTmpDir, 0755);
+  dm_mem_tag_init();
+  if (DM_OK != bf_test_db_fixture_make_dir("bf712", acTmpDir, sizeof(acTmpDir)))
+  {
+    fprintf(stderr, "[FAIL] bf_test_db_fixture_make_dir(bf712)\n");
+    return 1;
+  }
 
   if (0 != tc_bf712_01_no_same_epoch_flip_repro(acTmpDir))
   {
+    (void)dm_fs_rm_rf(acTmpDir);
     return 1;
   }
   if (0 != tc_bf712_02_cold_boot_follower_alignment(acTmpDir))
   {
+    (void)dm_fs_rm_rf(acTmpDir);
     return 1;
   }
   if (0 != tc_bf712_03c_spoofed_hb_device_id_dropped(acTmpDir))
   {
+    (void)dm_fs_rm_rf(acTmpDir);
     return 1;
   }
   if (0 != tc_bf712_03_hearsay_and_direct_split_brain(acTmpDir))
   {
+    (void)dm_fs_rm_rf(acTmpDir);
     return 1;
   }
   if (0 != tc_bf712_04_zero_mutation_before_ed25519_verify(acTmpDir))
   {
+    (void)dm_fs_rm_rf(acTmpDir);
     return 1;
   }
 
-  printf("[PASS] ALL test_bf712_cluster_epoch cases passed\n");
+  (void)dm_loop_close(dm_default_loop());
+  (void)dm_fs_rm_rf(acTmpDir);
+  uLeaked = dm_mem_leaked_bytes();
+  if (0u != uLeaked)
+  {
+    dm_mem_dump();
+    fprintf(stderr, "[FAIL] test_bf712_cluster_epoch leaked %zu bytes\n", uLeaked);
+    return 1;
+  }
+  printf("[PASS] ALL test_bf712_cluster_epoch cases passed (leaked_bytes=0)\n");
   return 0;
 }

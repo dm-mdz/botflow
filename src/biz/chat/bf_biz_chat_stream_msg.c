@@ -354,7 +354,8 @@ static void bf_smsg__emit_streaming_created_push(dm_in int64 i64MsgID, dm_in int
                                                  dm_in int64 i64TurnID, dm_in const char *pcTurnUid,
                                                  dm_in int64 i64ReplyTo, dm_in bool_t bIsSegment,
                                                  dm_in int64 i64CreatedMs,
-                                                 dm_in const char *pcMsgUid)
+                                                 dm_in const char *pcMsgUid,
+                                                 dm_in int64 i64ReplacedMsgID)
 {
   bf_chat_strbuf_st stSb;
   char acHead[448];
@@ -377,10 +378,18 @@ static void bf_smsg__emit_streaming_created_push(dm_in int64 i64MsgID, dm_in int
       (DM_OK == bf_chat__sb_append_cstr(&stSb, "\",\"body_text\":\"\",\"thinking\":\"\","
                                                "\"blocks_json\":\"[]\",\"card_json\":\"")) &&
       (DM_OK == bf_chat__sb_append_json_escaped(&stSb, pcCard)) &&
-      (DM_OK == bf_chat__sb_append_cstr(&stSb, "\",\"attachments_json\":\"[]\"}")))
+      (DM_OK == bf_chat__sb_append_cstr(&stSb, "\",\"attachments_json\":\"[]\"")))
   {
+    if (i64ReplacedMsgID > 0)
+    {
+      char acRep[48];
+      (void)snprintf(acRep, sizeof(acRep), ",\"replaced_msg_id\":%lld",
+                     (long long)i64ReplacedMsgID);
+      (void)bf_chat__sb_append_cstr(&stSb, acRep);
+    }
     /* I-4 硬守卫：仅推 M2 实时帧，绝不调用 bf_chat__notify_sync_change */
-    bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "msg.streaming_created", stSb.pcBuf);
+    if (DM_OK == bf_chat__sb_append_cstr(&stSb, "}"))
+      bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "msg.streaming_created", stSb.pcBuf);
   }
   bf_chat__sb_free(&stSb);
 }
@@ -469,9 +478,11 @@ static void bf_smsg__precreate_done(dm_in int iRc, dm_io void *pvUser)
   if ((DM_OK == iRc) && (pstJ->stOut.i64MsgID > 0))
   {
     uint32 u32I = 0u;
+    int64 i64RepID = (pstJ->u32ReplacedEmptyCnt > 0u) ? pstJ->ai64ReplacedEmptyIDs[0] : 0;
     for (u32I = 0u; u32I < pstJ->u32ReplacedEmptyCnt; u32I++)
     {
       char acDel[224];
+      char acReset[512];
       if (pstJ->ai64ReplacedEmptyIDs[u32I] <= 0)
         continue;
       (void)snprintf(acDel, sizeof(acDel),
@@ -481,11 +492,22 @@ static void bf_smsg__precreate_done(dm_in int iRc, dm_io void *pvUser)
                      (long long)pstJ->ai64ReplacedEmptyIDs[u32I], (long long)pstJ->i64ConvID,
                      (long long)pstJ->i64TurnID);
       bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "msg.deleted", acDel);
+      (void)snprintf(
+          acReset, sizeof(acReset),
+          "{\"event\":\"turn_snapshot\",\"reason\":\"segment_reset\",\"phase\":\"thinking\","
+          "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"turn_uid\":\"%s\","
+          "\"flushed_msg_id\":%lld,\"flushed_kind\":\"empty_discarded\","
+          "\"next_msg_id\":%lld,\"next_conv_seq\":%lld,\"server_now_ms\":%lld}",
+          (long long)pstJ->i64ConvID, (long long)pstJ->i64BotID, (long long)pstJ->i64TurnID,
+          pstJ->acTurnUid, (long long)pstJ->ai64ReplacedEmptyIDs[u32I],
+          (long long)pstJ->stOut.i64MsgID, (long long)pstJ->stOut.i64ConvSeq,
+          (long long)bf_now_utc_ms());
+      bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn_snapshot", acReset);
     }
     bf_smsg__emit_streaming_created_push(pstJ->stOut.i64MsgID, pstJ->i64ConvID,
                                          pstJ->stOut.i64ConvSeq, pstJ->i64BotID, pstJ->i64TurnID,
                                          pstJ->acTurnUid, pstJ->i64ReplyToMsgID, pstJ->bIsSegment,
-                                         pstJ->i64CreatedMs, pstJ->stOut.acMsgUID);
+                                         pstJ->i64CreatedMs, pstJ->stOut.acMsgUID, i64RepID);
   }
   if (NULL != pstJ->pfDone)
     pstJ->pfDone(iRc, &pstJ->stOut, pstJ->pvUser);
@@ -609,7 +631,7 @@ static void bf_smsg__async_open_done(dm_in int iRc, dm_io void *pvUser)
     bf_smsg__emit_streaming_created_push(pstJ->stOut.i64MsgID, pstJ->stOut.i64ConvID,
                                          pstJ->stOut.i64ConvSeq, pstJ->i64BotID,
                                          pstJ->stOut.i64TurnID, pstJ->acTurnUid, 0, DM_FALSE,
-                                         pstJ->i64CreatedMs, pstJ->stOut.acMsgUID);
+                                         pstJ->i64CreatedMs, pstJ->stOut.acMsgUID, 0);
   }
   if (NULL != pstJ->pfDone)
     pstJ->pfDone(iRc, &pstJ->stOut, pstJ->pvUser);
@@ -740,36 +762,47 @@ int bf_chat__db_promote_or_insert_msg(dm_in dm_db_st *pstDb,
                                           &i64Seq, acUid, sizeof(acUid)))
     return bf_smsg__db_insert_bot_msg(pstDb, pstIn, pstIn->i64NowMs, pi64MsgIDOut, pi64SeqOut,
                                       pcUidOut, uUidCap);
-  /* BF-653 防线 2：绝不原位改写 conv_seq；若已有更新消息在其后则删旧插新保证单调递增 */
-  if (DM_TRUE == bf_smsg__db_seq_needs_relocate(pstDb, pstIn->i64ConvID, pstIn->i64TurnID,
-                                                pstIn->i64ReplyToMsgID, i64Seq))
+  /* BF-845: status=error 且尾部空流式行已是会话末序号时直接原位转正，防 seq 空洞与重复气泡 */
   {
-    int64 i64NewID = 0;
-    int64 i64NewSeq = 0;
-    char acNewUid[BF_CHAT_UID_CAP];
-    memset(acNewUid, 0, sizeof(acNewUid));
-    iRc = bf_smsg__db_exec_i64s(pstDb, "DELETE FROM chat_msg WHERE id=?1 AND status='streaming';",
-                                1u, i64MsgID, 0, 0);
-    if (DM_OK != iRc)
-      return iRc;
-    iRc = bf_smsg__db_insert_bot_msg(pstDb, pstIn, pstIn->i64NowMs, &i64NewID, &i64NewSeq, acNewUid,
-                                     sizeof(acNewUid));
-    if (DM_OK == iRc)
+    bool_t bErrTail =
+        ((0 == strcmp(bf_smsg__str_or(pstIn->pcStatus, ""), "error")) &&
+         (i64Seq >= bf_smsg__db_query_i64(
+                        pstDb, "SELECT COALESCE(MAX(conv_seq), 0) FROM chat_msg WHERE conv_id=?1;",
+                        pstIn->i64ConvID)))
+            ? DM_TRUE
+            : DM_FALSE;
+    /* BF-653 防线 2：绝不原位改写 conv_seq；若已有更新消息在其后则删旧插新保证单调递增 */
+    if ((DM_FALSE == bErrTail) &&
+        (DM_TRUE == bf_smsg__db_seq_needs_relocate(pstDb, pstIn->i64ConvID, pstIn->i64TurnID,
+                                                   pstIn->i64ReplyToMsgID, i64Seq)))
     {
-      bf_dfx_ctx_st stDfx;
-      memset(&stDfx, 0, sizeof(stDfx));
-      stDfx.pcOp = "STREAM_RELOCATE";
-      stDfx.i64ConvID = pstIn->i64ConvID;
-      stDfx.i64BotID = pstIn->i64BotID;
-      stDfx.i64TurnID = pstIn->i64TurnID;
-      BF_DFX_WARN_RL(&g_stSmsgRelocRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u, &stDfx,
-                     "old_msg=%lld new_msg=%lld", (long long)i64MsgID, (long long)i64NewID);
-      if (NULL != pi64ReplacedMsgIDOut)
-        *pi64ReplacedMsgIDOut = i64MsgID;
-      bf_smsg__assign_out(i64NewID, i64NewSeq, acNewUid, pi64MsgIDOut, pi64SeqOut, pcUidOut,
-                          uUidCap);
+      int64 i64NewID = 0;
+      int64 i64NewSeq = 0;
+      char acNewUid[BF_CHAT_UID_CAP];
+      memset(acNewUid, 0, sizeof(acNewUid));
+      iRc = bf_smsg__db_exec_i64s(pstDb, "DELETE FROM chat_msg WHERE id=?1 AND status='streaming';",
+                                  1u, i64MsgID, 0, 0);
+      if (DM_OK != iRc)
+        return iRc;
+      iRc = bf_smsg__db_insert_bot_msg(pstDb, pstIn, pstIn->i64NowMs, &i64NewID, &i64NewSeq,
+                                       acNewUid, sizeof(acNewUid));
+      if (DM_OK == iRc)
+      {
+        bf_dfx_ctx_st stDfx;
+        memset(&stDfx, 0, sizeof(stDfx));
+        stDfx.pcOp = "STREAM_RELOCATE";
+        stDfx.i64ConvID = pstIn->i64ConvID;
+        stDfx.i64BotID = pstIn->i64BotID;
+        stDfx.i64TurnID = pstIn->i64TurnID;
+        BF_DFX_WARN_RL(&g_stSmsgRelocRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 5u, &stDfx,
+                       "old_msg=%lld new_msg=%lld", (long long)i64MsgID, (long long)i64NewID);
+        if (NULL != pi64ReplacedMsgIDOut)
+          *pi64ReplacedMsgIDOut = i64MsgID;
+        bf_smsg__assign_out(i64NewID, i64NewSeq, acNewUid, pi64MsgIDOut, pi64SeqOut, pcUidOut,
+                            uUidCap);
+      }
+      return iRc;
     }
-    return iRc;
   }
   {
     char acTurnUid[128] = "";
@@ -808,15 +841,18 @@ int bf_chat__db_promote_or_insert_msg(dm_in dm_db_st *pstDb,
 void bf_chat__db_delete_turn_streaming_msg(dm_in dm_db_st *pstDb, dm_in int64 i64TurnID,
                                            dm_out int64 *pi64DeletedMsgIDOut)
 {
-  int64 i64DelID = 0;
+  int64 i64DelID = 0, i64DelSeq = 0;
 
   if (NULL != pi64DeletedMsgIDOut)
     *pi64DeletedMsgIDOut = 0;
   if ((NULL == pstDb) || (i64TurnID <= 0))
     return;
-  (void)bf_smsg__db_find_active(pstDb, 0, i64TurnID, &i64DelID, NULL, NULL, 0u);
+  (void)bf_smsg__db_find_active(pstDb, 0, i64TurnID, &i64DelID, &i64DelSeq, NULL, 0u);
   (void)bf_smsg__db_exec_i64s(
       pstDb, "DELETE FROM chat_msg WHERE turn_id=?1 AND status='streaming';", 1u, i64TurnID, 0, 0);
+  if (i64DelID > 0)
+    BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "STREAM_MSG_DELETE_SEQ", .i64TurnID = i64TurnID}),
+                "msg_id=%lld seq=%lld", (long long)i64DelID, (long long)i64DelSeq);
   if (NULL != pi64DeletedMsgIDOut)
     *pi64DeletedMsgIDOut = i64DelID;
 }
@@ -832,14 +868,18 @@ void bf_chat__db_recover_streaming_on_boot(dm_in dm_db_st *pstDb, dm_in const ch
 
   if ((NULL == pstDb) || (NULL == pcDev))
     return;
-  /* 先单次批量清理空白占位，再逐条顺延回填非空内容 */
+  /* 先单次批量清理空白占位，再逐条顺延回填非空内容（含已迁入本机的跨机残留） */
   if (DM_OK == dm_db_prep(pstDb,
                           "DELETE FROM chat_msg WHERE id IN ("
                           "SELECT m.id FROM chat_msg m LEFT JOIN chat_turn t ON t.id = m.turn_id "
+                          "LEFT JOIN chat_bot b ON b.id = COALESCE(NULLIF(t.bot_id, 0), "
+                          "  m.sender_bot_id) "
                           "WHERE m.status = 'streaming' AND m.body_text = '' "
                           "  AND m.thinking_text = '' AND (m.blocks_json = '' OR "
                           "  m.blocks_json = '[]') AND (t.exec_device_id=?1 OR "
-                          "  t.exec_device_id='' OR t.exec_device_id='local' OR t.id IS NULL));",
+                          "  t.exec_device_id='' OR t.exec_device_id='local' OR "
+                          "  b.exec_device_id=?1 OR b.exec_device_id='' OR "
+                          "  b.exec_device_id='local' OR t.id IS NULL));",
                           &pstStmt))
   {
     (void)dm_db_bind_text(pstStmt, 1, pcDev, -1);
@@ -850,9 +890,13 @@ void bf_chat__db_recover_streaming_on_boot(dm_in dm_db_st *pstDb, dm_in const ch
   if (DM_OK == dm_db_prep(pstDb,
                           "SELECT m.turn_id, m.conv_id, m.id, m.conv_seq FROM chat_msg m "
                           "LEFT JOIN chat_turn t ON t.id = m.turn_id "
+                          "LEFT JOIN chat_bot b ON b.id = COALESCE(NULLIF(t.bot_id, 0), "
+                          "  m.sender_bot_id) "
                           "WHERE m.status = 'streaming' "
                           "  AND (t.exec_device_id=?1 OR t.exec_device_id='' OR "
-                          "       t.exec_device_id='local' OR t.id IS NULL) "
+                          "       t.exec_device_id='local' OR b.exec_device_id=?1 OR "
+                          "       b.exec_device_id='' OR b.exec_device_id='local' OR "
+                          "       t.id IS NULL) "
                           "ORDER BY m.id ASC LIMIT 64;",
                           &pstStmt))
   {
@@ -1136,13 +1180,15 @@ static void bf_smsg__discard_done(dm_in int iRc, dm_io void *pvUser)
     if (DM_TRUE == pstJ->bEmitSegmentReset)
     {
       char acReset[512];
-      (void)snprintf(acReset, sizeof(acReset),
-                     "{\"kind\":\"turn_segment_reset\",\"conv_id\":%lld,\"bot_id\":%lld,"
-                     "\"turn_id\":%lld,\"turn_uid\":\"%s\",\"flushed_msg_id\":%lld,"
-                     "\"flushed_kind\":\"empty_discarded\",\"next_msg_id\":0,\"next_conv_seq\":0}",
-                     (long long)pstJ->i64ConvID, (long long)pstJ->i64BotID,
-                     (long long)pstJ->i64TurnID, pstJ->acTurnUid, (long long)pstJ->i64DeletedID);
-      bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn.segment_reset", acReset);
+      (void)snprintf(
+          acReset, sizeof(acReset),
+          "{\"event\":\"turn_snapshot\",\"reason\":\"segment_reset\",\"phase\":\"thinking\","
+          "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"turn_uid\":\"%s\","
+          "\"flushed_msg_id\":%lld,\"flushed_kind\":\"empty_discarded\",\"next_msg_id\":0,"
+          "\"next_conv_seq\":0,\"server_now_ms\":%lld}",
+          (long long)pstJ->i64ConvID, (long long)pstJ->i64BotID, (long long)pstJ->i64TurnID,
+          pstJ->acTurnUid, (long long)pstJ->i64DeletedID, (long long)bf_now_utc_ms());
+      bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn_snapshot", acReset);
     }
   }
   dm_free_tag(pstJ);

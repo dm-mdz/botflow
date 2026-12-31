@@ -2,7 +2,7 @@
  ******************************************************************************
  * @file    bf_rpc_dispatch_tool_cluster.c
  * @brief   L4 Local RPC 工作区工具（B4）与跨设备集群/切机（B5）分发器。
- *          全部 B4 *_db 接口经 dm_db_submit 投递至后台唯一 DB 线程，主线程 0 阻塞。
+ *          全部 B4 异步 DB 作业委托 biz/tool 执行，主线程 0 阻塞。
  ******************************************************************************
  */
 
@@ -12,6 +12,7 @@
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/tool/bf_biz_tool.h"
 #include "svc/blob/bf_svc_blob.h"
+#include "svc/sched/bf_svc_sched.h"
 #include "svc/sec/bf_svc_sec.h"
 #include "svc/sync/bf_svc_sync.h"
 #include "svc/usage/bf_svc_usage_ext.h"
@@ -91,213 +92,150 @@ static int bf__tc_b64_decode(dm_in const char *pcIn, dm_in size_t uInLen, dm_out
 }
 
 /* ========================================================================== */
-/* B4 DB 任务统一异步提交包装（后台 DB 线程执行 *_db，主线程拼回执）           */
+/* B4 DB 任务统一异步提交包装（委托 biz/tool/bf_biz_tool_file.c 执行，L3 零 DB） */
 /* ========================================================================== */
 
-typedef struct bf__tool_db_job
+typedef struct bf__tool_db_rpc_ctx
 {
   uint32 u32LinkID;
   bf_api_rpc_done_cb pfDone;
   void *pvUser;
-  int iRc;
-  int64 i64ID;
-  int64 i64ProjID;
-  int64 i64BotID;
-  int64 i64ConvID;
-  int64 i64TurnID;
-  int32 i32Int1;
-  int32 i32Int2;
-  uint32 u32Limit;
-  bool_t bFlag1;
-  bool_t bFlag2;
-  char acStr1[512];
-  char acStr2[512];
-  char acStr3[128];
-  char acStr4[128];
-  int64 *pi64Ids;
-  uint32 u32IdCount;
-  /* 输出暂存 */
-  int64 i64OutID;
-  bf_tool_attach_policy_st stPolOut;
-  bf_tool_cleanup_res_st stCleanOut;
-  uint32 u32CountOut;
-  bf_tool_acl_rule_st astAclOut[BF_BROWSER_ACL_MAX];
-  bf_tool_review_item_st astRevOut[64];
-  bf_tool_attach_item_st astAttOut[64];
-  bf_tool_cu_audit_item_st *pastAudOut;
-  uint32 u32AudCap;
-} bf__tool_db_job_st;
+  bf_tool_db_job_st stJob;
+} bf__tool_db_rpc_ctx_st;
 
-static void bf__tool_db_job_free(dm_io bf__tool_db_job_st *pstJ)
+static void bf__tool_db_rpc_ctx_free(dm_io bf__tool_db_rpc_ctx_st *pstC)
 {
-  if (NULL == pstJ)
+  if (NULL == pstC)
   {
     return;
   }
-  if (NULL != pstJ->pi64Ids)
+  if (NULL != pstC->stJob.pi64Ids)
   {
-    dm_free_tag(pstJ->pi64Ids);
-    pstJ->pi64Ids = NULL;
+    dm_free_tag(pstC->stJob.pi64Ids);
+    pstC->stJob.pi64Ids = NULL;
   }
-  if (NULL != pstJ->pastAudOut)
+  if (NULL != pstC->stJob.pastAudOut)
   {
-    dm_free_tag(pstJ->pastAudOut);
-    pstJ->pastAudOut = NULL;
+    dm_free_tag(pstC->stJob.pastAudOut);
+    pstC->stJob.pastAudOut = NULL;
   }
-  dm_free_tag(pstJ);
+  dm_free_tag(pstC);
 }
 
-static int bf__tool_db_run_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+static bf_tool_db_op_et bf__rpc_link_to_tool_db_op(dm_in uint32 u32LinkID)
 {
-  bf__tool_db_job_st *pstJ = (bf__tool_db_job_st *)pvUser;
-  if ((NULL == pstDb) || (NULL == pstJ))
-  {
-    return DM_INVALID;
-  }
-  switch (pstJ->u32LinkID)
+  switch (u32LinkID)
   {
   case BF_RPC_TOOL_BROWSER_ACL_SET:
-    if (pstJ->i64ID > 0)
-    {
-      pstJ->iRc = bf_biz_tool_browser_acl_update_db(pstDb, pstJ->i64ID, pstJ->i64ProjID,
-                                                    pstJ->acStr1, pstJ->acStr2, pstJ->bFlag1);
-      pstJ->i64OutID = pstJ->i64ID;
-    }
-    else
-    {
-      pstJ->iRc = bf_biz_tool_browser_acl_set_db(pstDb, pstJ->i64ProjID, pstJ->acStr1, pstJ->acStr2,
-                                                 pstJ->bFlag1, &pstJ->i64OutID);
-    }
-    if (DM_OK == pstJ->iRc)
-    {
-      (void)bf_biz_tool_browser_acl_list_db(pstDb, pstJ->i64ProjID, pstJ->astAclOut,
-                                            BF_BROWSER_ACL_MAX, &pstJ->u32CountOut);
-    }
-    break;
+    return BF_TOOL_DB_OP_BROWSER_ACL_SET;
   case BF_RPC_TOOL_BROWSER_ACL_DELETE:
-    pstJ->iRc = bf_biz_tool_browser_acl_delete_db(pstDb, pstJ->i64ID, pstJ->i64ProjID);
-    pstJ->i64OutID = pstJ->i64ID;
-    if (DM_OK == pstJ->iRc)
-    {
-      (void)bf_biz_tool_browser_acl_list_db(pstDb, pstJ->i64ProjID, pstJ->astAclOut,
-                                            BF_BROWSER_ACL_MAX, &pstJ->u32CountOut);
-    }
-    break;
+    return BF_TOOL_DB_OP_BROWSER_ACL_DELETE;
   case BF_RPC_TOOL_BROWSER_ACL_LIST:
-    pstJ->iRc = bf_biz_tool_browser_acl_list_db(pstDb, pstJ->i64ProjID, pstJ->astAclOut,
-                                                BF_BROWSER_ACL_MAX, &pstJ->u32CountOut);
-    break;
+    return BF_TOOL_DB_OP_BROWSER_ACL_LIST;
   case BF_RPC_TOOL_CU_ACTION:
-  {
-    bf_tool_cua_action_req_st stReq;
-    memset(&stReq, 0, sizeof(stReq));
-    stReq.i64ProjID = pstJ->i64ProjID;
-    stReq.i64BotID = pstJ->i64BotID;
-    stReq.i64TurnID = pstJ->i64TurnID;
-    stReq.pcAction = pstJ->acStr1;
-    stReq.pcTargetDesc = pstJ->acStr2;
-    stReq.pcChannelKind = ('\0' != pstJ->acStr3[0]) ? pstJ->acStr3 : "local";
-    stReq.i32X = pstJ->i32Int1;
-    stReq.i32Y = pstJ->i32Int2;
-    stReq.i64HumanIdleMs = -1;
-    pstJ->iRc = bf_biz_tool_cua_action_db(pstDb, &stReq, &pstJ->i64OutID);
-    break;
-  }
+    return BF_TOOL_DB_OP_CU_ACTION;
   case BF_RPC_TOOL_CU_AUDIT_LIST:
-    pstJ->iRc =
-        bf_biz_tool_cua_audit_list_db(pstDb, pstJ->i64ProjID, pstJ->u32Limit, pstJ->pastAudOut,
-                                      pstJ->u32AudCap, &pstJ->u32CountOut);
-    break;
+    return BF_TOOL_DB_OP_CU_AUDIT_LIST;
   case BF_RPC_TOOL_GIT_REVIEW_ADD:
-  {
-    bf_tool_review_add_st stReq;
-    memset(&stReq, 0, sizeof(stReq));
-    stReq.i64ProjID = pstJ->i64ProjID;
-    stReq.pcFilePath = pstJ->acStr1;
-    stReq.i32LineNo = pstJ->i32Int1;
-    stReq.pcBody = pstJ->acStr2;
-    pstJ->iRc = bf_biz_tool_git_review_add_db(pstDb, &stReq, &pstJ->i64OutID);
-    break;
-  }
+    return BF_TOOL_DB_OP_GIT_REVIEW_ADD;
   case BF_RPC_TOOL_GIT_REVIEW_LIST:
-    pstJ->iRc = bf_biz_tool_git_review_list_db(pstDb, pstJ->i64ProjID,
-                                               ('\0' != pstJ->acStr1[0]) ? pstJ->acStr1 : NULL,
-                                               pstJ->astRevOut, 64u, &pstJ->u32CountOut);
-    break;
+    return BF_TOOL_DB_OP_GIT_REVIEW_LIST;
   case BF_RPC_TOOL_GIT_REVIEW_RESOLVE:
-    pstJ->iRc = bf_biz_tool_git_review_resolve_db(pstDb, pstJ->i64ID, pstJ->acStr1);
-    break;
+    return BF_TOOL_DB_OP_GIT_REVIEW_RESOLVE;
   case BF_RPC_TOOL_FILE_ATTACH_ADD:
-  {
-    bf_tool_attach_add_st stReq;
-    memset(&stReq, 0, sizeof(stReq));
-    stReq.i64ProjID = pstJ->i64ProjID;
-    stReq.i64BotID = pstJ->i64BotID;
-    stReq.i64ConvID = pstJ->i64ConvID;
-    stReq.pcFilePath = pstJ->acStr2;
-    stReq.pcMimeType = ('\0' != pstJ->acStr3[0]) ? pstJ->acStr3 : "application/octet-stream";
-    stReq.pcStorageMode = ('\0' != pstJ->acStr4[0]) ? pstJ->acStr4 : "ref";
-    pstJ->iRc = bf_biz_tool_attach_add_db(pstDb, pstJ->acStr1, &stReq, &pstJ->i64OutID);
-    break;
-  }
+    return BF_TOOL_DB_OP_FILE_ATTACH_ADD;
   case BF_RPC_TOOL_FILE_ATTACH_LIST:
-    pstJ->iRc = bf_biz_tool_attach_list_db(pstDb, pstJ->i64ProjID, pstJ->i64BotID, pstJ->astAttOut,
-                                           64u, &pstJ->u32CountOut);
-    break;
+    return BF_TOOL_DB_OP_FILE_ATTACH_LIST;
   case BF_RPC_TOOL_ATTACHMENT_POLICY_SET:
-    pstJ->iRc =
-        bf_biz_tool_attach_policy_set_db(pstDb, pstJ->i32Int1, &pstJ->stPolOut.i64UpdatedMs);
-    pstJ->stPolOut.i32RetentionDays = pstJ->i32Int1;
-    break;
+    return BF_TOOL_DB_OP_ATTACH_POLICY_SET;
   case BF_RPC_TOOL_ATTACHMENT_POLICY_GET:
-    pstJ->iRc = bf_biz_tool_attach_policy_get_db(pstDb, &pstJ->stPolOut);
-    break;
+    return BF_TOOL_DB_OP_ATTACH_POLICY_GET;
   case BF_RPC_TOOL_ATTACHMENT_CLEANUP:
-  {
-    bf_tool_cleanup_req_st stReq;
-    memset(&stReq, 0, sizeof(stReq));
-    stReq.i64ProjID = pstJ->i64ProjID;
-    stReq.pi64Ids = (pstJ->u32IdCount > 0u) ? pstJ->pi64Ids : NULL;
-    stReq.u32IdCount = pstJ->u32IdCount;
-    stReq.bClearAll = pstJ->bFlag1;
-    stReq.bDryRun = pstJ->bFlag2;
-    stReq.i32Days = pstJ->i32Int1;
-    pstJ->iRc = bf_biz_tool_attach_cleanup_db(pstDb, pstJ->acStr1, &stReq, &pstJ->stCleanOut);
-    break;
-  }
+    return BF_TOOL_DB_OP_ATTACH_CLEANUP;
   default:
-    pstJ->iRc = DM_LINK_ERR_NOT_FOUND;
-    break;
+    return (bf_tool_db_op_et)0;
   }
-  return pstJ->iRc;
 }
 
-static void bf__tool_db_done(dm_in int iRc, dm_io void *pvUser)
+static void bf__tool_append_attach_list(dm_io bf_jbuf_st *pstB,
+                                        dm_in const bf_tool_attach_item_st *pastAtt,
+                                        dm_in uint32 u32Count)
 {
-  bf__tool_db_job_st *pstJ = (bf__tool_db_job_st *)pvUser;
+  uint32 u32I = 0u;
+  int64 i64Now = bf_now_utc_ms();
+
+  bf__jbuf_append(pstB, "{\"items\":[");
+  for (u32I = 0u; u32I < u32Count; u32I++)
+  {
+    const char *pcFp = pastAtt[u32I].acFilePath;
+    const char *pcSlash = strrchr(pcFp, '/');
+    const char *pcSlash2 = strrchr(pcFp, '\\');
+    const char *pcName = pcFp;
+    bf_tool_preview_token_st stTok;
+    bf_tool_media_meta_st stMeta;
+    bool_t bLocal = DM_FALSE;
+
+    if ((NULL != pcSlash2) && ((NULL == pcSlash) || (pcSlash2 > pcSlash)))
+      pcSlash = pcSlash2;
+    if ((NULL != pcSlash) && ('\0' != pcSlash[1]))
+      pcName = pcSlash + 1;
+    memset(&stTok, 0, sizeof(stTok));
+    bLocal =
+        (DM_OK == bf_biz_tool_file_preview_token_issue_registered(&pastAtt[u32I], i64Now, &stTok))
+            ? DM_TRUE
+            : DM_FALSE;
+    bf_biz_tool_fill_media_meta(pcFp, pastAtt[u32I].acMimeType,
+                                (DM_TRUE == bLocal) ? stTok.acToken : NULL,
+                                g_stLocalRpc.acLocalDeviceID, NULL, bLocal, &stMeta);
+    if (u32I > 0u)
+      bf__jbuf_append_n(pstB, ",", 1u);
+    bf__jbuf_append(pstB, "{");
+    bf__jbuf_kv_i64(pstB, DM_FALSE, "id", pastAtt[u32I].i64ID);
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "proj_id", pastAtt[u32I].i64ProjID);
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "bot_id", pastAtt[u32I].i64BotID);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "file_path", pcFp);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "name", pcName);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "mime_type", stMeta.acMimeType);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "file_ext", stMeta.acFileExt);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "preview_url", stMeta.acPreviewUrl);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "thumb_url", stMeta.acThumbUrl);
+    bf__jbuf_kv_bool(pstB, DM_TRUE, "is_local", stMeta.bIsLocal);
+    bf__jbuf_kv_bool(pstB, DM_TRUE, "can_inline_preview", stMeta.bCanInlinePreview);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "source_device_id", stMeta.acSourceDeviceID);
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "size_bytes", pastAtt[u32I].i64SizeBytes);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "sha256", pastAtt[u32I].acSha256);
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "created_ms", pastAtt[u32I].i64CreatedMs);
+    bf__jbuf_append(pstB, "}");
+  }
+  bf__jbuf_append(pstB, "]}");
+}
+
+static void bf__tool_db_done(dm_in int iRc, dm_io bf_tool_db_job_st *pstJ, dm_io void *pvUser)
+{
+  bf__tool_db_rpc_ctx_st *pstC = (bf__tool_db_rpc_ctx_st *)pvUser;
   bf_jbuf_st stB;
   uint32 u32I = 0u;
   int iFinal = DM_OK;
 
-  if (NULL == pstJ)
+  if ((NULL == pstC) || (NULL == pstJ))
   {
     return;
   }
   iFinal = (DM_OK != iRc) ? iRc : pstJ->iRc;
   if (DM_OK != iFinal)
   {
-    bf__rpc_emit_err(pstJ->pfDone, pstJ->pvUser, iFinal, NULL);
-    bf__tool_db_job_free(pstJ);
+    bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, iFinal, NULL);
+    bf__tool_db_rpc_ctx_free(pstC);
     return;
   }
 
   bf__jbuf_init(&stB, 512u);
-  switch (pstJ->u32LinkID)
+  switch (pstC->u32LinkID)
   {
   case BF_RPC_TOOL_BROWSER_ACL_SET:
   case BF_RPC_TOOL_GIT_REVIEW_ADD:
   case BF_RPC_TOOL_FILE_ATTACH_ADD:
-    if (BF_RPC_TOOL_BROWSER_ACL_SET == pstJ->u32LinkID)
+    if (BF_RPC_TOOL_BROWSER_ACL_SET == pstC->u32LinkID)
     {
       bf__rpc_browser_acl_sync_push(pstJ->i64ProjID, pstJ->astAclOut, pstJ->u32CountOut);
     }
@@ -365,38 +303,7 @@ static void bf__tool_db_done(dm_in int iRc, dm_io void *pvUser)
     bf__jbuf_append(&stB, "]}");
     break;
   case BF_RPC_TOOL_FILE_ATTACH_LIST:
-    bf__jbuf_append(&stB, "{\"items\":[");
-    for (u32I = 0u; u32I < pstJ->u32CountOut; u32I++)
-    {
-      const char *pcFp = pstJ->astAttOut[u32I].acFilePath;
-      const char *pcSlash = strrchr(pcFp, '/');
-      const char *pcSlash2 = strrchr(pcFp, '\\');
-      const char *pcName = pcFp;
-      if ((NULL != pcSlash2) && ((NULL == pcSlash) || (pcSlash2 > pcSlash)))
-      {
-        pcSlash = pcSlash2;
-      }
-      if ((NULL != pcSlash) && ('\0' != pcSlash[1]))
-      {
-        pcName = pcSlash + 1;
-      }
-      if (u32I > 0u)
-      {
-        bf__jbuf_append_n(&stB, ",", 1u);
-      }
-      bf__jbuf_append(&stB, "{");
-      bf__jbuf_kv_i64(&stB, DM_FALSE, "id", pstJ->astAttOut[u32I].i64ID);
-      bf__jbuf_kv_i64(&stB, DM_TRUE, "proj_id", pstJ->astAttOut[u32I].i64ProjID);
-      bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", pstJ->astAttOut[u32I].i64BotID);
-      bf__jbuf_kv_str(&stB, DM_TRUE, "file_path", pcFp);
-      bf__jbuf_kv_str(&stB, DM_TRUE, "name", pcName);
-      bf__jbuf_kv_str(&stB, DM_TRUE, "mime_type", pstJ->astAttOut[u32I].acMimeType);
-      bf__jbuf_kv_i64(&stB, DM_TRUE, "size_bytes", pstJ->astAttOut[u32I].i64SizeBytes);
-      bf__jbuf_kv_str(&stB, DM_TRUE, "sha256", pstJ->astAttOut[u32I].acSha256);
-      bf__jbuf_kv_i64(&stB, DM_TRUE, "created_ms", pstJ->astAttOut[u32I].i64CreatedMs);
-      bf__jbuf_append(&stB, "}");
-    }
-    bf__jbuf_append(&stB, "]}");
+    bf__tool_append_attach_list(&stB, pstJ->astAttOut, pstJ->u32CountOut);
     break;
   case BF_RPC_TOOL_ATTACHMENT_POLICY_SET:
   case BF_RPC_TOOL_ATTACHMENT_POLICY_GET:
@@ -416,8 +323,8 @@ static void bf__tool_db_done(dm_in int iRc, dm_io void *pvUser)
     break;
   }
 
-  bf__rpc_emit_jbuf(pstJ->pfDone, pstJ->pvUser, DM_OK, &stB);
-  bf__tool_db_job_free(pstJ);
+  bf__rpc_emit_jbuf(pstC->pfDone, pstC->pvUser, DM_OK, &stB);
+  bf__tool_db_rpc_ctx_free(pstC);
 }
 
 /* ========================================================================== */
@@ -908,6 +815,12 @@ static int bf__rpc_tool_handle_browser_cu(dm_in uint32 u32Role, dm_in uint32 u32
     bf__jbuf_kv_str(&stB, DM_TRUE, "holder_dev", stL.acHolderDev);
     bf__jbuf_kv_i64(&stB, DM_TRUE, "expire_ms", stL.i64ExpireMs);
     bf__jbuf_kv_bool(&stB, DM_TRUE, "takeover_paused", stL.bTakeoverPaused);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "control_mode", stL.acControlMode);
+    bf__jbuf_kv_str(&stB, DM_TRUE, "cua_border_state", stL.acBorderState);
+    bf__jbuf_kv_u64(&stB, DM_TRUE, "preempt_count", (uint64)stL.u32PreemptCount);
+    bf__jbuf_kv_u64(&stB, DM_TRUE, "retry_base_sec", (uint64)stL.u32RetryBaseSec);
+    bf__jbuf_kv_i64(&stB, DM_TRUE, "next_retry_at_ms", stL.i64NextRetryAtMs);
+    bf__jbuf_kv_bool(&stB, DM_TRUE, "auto_exited", stL.bAutoExited);
     bf__jbuf_append(&stB, "}");
     bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
     return DM_OK;
@@ -923,6 +836,7 @@ static int bf__rpc_tool_handle_browser_cu(dm_in uint32 u32Role, dm_in uint32 u32
     bf__jbuf_kv_bool(&stB, DM_TRUE, "cua_held", stS.bCuaHeld);
     bf__jbuf_kv_u64(&stB, DM_TRUE, "cua_dropped_frames", bf__rpc_peer_stream_cua_dropped_count());
     bf__jbuf_kv_i64(&stB, DM_TRUE, "retention_days", (int64)stS.i32RetentionDays);
+    bf__rpc_append_display_session_json(&stB);
     bf__jbuf_append(&stB, "}");
     bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
     return DM_OK;
@@ -930,9 +844,10 @@ static int bf__rpc_tool_handle_browser_cu(dm_in uint32 u32Role, dm_in uint32 u32
 }
 
 static int bf__rpc_tool_parse_cleanup_ids(dm_in const dm_json_val_t *pstRoot,
-                                          dm_io bf__tool_db_job_st *pstJ,
+                                          dm_io bf__tool_db_rpc_ctx_st *pstC,
                                           dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
 {
+  bf_tool_db_job_st *pstJ = &pstC->stJob;
   uint32 u32Idx = 0u;
   char acPtr[32];
 
@@ -947,7 +862,7 @@ static int bf__rpc_tool_parse_cleanup_ids(dm_in const dm_json_val_t *pstRoot,
   pstJ->pi64Ids = (int64 *)dm_calloc_tag(BF_ATTACH_CLEANUP_IDS_MAX, sizeof(int64), BF_RPC_MEM_TAG);
   if (NULL == pstJ->pi64Ids)
   {
-    bf__tool_db_job_free(pstJ);
+    bf__tool_db_rpc_ctx_free(pstC);
     bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
     return DM_ALLOC;
   }
@@ -963,7 +878,7 @@ static int bf__rpc_tool_parse_cleanup_ids(dm_in const dm_json_val_t *pstRoot,
   (void)snprintf(acPtr, sizeof(acPtr), "/ids/%u", (unsigned)BF_ATTACH_CLEANUP_IDS_MAX);
   if (DM_TRUE == bf__json_has_int(pstRoot, acPtr))
   {
-    bf__tool_db_job_free(pstJ);
+    bf__tool_db_rpc_ctx_free(pstC);
     bf__rpc_emit_err(pfDone, pvUser, DM_OVERFLOW, "ids array exceeds 512 limit");
     return DM_OVERFLOW;
   }
@@ -973,18 +888,27 @@ static int bf__rpc_tool_parse_cleanup_ids(dm_in const dm_json_val_t *pstRoot,
 static int bf__rpc_tool_db_submit(dm_in uint32 u32LinkID, dm_in const dm_json_val_t *pstRoot,
                                   dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
 {
-  bf__tool_db_job_st *pstJ = NULL;
+  bf__tool_db_rpc_ctx_st *pstC = NULL;
+  bf_tool_db_job_st *pstJ = NULL;
+  bf_tool_db_op_et eOp = bf__rpc_link_to_tool_db_op(u32LinkID);
   int iRc = DM_OK;
 
-  pstJ = (bf__tool_db_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), BF_RPC_MEM_TAG);
-  if (NULL == pstJ)
+  if (0 == (int)eOp)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_LINK_ERR_NOT_FOUND, NULL);
+    return DM_LINK_ERR_NOT_FOUND;
+  }
+  pstC = (bf__tool_db_rpc_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), BF_RPC_MEM_TAG);
+  if (NULL == pstC)
   {
     bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
     return DM_ALLOC;
   }
-  pstJ->u32LinkID = u32LinkID;
-  pstJ->pfDone = pfDone;
-  pstJ->pvUser = pvUser;
+  pstC->u32LinkID = u32LinkID;
+  pstC->pfDone = pfDone;
+  pstC->pvUser = pvUser;
+  pstJ = &pstC->stJob;
+  pstJ->eOp = eOp;
   pstJ->i64ID = dm_json_int(pstRoot, "/id", 0);
   pstJ->i64ProjID = dm_json_int(pstRoot, "/proj_id", 0);
   pstJ->i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
@@ -1030,23 +954,23 @@ static int bf__rpc_tool_db_submit(dm_in uint32 u32LinkID, dm_in const dm_json_va
         pstJ->u32AudCap, sizeof(*pstJ->pastAudOut), BF_RPC_MEM_TAG);
     if (NULL == pstJ->pastAudOut)
     {
-      bf__tool_db_job_free(pstJ);
+      bf__tool_db_rpc_ctx_free(pstC);
       bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
       return DM_ALLOC;
     }
   }
   else if (BF_RPC_TOOL_ATTACHMENT_CLEANUP == u32LinkID)
   {
-    iRc = bf__rpc_tool_parse_cleanup_ids(pstRoot, pstJ, pfDone, pvUser);
+    iRc = bf__rpc_tool_parse_cleanup_ids(pstRoot, pstC, pfDone, pvUser);
     if (DM_OK != iRc)
     {
       return iRc;
     }
   }
-  iRc = dm_db_submit(bf__tool_db_run_job, bf__tool_db_done, pstJ);
+  iRc = bf_biz_tool_run_db_async(pstJ, bf__tool_db_done, pstC);
   if (DM_OK != iRc)
   {
-    bf__tool_db_job_free(pstJ);
+    bf__tool_db_rpc_ctx_free(pstC);
     bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
   }
   return iRc;
@@ -1067,6 +991,10 @@ static int bf__rpc_handle_tool(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
     return bf__rpc_tool_handle_term(u32Role, u32LinkID, pstRoot, pfDone, pvUser);
   case BF_RPC_TOOL_BROWSER_CDP:
     return bf__rpc_handle_tool_browser_cdp(u32Role, pcReqJson, uReqLen, pstRoot, pfDone, pvUser);
+  case BF_RPC_TOOL_BROWSER_ACT:
+    return bf__rpc_handle_tool_browser_act(u32Role, pcReqJson, uReqLen, pstRoot, pfDone, pvUser);
+  case BF_RPC_TOOL_BROWSER_TAKEOVER_RESOLVE:
+    return bf__rpc_handle_tool_browser_takeover_resolve(pstRoot, pfDone, pvUser);
   case BF_RPC_TOOL_BROWSER_EXTRACT:
   case BF_RPC_TOOL_BROWSER_LOCK:
   case BF_RPC_TOOL_TAKEOVER_REQUEST:
@@ -1122,7 +1050,7 @@ int bf__rpc_dispatch_tool_cluster(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_
                                                      pvUser, &iRc);
     }
     if ((DM_FALSE == bProxied) && (BF_RPC_TOOL_FILE_PREVIEW_TOKEN == u32LinkID) &&
-        (0u == (u32Role & DM_ROLE_PEER)))
+        (0u == (u32Role & DM_ROLE_PEER)) && (DM_FALSE == bf__rpc_lb_proxy_is_loopback_req(pstRoot)))
     {
       bProxied = bf__rpc_try_proxy_tool_preview_token(u32Role, pcReqJson, uReqLen, pstRoot, pfDone,
                                                       pvUser, &iRc);
@@ -1183,8 +1111,8 @@ typedef struct bf__rpc_prev_waiter
   bool_t bUsed, bStage2;
   uint32 u32Gen, u32MaxUses;
   int64 i64StartMonoMs, i64ProjID, i64TtlMs, i64SizeBytes;
+  uint64 u64DeadlineMonoMs;
   char acTargetDev[64], acSha256[65], acMime[96], acName[160];
-  dm_timer_st *pstTimer;
   bf_api_rpc_done_cb pfDone;
   void *pvUser;
 } bf__rpc_prev_waiter_st;
@@ -1195,26 +1123,34 @@ typedef struct bf__rpc_prev_stage_cb
 } bf__rpc_prev_stage_cb_st;
 
 static bf__rpc_prev_waiter_st g_astPrevW[BF_RPC_PREV_WAIT_MAX];
+static bf_sched_deadline_st g_stPrevDl;
 static uint32 g_u32PrevWGen = 1u;
 
-static void bf__prev_w_timer_close_cb(dm_io dm_handle_st *pstH)
+static void bf__prev_dl_rearm(void)
 {
-  dm_free_tag(pstH);
+  uint32 u32I = 0u;
+  bool_t bHasWork = DM_FALSE;
+  uint64 u64MinDl = 0u;
+  for (u32I = 0u; u32I < BF_RPC_PREV_WAIT_MAX; u32I++)
+  {
+    const bf__rpc_prev_waiter_st *pstW = &g_astPrevW[u32I];
+    if ((DM_FALSE == pstW->bUsed) || (0u == pstW->u64DeadlineMonoMs))
+      continue;
+    if ((DM_FALSE == bHasWork) || ((int64)(pstW->u64DeadlineMonoMs - u64MinDl) < 0))
+    {
+      u64MinDl = pstW->u64DeadlineMonoMs;
+      bHasWork = DM_TRUE;
+    }
+  }
+  bf_sched_deadline_rearm(&g_stPrevDl, bHasWork, u64MinDl);
 }
 
 static void bf__prev_w_clear(dm_io bf__rpc_prev_waiter_st *pstW)
 {
   uint32 u32NextGen = ++g_u32PrevWGen;
-  if (NULL != pstW->pstTimer)
-  {
-    dm_timer_st *pstT = pstW->pstTimer;
-    pstW->pstTimer = NULL;
-    pstT->data = NULL;
-    (void)dm_timer_stop(pstT);
-    dm_close((dm_handle_st *)pstT, bf__prev_w_timer_close_cb);
-  }
   memset(pstW, 0, sizeof(*pstW));
   pstW->u32Gen = u32NextGen;
+  bf__prev_dl_rearm();
 }
 
 static void bf__prev_w_fail(dm_io bf__rpc_prev_waiter_st *pstW, dm_in int iRc,
@@ -1236,11 +1172,60 @@ static void bf__prev_w_complete(dm_io bf__rpc_prev_waiter_st *pstW, dm_in const 
                                stSnap.u32MaxUses, stSnap.pfDone, stSnap.pvUser);
 }
 
-static void bf__prev_w_on_timeout(dm_io dm_timer_st *pstT)
+static void bf__prev_on_dl_due(dm_io void *pvUser)
 {
-  bf__rpc_prev_waiter_st *pstW = (bf__rpc_prev_waiter_st *)pstT->data;
-  if ((NULL != pstW) && (DM_TRUE == pstW->bUsed) && (pstW->pstTimer == pstT))
-    bf__prev_w_fail(pstW, DM_TIMEOUT, "remote preview blob transfer timed out");
+  uint32 u32I = 0u;
+  uint64 u64Now = (uint64)bf_now_mono_ms();
+  (void)pvUser;
+  for (u32I = 0u; u32I < BF_RPC_PREV_WAIT_MAX; u32I++)
+  {
+    bf__rpc_prev_waiter_st *pstW = &g_astPrevW[u32I];
+    if ((DM_FALSE == pstW->bUsed) || (0u == pstW->u64DeadlineMonoMs))
+      continue;
+    if ((int64)(u64Now - pstW->u64DeadlineMonoMs) >= 0)
+      bf__prev_w_fail(pstW, DM_TIMEOUT, "remote preview blob transfer timed out");
+  }
+  bf__prev_dl_rearm();
+}
+
+static void bf__prev_sanitize_detail(dm_in const char *pcIn, dm_out char *pcOut, dm_in size_t uCap)
+{
+  size_t uI = 0u, uO = 0u;
+  if ((NULL == pcOut) || (0u == uCap))
+    return;
+  for (uI = 0u; (NULL != pcIn) && ('\0' != pcIn[uI]) && ((uO + 1u) < uCap); uI++)
+    pcOut[uO++] =
+        (((unsigned char)pcIn[uI] < 0x20u) || (0x7Fu == (unsigned char)pcIn[uI])) ? ' ' : pcIn[uI];
+  while ((uO > 0u) && (' ' == pcOut[uO - 1u]))
+    uO--;
+  pcOut[uO] = '\0';
+}
+
+static int bf__prev_extract_peer_err(dm_in int iRc, dm_in const dm_json_val_t *pstR,
+                                     dm_out char *pcMsgOut, dm_in size_t uMsgCap)
+{
+  int iErrRc = (DM_OK != iRc) ? iRc : DM_FAILD;
+  char acName[64] = {0}, acDetail[161] = {0};
+  if (NULL != pstR)
+  {
+    int64 i64Code = dm_json_int(pstR, "/error/code", 0);
+    const char *pcMsg = dm_json_str(pstR, "/error/message", "");
+    if ('\0' == pcMsg[0])
+      pcMsg = dm_json_str(pstR, "/message", "");
+    if ((0 != i64Code) && (i64Code >= -2147483647LL) && (i64Code <= 2147483647LL))
+      iErrRc = (int)i64Code;
+    bf__prev_sanitize_detail(dm_json_str(pstR, "/error/name", ""), acName, sizeof(acName));
+    bf__prev_sanitize_detail(pcMsg, acDetail, sizeof(acDetail));
+  }
+  if (('\0' != acName[0]) && ('\0' != acDetail[0]) && (0 != strcmp(acName, acDetail)))
+    (void)snprintf(pcMsgOut, uMsgCap, "remote peer preview stage failed (%s: %s)", acName,
+                   acDetail);
+  else
+    (void)snprintf(pcMsgOut, uMsgCap, "remote peer preview stage failed (%s)",
+                   ('\0' != acDetail[0]) ? acDetail
+                   : ('\0' != acName[0]) ? acName
+                                         : bf_errno_name(iErrRc));
+  return iErrRc;
 }
 
 static void bf__prev_w_on_stage_resp(dm_in int iRc, dm_in const char *pcRespJson,
@@ -1251,7 +1236,7 @@ static void bf__prev_w_on_stage_resp(dm_in int iRc, dm_in const char *pcRespJson
   dm_json_doc_t *pstDoc = NULL;
   const dm_json_val_t *pstR = NULL;
   const char *pcSha = NULL;
-  char acCasPath[1024], acPull[192];
+  char acCasPath[1024], acPull[192], acErrMsg[256];
   dm_fs_st stFs;
   int64 i64Elapsed = 0;
   uint32 u32RemMs = 0u, u32I = 0u;
@@ -1267,19 +1252,33 @@ static void bf__prev_w_on_stage_resp(dm_in int iRc, dm_in const char *pcRespJson
     return;
   }
   dm_free_tag(pstCb);
+  if ((NULL != pcRespJson) && (uRespLen > 0u))
+  {
+    pstDoc = dm_json_read(pcRespJson, uRespLen, 16384u, NULL);
+    pstR = (NULL != pstDoc) ? dm_json_doc_root(pstDoc) : NULL;
+  }
   if ((DM_OK != iRc) || (NULL == pcRespJson) || (0u == uRespLen))
   {
-    bf__prev_w_fail(pstW, (DM_OK != iRc) ? iRc : DM_FAILD, "remote peer preview stage failed");
+    int iErrRc = bf__prev_extract_peer_err(iRc, pstR, acErrMsg, sizeof(acErrMsg));
+    dm_json_doc_free(pstDoc);
+    bf__prev_w_fail(pstW, iErrRc, acErrMsg);
     return;
   }
-  pstDoc = dm_json_read(pcRespJson, uRespLen, 16384u, NULL);
-  pstR = (NULL != pstDoc) ? dm_json_doc_root(pstDoc) : NULL;
   pcSha = (NULL != pstR) ? dm_json_str(pstR, "/sha256", "") : "";
   if ((NULL == pstDoc) || (64u != strlen(pcSha)))
   {
+    bool_t bHasErr = ((NULL != pstR) && ((0 != dm_json_int(pstR, "/error/code", 0)) ||
+                                         ('\0' != dm_json_str(pstR, "/error/message", "")[0]) ||
+                                         ('\0' != dm_json_str(pstR, "/error/name", "")[0]) ||
+                                         ('\0' != dm_json_str(pstR, "/message", "")[0])))
+                         ? DM_TRUE
+                         : DM_FALSE;
+    int iErrRc = (DM_TRUE == bHasErr)
+                     ? bf__prev_extract_peer_err(DM_FAILD, pstR, acErrMsg, sizeof(acErrMsg))
+                     : ((NULL == pstDoc) ? DM_JSON_SYNTAX : DM_NOT_FOUND);
     dm_json_doc_free(pstDoc);
-    bf__prev_w_fail(pstW, (NULL == pstDoc) ? DM_JSON_SYNTAX : DM_NOT_FOUND,
-                    "peer preview stage missing sha256");
+    bf__prev_w_fail(pstW, iErrRc,
+                    (DM_TRUE == bHasErr) ? acErrMsg : "peer preview stage missing sha256");
     return;
   }
   bf_str_copy(pstW->acSha256, sizeof(pstW->acSha256), pcSha);
@@ -1318,17 +1317,10 @@ static void bf__prev_w_on_stage_resp(dm_in int iRc, dm_in const char *pcRespJson
         (0 == strcmp(g_astPrevW[u32I].acTargetDev, pstW->acTargetDev)))
       bPulling = DM_TRUE;
   pstW->bStage2 = DM_TRUE;
-  pstW->pstTimer = (dm_timer_st *)dm_calloc_tag(1u, sizeof(dm_timer_st), BF_RPC_MEM_TAG);
-  if ((NULL == pstW->pstTimer) || (0 != dm_timer_init(dm_default_loop(), pstW->pstTimer)))
-  {
-    dm_free_tag(pstW->pstTimer);
-    pstW->pstTimer = NULL;
-    bf__prev_w_fail(pstW, DM_ALLOC, "failed to arm preview waiter timer");
-    return;
-  }
-  pstW->pstTimer->data = pstW;
-  dm_unref((dm_handle_st *)pstW->pstTimer);
-  (void)dm_timer_start(pstW->pstTimer, bf__prev_w_on_timeout, (uint64)u32RemMs, 0u);
+  if ((NULL == g_stPrevDl.pfOnDue) || (DM_TRUE == g_stPrevDl.bStopping))
+    bf_sched_deadline_init(&g_stPrevDl, bf__prev_on_dl_due, NULL);
+  pstW->u64DeadlineMonoMs = (uint64)bf_now_mono_ms() + (uint64)u32RemMs;
+  bf__prev_dl_rearm();
   if (DM_FALSE == bPulling)
   {
     int iN = snprintf(acPull, sizeof(acPull), "{\"sha256\":\"%s\",\"req_id\":\"prev_%.12s\"}",
@@ -1423,6 +1415,7 @@ void bf__rpc_preview_proxy_on_peer_lost(dm_in const char *pcPeerID)
   uint32 u32I = 0u;
   if ((NULL == pcPeerID) || ('\0' == pcPeerID[0]))
     return;
+  bf__rpc_lb_proxy_on_peer_lost(pcPeerID);
   for (u32I = 0u; u32I < BF_RPC_PREV_WAIT_MAX; u32I++)
     if ((DM_TRUE == g_astPrevW[u32I].bUsed) &&
         (0 == strcmp(g_astPrevW[u32I].acTargetDev, pcPeerID)))
@@ -1430,10 +1423,20 @@ void bf__rpc_preview_proxy_on_peer_lost(dm_in const char *pcPeerID)
                       "remote preview peer disconnected");
 }
 
+static void bf__prev_abort_all(dm_in const char *pcReason)
+{
+  for (uint32 u32I = 0u; u32I < BF_RPC_PREV_WAIT_MAX; u32I++)
+    if (DM_TRUE == g_astPrevW[u32I].bUsed)
+      bf__prev_w_fail(&g_astPrevW[u32I], DM_CANCELLED, pcReason);
+}
+void bf__rpc_preview_proxy_reset_all(void)
+{
+  bf__rpc_lb_proxy_reset_all();
+  bf__prev_abort_all("account session reset");
+}
 void bf__rpc_preview_proxy_fini(void)
 {
-  uint32 u32I = 0u;
-  for (u32I = 0u; u32I < BF_RPC_PREV_WAIT_MAX; u32I++)
-    if (DM_TRUE == g_astPrevW[u32I].bUsed)
-      bf__prev_w_fail(&g_astPrevW[u32I], DM_CANCELLED, "local rpc shutdown");
+  bf__rpc_lb_proxy_fini();
+  bf__prev_abort_all("local rpc shutdown");
+  bf_sched_deadline_fini(&g_stPrevDl);
 }

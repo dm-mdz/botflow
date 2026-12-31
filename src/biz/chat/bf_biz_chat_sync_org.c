@@ -17,6 +17,7 @@
 
 #include <dm.h>
 #include <dm/json.h>
+#include <dm/sha256.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,12 @@ typedef struct chat_sync_bot_commit_ent
   uint32 u32VaultFillMask;
 } chat_sync_bot_commit_ent_st;
 
+typedef struct chat_sync_role_mcp_ent
+{
+  int64 i64ProjID;
+  int64 i64RoleID;
+} chat_sync_role_mcp_ent_st;
+
 typedef struct chat_sync_bot_commit_q
 {
   dm_mutex_t stMu;
@@ -46,6 +53,9 @@ typedef struct chat_sync_bot_commit_q
   uint32 u32Head;
   uint32 u32Count;
   chat_sync_bot_commit_ent_st astItems[BF_SYNC_BOT_COMMIT_Q_CAP];
+  uint32 u32RoleHead;
+  uint32 u32RoleCount;
+  chat_sync_role_mcp_ent_st astRoleItems[BF_SYNC_BOT_COMMIT_Q_CAP];
 } chat_sync_bot_commit_q_st;
 
 static chat_sync_bot_commit_q_st g_stBotSyncCommitQ;
@@ -157,6 +167,61 @@ static void chat_sync__bot_after_commit(dm_in uint32 u32Cnt, dm_io void *pvCtx)
   bf_chat__sync_after_commit(u32Cnt, pvCtx);
 }
 
+static void chat_sync__role_mcp_q_push(dm_in int64 i64ProjID, dm_in int64 i64RoleID)
+{
+  uint32 u32Tail = 0u;
+  if ((i64ProjID <= 0) || (i64RoleID <= 0))
+    return;
+  if (DM_TRUE == g_stBotSyncCommitQ.bMuInited)
+    dm_mutex_lock(&g_stBotSyncCommitQ.stMu);
+  if (g_stBotSyncCommitQ.u32RoleCount >= BF_SYNC_BOT_COMMIT_Q_CAP)
+  {
+    g_stBotSyncCommitQ.u32RoleHead =
+        (g_stBotSyncCommitQ.u32RoleHead + 1u) % BF_SYNC_BOT_COMMIT_Q_CAP;
+    g_stBotSyncCommitQ.u32RoleCount--;
+  }
+  u32Tail =
+      (g_stBotSyncCommitQ.u32RoleHead + g_stBotSyncCommitQ.u32RoleCount) % BF_SYNC_BOT_COMMIT_Q_CAP;
+  g_stBotSyncCommitQ.astRoleItems[u32Tail].i64ProjID = i64ProjID;
+  g_stBotSyncCommitQ.astRoleItems[u32Tail].i64RoleID = i64RoleID;
+  g_stBotSyncCommitQ.u32RoleCount++;
+  if (DM_TRUE == g_stBotSyncCommitQ.bMuInited)
+    dm_mutex_unlock(&g_stBotSyncCommitQ.stMu);
+}
+
+static bool_t chat_sync__role_mcp_q_pop(dm_out chat_sync_role_mcp_ent_st *pstOut)
+{
+  bool_t bGot = DM_FALSE;
+  if (DM_TRUE == g_stBotSyncCommitQ.bMuInited)
+    dm_mutex_lock(&g_stBotSyncCommitQ.stMu);
+  if (g_stBotSyncCommitQ.u32RoleCount > 0u)
+  {
+    *pstOut = g_stBotSyncCommitQ.astRoleItems[g_stBotSyncCommitQ.u32RoleHead];
+    g_stBotSyncCommitQ.u32RoleHead =
+        (g_stBotSyncCommitQ.u32RoleHead + 1u) % BF_SYNC_BOT_COMMIT_Q_CAP;
+    g_stBotSyncCommitQ.u32RoleCount--;
+    bGot = DM_TRUE;
+  }
+  if (DM_TRUE == g_stBotSyncCommitQ.bMuInited)
+    dm_mutex_unlock(&g_stBotSyncCommitQ.stMu);
+  return bGot;
+}
+
+static void chat_sync__role_after_commit(dm_in uint32 u32Cnt, dm_io void *pvCtx)
+{
+  chat_sync_role_mcp_ent_st stEnt;
+  (void)u32Cnt;
+  (void)pvCtx;
+  while (DM_TRUE == chat_sync__role_mcp_q_pop(&stEnt))
+  {
+    if (NULL != g_stBfChatMgr.stHooks.pfOnRoleMcpChanged)
+    {
+      g_stBfChatMgr.stHooks.pfOnRoleMcpChanged(stEnt.i64ProjID, 0, stEnt.i64RoleID,
+                                               "role_mcp_sync");
+    }
+  }
+}
+
 /* ======================== 1. role (chat_role) ======================== */
 
 static int chat_sync__role_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
@@ -166,11 +231,12 @@ static int chat_sync__role_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   dm_json_mut_doc_t *pstDoc = NULL;
   dm_json_mut_val_t *pstO = NULL;
   char acProjUid[64];
+  const char *pcMcp = NULL;
   int iRc = DM_OK;
   (void)pvCtx;
   iRc = dm_db_prep(pstDb,
-                   "SELECT proj_id, name, role_prompt, created_ms, updated_ms "
-                   "FROM chat_role WHERE role_uid=?1;",
+                   "SELECT proj_id, name, role_prompt, COALESCE(mcp_bindings_json, '[]'), "
+                   "created_ms, updated_ms FROM chat_role WHERE role_uid=?1;",
                    &pstS);
   if (DM_OK != iRc)
   {
@@ -192,12 +258,15 @@ static int chat_sync__role_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   }
   pstO = dm_json_mut_obj(pstDoc);
   dm_json_mut_set_root(pstDoc, pstO);
+  pcMcp = dm_db_col_text(pstS, 3);
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "role_uid", pcUid);
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "proj_uid", acProjUid);
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "name", dm_db_col_text(pstS, 1));
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "role_prompt", dm_db_col_text(pstS, 2));
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "created_ms", dm_db_col_int64(pstS, 3));
-  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "updated_ms", dm_db_col_int64(pstS, 4));
+  (void)dm_json_mut_obj_add_str(pstDoc, pstO, "mcp_bindings_json",
+                                ((NULL != pcMcp) && ('\0' != pcMcp[0])) ? pcMcp : "[]");
+  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "created_ms", dm_db_col_int64(pstS, 4));
+  (void)dm_json_mut_obj_add_int(pstDoc, pstO, "updated_ms", dm_db_col_int64(pstS, 5));
   dm_db_finalize(pstS);
   return bf_chat__sync_write_mut_doc(pstDoc, ppcOut);
 }
@@ -210,6 +279,12 @@ static int chat_sync__role_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcU
   const dm_json_val_t *pstR = NULL;
   dm_stmt_st *pstS = NULL;
   int64 i64ProjID = 0;
+  int64 i64OldRoleID = 0;
+  int64 i64OldUpd = -1;
+  int64 i64Now = bf_now_utc_ms();
+  int64 i64NewUpd = 0;
+  char acOldMcp[BF_CHAT_MCP_BINDINGS_CAP];
+  char acNormMcp[BF_CHAT_MCP_BINDINGS_CAP];
   int iRc = DM_OK;
   (void)pvCtx;
   if (NULL == pstDoc)
@@ -224,23 +299,60 @@ static int chat_sync__role_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcU
     dm_json_doc_free(pstDoc);
     return DM_OK;
   }
-  iRc = dm_db_prep(pstDb,
-                   "INSERT INTO chat_role(role_uid, proj_id, name, role_prompt, created_ms, "
-                   "updated_ms) VALUES(?1,?2,?3,?4,?5,?6) "
-                   "ON CONFLICT(role_uid) DO UPDATE SET name=excluded.name, "
-                   "role_prompt=excluded.role_prompt, updated_ms=excluded.updated_ms;",
-                   &pstS);
+  bf_chat__copy_str(acOldMcp, sizeof(acOldMcp), "[]");
+  bf_chat__copy_str(acNormMcp, sizeof(acNormMcp), "[]");
+  if (DM_OK != bf_chat_role_mcp_bindings_validate(dm_json_str(pstR, "/mcp_bindings_json", "[]"),
+                                                  acNormMcp, sizeof(acNormMcp), NULL, 0u))
+  {
+    bf_chat__copy_str(acNormMcp, sizeof(acNormMcp), "[]");
+  }
+  i64NewUpd = dm_json_int(pstR, "/updated_ms", i64Now);
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT id, updated_ms, COALESCE(mcp_bindings_json, '[]') "
+                          "FROM chat_role WHERE role_uid=?1;",
+                          &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      i64OldRoleID = dm_db_col_int64(pstS, 0);
+      i64OldUpd = dm_db_col_int64(pstS, 1);
+      bf_chat__copy_str(acOldMcp, sizeof(acOldMcp), dm_db_col_text(pstS, 2));
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if ((i64OldRoleID > 0) && (i64NewUpd < i64OldUpd))
+  {
+    dm_json_doc_free(pstDoc);
+    return DM_OK;
+  }
+  iRc = dm_db_prep(
+      pstDb,
+      "INSERT INTO chat_role(role_uid, proj_id, name, role_prompt, "
+      "mcp_bindings_json, created_ms, updated_ms) "
+      "VALUES(?1,?2,?3,?4,?5,?6,?7) "
+      "ON CONFLICT(role_uid) DO UPDATE SET name=excluded.name, "
+      "role_prompt=excluded.role_prompt, "
+      "mcp_bindings_json=excluded.mcp_bindings_json, "
+      "updated_ms=excluded.updated_ms WHERE excluded.updated_ms >= chat_role.updated_ms;",
+      &pstS);
   if (DM_OK == iRc)
   {
-    int64 i64Now = bf_now_utc_ms();
     (void)dm_db_bind_text(pstS, 1, pcUid, -1);
     (void)dm_db_bind_int64(pstS, 2, i64ProjID);
     (void)dm_db_bind_text(pstS, 3, dm_json_str(pstR, "/name", ""), -1);
     (void)dm_db_bind_text(pstS, 4, dm_json_str(pstR, "/role_prompt", ""), -1);
-    (void)dm_db_bind_int64(pstS, 5, dm_json_int(pstR, "/created_ms", i64Now));
-    (void)dm_db_bind_int64(pstS, 6, dm_json_int(pstR, "/updated_ms", i64Now));
+    (void)dm_db_bind_text(pstS, 5, acNormMcp, -1);
+    (void)dm_db_bind_int64(pstS, 6, dm_json_int(pstR, "/created_ms", i64Now));
+    (void)dm_db_bind_int64(pstS, 7, i64NewUpd);
     iRc = dm_db_step(pstS);
     dm_db_finalize(pstS);
+    if ((DM_OK == iRc) && (dm_db_changes(pstDb) > 0) && (0 != strcmp(acOldMcp, acNormMcp)))
+    {
+      int64 i64EffRoleID = (i64OldRoleID > 0) ? i64OldRoleID : dm_db_last_rowid(pstDb);
+      chat_sync__role_mcp_q_push(i64ProjID, i64EffRoleID);
+    }
   }
   dm_json_doc_free(pstDoc);
   return iRc;
@@ -528,9 +640,25 @@ static void chat_sync__bot_enqueue_commit_db(dm_in dm_db_st *pstDb, dm_in int64 
   stEnt.i64BotID = i64BotID;
   bf_chat__copy_str(stEnt.acBotUID, sizeof(stEnt.acBotUID), pcUid);
   stEnt.i64ProjID = i64ProjID;
+  /* BF-847 Pillar 2: 读回 SQLite 胜出 (exec_device_id, bind_epoch) */
   bf_chat__copy_str(stEnt.acExecDeviceID, sizeof(stEnt.acExecDeviceID),
                     dm_json_str(pstR, "/exec_device_id", ""));
   stEnt.i64BindEpoch = dm_json_int(pstR, "/bind_epoch", 1);
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT COALESCE(exec_device_id, ''), COALESCE(bind_epoch, 1) "
+                          "FROM chat_bot WHERE id=?1 LIMIT 1;",
+                          &pstS))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64BotID);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      bf_chat__copy_str(stEnt.acExecDeviceID, sizeof(stEnt.acExecDeviceID),
+                        dm_db_col_text(pstS, 0));
+      stEnt.i64BindEpoch = dm_db_col_int64(pstS, 1);
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
   bf_chat__copy_str(stEnt.acVendor, sizeof(stEnt.acVendor), "agy");
   if (DM_OK == dm_db_prep(pstDb,
                           "SELECT COALESCE(vendor, 'agy') FROM chat_bot_device_binding "
@@ -595,8 +723,12 @@ static int chat_sync__bot_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
       "ON CONFLICT(bot_uid) DO UPDATE SET role_id=excluded.role_id, group_id=excluded.group_id, "
       "name=excluded.name, role_name=excluded.role_name, avatar_json=excluded.avatar_json, "
       "pinned=excluded.pinned, hidden=excluded.hidden, sort_order=excluded.sort_order, "
-      "handoff_summary=excluded.handoff_summary, exec_device_id=excluded.exec_device_id, "
-      "bind_epoch=excluded.bind_epoch, updated_ms=excluded.updated_ms, "
+      "handoff_summary=excluded.handoff_summary, "
+      "exec_device_id=CASE WHEN excluded.bind_epoch > chat_bot.bind_epoch "
+      "THEN excluded.exec_device_id ELSE chat_bot.exec_device_id END, "
+      "bind_epoch=CASE WHEN excluded.bind_epoch > chat_bot.bind_epoch "
+      "THEN excluded.bind_epoch ELSE chat_bot.bind_epoch END, "
+      "updated_ms=MAX(chat_bot.updated_ms, excluded.updated_ms), "
       "parent_bot_uid=excluded.parent_bot_uid, ephemeral=excluded.ephemeral, "
       "retired_ms=excluded.retired_ms, org_role=excluded.org_role, "
       "vault_fill_mask=excluded.vault_fill_mask;",
@@ -724,9 +856,94 @@ static int chat_sync__bot_del_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
 static int chat_sync__bot_dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_digest_st *pstOut,
                                  dm_io void *pvCtx)
 {
+  dm_stmt_st *pstS = NULL;
+  bf_chat_strbuf_st stSb;
+  dm_sha256_ctx_st stSha;
+  uint8 au8Dig[32];
+  bool_t bCapExceeded = DM_FALSE;
+  int iRc = DM_OK;
   (void)pvCtx;
-  return bf_chat__sync_digest_sql_db(pstDb, "bot", "SELECT bot_uid FROM chat_bot ORDER BY bot_uid;",
-                                     pstOut);
+  memset(pstOut, 0, sizeof(*pstOut));
+  bf_chat__copy_str(pstOut->acEntityType, sizeof(pstOut->acEntityType), "bot");
+  bf_chat__sb_init(&stSb);
+  if (DM_OK != bf_chat__sb_append_cstr(&stSb, "["))
+  {
+    return DM_ALLOC;
+  }
+  dm_sha256_init(&stSha);
+  iRc = dm_db_prep(pstDb,
+                   "SELECT bot_uid, COALESCE(exec_device_id, ''), COALESCE(bind_epoch, 1) "
+                   "FROM chat_bot ORDER BY bot_uid;",
+                   &pstS);
+  if (DM_OK != iRc)
+  {
+    bf_chat__sb_free(&stSb);
+    return iRc;
+  }
+  while (DM_DB_ROW == (iRc = dm_db_step(pstS)))
+  {
+    const char *pcU = dm_db_col_text(pstS, 0);
+    const char *pcDev = dm_db_col_text(pstS, 1);
+    int64 i64Ep = dm_db_col_int64(pstS, 2);
+    char acLine[BF_CHAT_UID_CAP + BF_CHAT_DEV_CAP + 40u];
+    int iN = 0;
+    if ((NULL == pcU) || ('\0' == pcU[0]))
+    {
+      continue;
+    }
+    iN = snprintf(acLine, sizeof(acLine), "%s|%s|%lld\n", pcU, (NULL != pcDev) ? pcDev : "",
+                  (long long)i64Ep);
+    if (iN > 0)
+    {
+      size_t uL = ((size_t)iN < sizeof(acLine)) ? (size_t)iN : (sizeof(acLine) - 1u);
+      (void)dm_sha256_update(&stSha, acLine, uL);
+    }
+    pstOut->u32LiveCount++;
+    if (DM_TRUE == bCapExceeded)
+    {
+      continue;
+    }
+    if (pstOut->u32LiveCount > 500u)
+    {
+      bf_chat__sb_free(&stSb);
+      bCapExceeded = DM_TRUE;
+      continue;
+    }
+    if (((pstOut->u32LiveCount > 1u) && (DM_OK != bf_chat__sb_append_cstr(&stSb, ","))) ||
+        (DM_OK != bf_jbuf_append_json_str(&stSb, pcU)))
+    {
+      dm_db_finalize(pstS);
+      bf_chat__sb_free(&stSb);
+      return DM_ALLOC;
+    }
+  }
+  dm_db_finalize(pstS);
+  if (DM_OK != iRc)
+  {
+    bf_chat__sb_free(&stSb);
+    return iRc;
+  }
+  dm_sha256_final(&stSha, au8Dig);
+  (void)dm_sha256_to_hex(au8Dig, pstOut->acSha256Hex, sizeof(pstOut->acSha256Hex));
+  if (DM_TRUE == bCapExceeded)
+  {
+    pstOut->bTruncated = DM_TRUE;
+    pstOut->pcLiveUidsJson = (char *)dm_malloc_tag(3u, DM_MEM_TAG_SCENARIO);
+    if (NULL == pstOut->pcLiveUidsJson)
+    {
+      return DM_ALLOC;
+    }
+    memcpy(pstOut->pcLiveUidsJson, "[]", 3u);
+    return DM_OK;
+  }
+  if (DM_OK != bf_chat__sb_append_cstr(&stSb, "]"))
+  {
+    bf_chat__sb_free(&stSb);
+    return DM_ALLOC;
+  }
+  pstOut->bTruncated = DM_FALSE;
+  pstOut->pcLiveUidsJson = stSb.pcBuf;
+  return DM_OK;
 }
 
 /* ======================== 6. mem_global & 7. mem_bot ======================== */
@@ -1064,11 +1281,10 @@ static int chat_sync__global_rules_dig_db(dm_in dm_db_st *pstDb, dm_out bf_sync_
                                           dm_io void *pvCtx)
 {
   (void)pvCtx;
-  return bf_chat__sync_digest_sql_db(
-      pstDb, "global_rules",
-      "SELECT 'agents_md' FROM chat_mem_global WHERE id=1 AND "
-      "(agents_md != '' OR agents_md_rev > 0);",
-      pstOut);
+  return bf_chat__sync_digest_sql_db(pstDb, "global_rules",
+                                     "SELECT 'agents_md' FROM chat_mem_global WHERE id=1 AND "
+                                     "(agents_md != '' OR agents_md_rev > 0);",
+                                     pstOut);
 }
 
 static void chat_sync__global_rules_after_commit(dm_in uint32 u32AppliedCount, dm_io void *pvCtx)
@@ -1094,6 +1310,7 @@ void bf_chat__sync_register_org_head(void)
   astRegs[0].pfApply = chat_sync__role_apply_db;
   astRegs[0].pfDelete = chat_sync__role_del_db;
   astRegs[0].pfDigest = chat_sync__role_dig_db;
+  astRegs[0].pfAfterCommit = chat_sync__role_after_commit;
   astRegs[0].bProjectScoped = DM_TRUE;
   astRegs[0].pfResolveProjUid = bf_chat__sync_resolve_role_proj;
 

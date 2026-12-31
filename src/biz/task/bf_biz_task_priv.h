@@ -68,6 +68,10 @@ typedef struct bf__task_mgr
   void *pvProgressUser;
   int64 i64CurTaskCreatorBotID;
   int64 i64CurAcceptorBotID;
+  const char *pcCurVerbatimIntent;
+  const char *pcCurRefFilesJson;
+  const char *pcCurRawMetricsJson;
+  const char *pcCurBlindspotsJson;
   bf__task_pause_ent_st astPauses[BF_TASK__PAUSE_CACHE_MAX];
   bf__task_sched_ent_st astScheds[BF_TASK__SCHED_CACHE_MAX];
   bf__task_timeout_ent_st astDecTimeouts[BF_TASK__TIMEOUT_CACHE_MAX];
@@ -88,12 +92,54 @@ void task__dispatch_notify_hook(dm_in int64 i64TaskID, dm_in int64 i64ProjID,
                                 dm_in int64 i64AssigneeBotID, dm_in int64 i64CreatorBotID,
                                 dm_in const char *pcStage, dm_in const char *pcTitle,
                                 dm_in const char *pcDesc, dm_in const char *pcAcceptCriteria);
+void task__dispatch_notify_handoff(dm_in int64 i64TaskID, dm_in int64 i64ProjID,
+                                   dm_in int64 i64AssigneeBotID, dm_in int64 i64CreatorBotID,
+                                   dm_in const char *pcStage, dm_in const char *pcTitle,
+                                   dm_in const char *pcDesc, dm_in const char *pcAcceptCriteria,
+                                   dm_in const char *pcVerbatimIntent,
+                                   dm_in const char *pcRefFilesJson);
+void task__ensure_w2_columns_init(dm_in dm_db_st *pstDb);
 int task__read_one_db(dm_in dm_db_st *pstDb, dm_in int64 i64TaskID, dm_out bf_task_item_st *pstOut);
+int task__read_one_ext_db(dm_in dm_db_st *pstDb, dm_in int64 i64TaskID,
+                          dm_out bf_task_item_st *pstOut);
 int task__check_upstream_accepted_db(dm_in dm_db_st *pstDb, dm_in int64 i64UpstreamID);
 const char *task__norm_status(dm_in const char *pcRaw);
 bool_t task__status_valid(dm_in const char *pcStatus);
 void task__fill_item_from_stmt_db(dm_in dm_stmt_st *pstStmt, dm_out bf_task_item_st *pstOut);
+char *task__dup_nonempty(dm_in const char *pcSrc, dm_in bool_t bSkipEmptyArr);
+void task__fill_item_ext_cols_db(dm_in dm_stmt_st *pstStmt, dm_io bf_task_item_st *pstOut);
 void task__attach_pause_info_db(dm_in dm_db_st *pstDb, dm_io bf_task_item_st *pstItem);
+int task__handoff_validate_intent(dm_in const char *pcIntent);
+int task__handoff_validate_ref_files(dm_in const char *pcJson, dm_out char **ppcCanonOut);
+int task__handoff_validate_metrics(dm_in const char *pcJson, dm_out char **ppcCanonOut);
+int task__handoff_validate_blindspots(dm_in const char *pcJson, dm_out char **ppcCanonOut);
+int task__handoff_resolve_parent_db(dm_in dm_db_st *pstDb, dm_in int64 i64SelfID,
+                                    dm_in int64 i64ProjID, dm_in int64 i64ParentID,
+                                    dm_in const char *pcParentUID, dm_in const char *pcChildIntent,
+                                    dm_in const char *pcChildRefJson,
+                                    dm_out int64 *pi64ResolvedParentIDOut,
+                                    dm_out char **ppcEffIntentOut, dm_out char **ppcEffRefJsonOut);
+int task__handoff_check_update_db(dm_in dm_db_st *pstDb, dm_in int64 i64TaskID,
+                                  dm_in uint32 u32Mask, dm_in int64 i64NewParentID,
+                                  dm_in const char *pcNewParentUID, dm_in const char *pcNewIntent,
+                                  dm_in const char *pcNewRefJson, dm_out char **ppcFinalRefJsonOut);
+char *task__handoff_build_dispatch_body(dm_in int64 i64TaskID, dm_in const char *pcUID,
+                                        dm_in const char *pcTitle, dm_in const char *pcDesc,
+                                        dm_in const char *pcAcceptCriteria,
+                                        dm_in const char *pcVerbatimIntent,
+                                        dm_in const char *pcRefFilesJson);
+char *task__handoff_build_submit_body(dm_in int64 i64TaskID, dm_in const char *pcUID,
+                                      dm_in const char *pcSubmitNote,
+                                      dm_in const char *pcRawMetricsJson,
+                                      dm_in const char *pcBlindspotsJson);
+void task__sync_add_handoff_fields_db(dm_in dm_db_st *pstDb, dm_io dm_json_mut_doc_t *pstDoc,
+                                      dm_io dm_json_mut_val_t *pstObj, dm_in int64 i64ParentID,
+                                      dm_in const char *pcIntent, dm_in const char *pcRefJson,
+                                      dm_in const char *pcMetricsJson,
+                                      dm_in const char *pcBlindJson);
+int task__sync_apply_handoff_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable,
+                                dm_in const char *pcUidCol, dm_in const char *pcUid,
+                                dm_in const dm_json_val_t *pstRoot, dm_in bool_t bWithUpward);
 bool_t task__parse_uint(dm_in const char *pcStr, dm_in size_t uLen, dm_out uint32 *pu32Out);
 typedef struct bf__task_cron_spec
 {
@@ -133,8 +179,14 @@ void task__pause_cache_remove_uid(dm_in const char *pcScopeType, dm_in const cha
 void task__pause_preload_uid_init(dm_in dm_db_st *pstDb);
 void task__sched_cache_upsert(dm_in const bf_task_schedule_st *pstS);
 void task__sched_cache_remove(dm_in int64 i64SchedID);
+void task__sched_cache_remove_by_uid(dm_in const char *pcSchedUID);
 void task__sched_arm_one(dm_in const bf__task_sched_ent_st *pstS);
 void task__sched_disarm_one(dm_in int64 i64SchedID);
+void task__sched_sync_wake_init(void);
+void task__sched_sync_wake_fini(void);
+void task__sched_sync_push_del(dm_in int64 i64SchedID, dm_in const char *pcSchedUID);
+void task__sched_sync_push_upsert(dm_in const bf_task_schedule_st *pstSched);
+void task__sched_sync_after_commit(dm_in uint32 u32Cnt, dm_io void *pvCtx);
 void task__dec_timeout_arm(dm_in int64 i64DecisionID, dm_in int64 i64ExpireMs);
 void task__dec_timeout_disarm(dm_in int64 i64DecisionID);
 void task__batch_timeout_arm(dm_in int64 i64BatchID, dm_in int64 i64TimeoutMs);
@@ -178,6 +230,35 @@ void bf_task_stall_init(void);
 void bf_task_stall_fini(void);
 int bf_task_stall_sweep_now(void);
 
+/* BF-1105: 过期/重复任务唤醒抑制、僵尸未提审过滤与精简派单头去重（bf_biz_task_wake_guard.c） */
+#define BF_TASK_IDLE_ZOMBIE_AGE_MS (24LL * 60LL * 60LL * 1000LL)
+
+bool_t bf_task__wake_is_stale_status(dm_in const char *pcStatus);
+bool_t bf_task__wake_is_stale_for_prompt(dm_in const char *pcStatus, dm_in const char *pcPrompt);
+bool_t bf_task__wake_is_exempt_prompt(dm_in const char *pcPrompt);
+int64 bf_task__wake_extract_task_id(dm_in const char *pcPrompt);
+bool_t bf_task__wake_should_dedup_envelope(dm_in int64 i64ProjID, dm_in int64 i64TaskID,
+                                           dm_in const char *pcStatus, dm_in int64 i64TargetBotID,
+                                           dm_in const char *pcPrompt, dm_in int64 i64NowMs);
+int bf_task__wake_check_live_stale_db(dm_in dm_db_st *pstDb, dm_in int64 i64TaskID,
+                                      dm_in const char *pcPromptOpt, dm_out bool_t *pbStaleOut,
+                                      dm_out char *pcStatusOut, dm_in size_t uStatusCap);
+bool_t bf_task__idle_row_is_suppressed(dm_in const char *pcStatus, dm_in int64 i64UpdatedMs,
+                                       dm_in int64 i64NowMs, dm_in bool_t bHasNewerProjTask);
+bool_t bf_task__idle_dedup_hit(dm_in int64 i64TaskID, dm_in int32 i32RejectCnt,
+                               dm_in int64 i64UpdatedMs, dm_in const char *pcStatus);
+void bf_task__idle_dedup_mark(dm_in int64 i64TaskID, dm_in int32 i32RejectCnt,
+                              dm_in int64 i64UpdatedMs, dm_in const char *pcStatus,
+                              dm_in int64 i64NowMs);
+bool_t bf_task__idle_pair_cd_check_mark(dm_in int64 i64Worker, dm_in int64 i64Creator,
+                                        dm_in int64 i64NowMs);
+bool_t bf_task__handoff_resume_rate_check_mark(dm_in int64 i64BotID, dm_in int64 i64NowMs,
+                                               dm_out bool_t *pbCapHit);
+void bf_task__wake_guard_reset(void);
+char *bf_task__lean_dedupe_dispatch_desc(dm_in const char *pcDesc,
+                                         dm_in const char *pcVerbatimIntent,
+                                         dm_in const char *pcRefFilesJson);
+
 /* ANOM-9: 跨库 UID 寻址与轻量环形缓存（bf_biz_task_uid.c） */
 int task__resolve_ref_db(dm_in dm_db_st *pstDb, dm_in int64 i64ID, dm_in const char *pcTaskUID,
                          dm_in const char *pcProjUID, dm_in int64 i64ProjIDOpt,
@@ -193,7 +274,7 @@ typedef struct bf__task_batch_review_out
   int64 i64WakeupBotID;
   int32 i32ReviewCnt;
   int32 i32TotalCnt;
-  char acSummary[4096];
+  char acSummary[BF_TASK_BATCH_ROLLUP_CAP + 1u];
 } bf__task_batch_review_out_st;
 
 typedef struct bf__task_batch_accept_out

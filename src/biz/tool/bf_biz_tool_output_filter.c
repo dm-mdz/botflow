@@ -14,6 +14,7 @@
 #include <dm/fs_util.h>
 #include "common/bf_dfx_log.h"
 #include <dm/mem.h>
+#include <dm/utf8.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,21 +28,24 @@ static int64 g_i64LastSpillSweepMs = 0;
 
 static size_t bf__outf_utf8_floor(dm_in const char *pcStr, dm_in size_t uMaxLen)
 {
-  size_t uPos = uMaxLen;
-  while ((uPos > 0u) && (0x80u == (((unsigned char)pcStr[uPos]) & 0xC0u)))
-  {
-    uPos--;
-  }
-  return uPos;
+  return dm_utf8_safe_len(pcStr, uMaxLen, uMaxLen);
 }
 
 static size_t bf__outf_utf8_ceil(dm_in const char *pcStr, dm_in size_t uTotal, dm_in size_t uOff)
 {
   size_t uPos = uOff;
-  while ((uPos < uTotal) && (0x80u == (((unsigned char)pcStr[uPos]) & 0xC0u)))
+  size_t uStep = 0u;
+
+  if ((NULL == pcStr) || (uPos >= uTotal))
+  {
+    return (uPos > uTotal) ? uTotal : uPos;
+  }
+  while ((uPos < uTotal) &&
+         (DM_OK != dm_utf8_decode_one(pcStr + uPos, uTotal - uPos, NULL, &uStep)))
   {
     uPos++;
   }
+  (void)uStep;
   return uPos;
 }
 

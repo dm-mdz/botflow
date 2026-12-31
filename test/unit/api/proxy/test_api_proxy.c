@@ -24,6 +24,7 @@
 #include <dm/mem.h>
 
 #include "api/proxy/bf_api_proxy.h"
+#include "../../common/bf_test_vault_helper.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/usage/bf_svc_usage_ext.h"
@@ -1290,6 +1291,7 @@ static void test_red_team_r1_regressions(void)
   ASSERT_EQ_INT(dm_db_open(acDb), DM_OK);
   ASSERT_EQ_INT(bf_svc_push_init(&stPushHooks), DM_OK);
   ASSERT_EQ_INT(bf_svc_sec_init(&stSecHooks), DM_OK);
+  ASSERT_EQ_INT(bf_test_vault_unlock(acDir), DM_OK);
   ASSERT_EQ_INT(bf_api_proxy_init(NULL), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
@@ -1517,6 +1519,7 @@ static void test_red_team_r1_regressions(void)
   mock_server_stop(&stMock);
   bf_api_proxy_fini();
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   dm_db_close();
   pump_loop_ms(16);
 }
@@ -2152,7 +2155,7 @@ static void test_bf526_dns_tls_sse_probe_and_migration(void)
     ASSERT_TRUE(NULL != strstr(stW.acResp, "\"http_status\":200"));
     ASSERT_TRUE(NULL != strstr(stW.acResp, "\"tls_version\":\"TLSv1."));
 
-    /* Reachable HTTPS 401 -> reachable=true + error=auth_failed */
+    /* GAP-B7: Reachable HTTPS 401 -> ok=false, reachable=false, auth_ok=false, error=auth_failed */
     stTlsGood.iRespMode = 1;
     memset(&stW, 0, sizeof(stW));
     ASSERT_EQ_INT(bf_proxy_rpc_dispatch_async(0u, 0u, BF_RPC_PROXY_UPSTREAM_TEST, acJson,
@@ -2162,7 +2165,9 @@ static void test_bf526_dns_tls_sse_probe_and_migration(void)
     {
       (void)dm_run(dm_default_loop(), DM_RUN_ONCE);
     }
-    ASSERT_TRUE(NULL != strstr(stW.acResp, "\"reachable\":true"));
+    ASSERT_TRUE(NULL != strstr(stW.acResp, "\"ok\":false"));
+    ASSERT_TRUE(NULL != strstr(stW.acResp, "\"reachable\":false"));
+    ASSERT_TRUE(NULL != strstr(stW.acResp, "\"auth_ok\":false"));
     ASSERT_TRUE(NULL != strstr(stW.acResp, "\"http_status\":401"));
     ASSERT_TRUE(NULL != strstr(stW.acResp, "\"error\":\"auth_failed\""));
     stTlsGood.iRespMode = 0;
@@ -2533,6 +2538,192 @@ static void test_audit_w2_p0_tls_uaf_and_sync_dial_regressions(void)
       "[PASS] AUDIT-W2-P0-01/02 bad..host & 255.255.255.255 fast-fail + failover (bad_free=0)\n");
 }
 
+/* ==================== BF-920 GAP-BE-01: Real M6 Budget Gate (pfIsBudgetBlocked=NULL)
+ * ==================== */
+
+static void bf920_set_budget_sync(const char *pcScopeType, int64 i64ScopeID, double dWarnUsd,
+                                  double dBlockUsd, bool_t bEnabled, test_obs_st *pstObs)
+{
+  bf_usage_budget_cfg_st stBud;
+
+  memset(&stBud, 0, sizeof(stBud));
+  stBud.pcScopeType = pcScopeType;
+  stBud.i64ScopeID = i64ScopeID;
+  stBud.pcPeriod = "daily";
+  stBud.dWarnUsd = dWarnUsd;
+  stBud.dBlockUsd = dBlockUsd;
+  stBud.bEnabled = bEnabled;
+
+  pstObs->iDbPending++;
+  ASSERT_EQ_INT(usage_budget_set(&stBud, on_db_done, pstObs), DM_OK);
+  wait_db_done(pstObs);
+  ASSERT_EQ_INT(pstObs->iLastDbRc, DM_OK);
+}
+
+static void bf920_record_spend_sync(int64 i64ProjID, int64 i64TurnID, double dCostUsd,
+                                    test_obs_st *pstObs)
+{
+  bf_usage_turn_in_st stTurn;
+  int64 i64NowMs = (int64)(dm_hrtime() / 1000000ULL);
+  dm_timeval64_st stTv;
+
+  memset(&stTv, 0, sizeof(stTv));
+  if (0 == dm_gettimeofday(&stTv))
+  {
+    i64NowMs = ((int64)stTv.tv_sec * 1000LL) + (int64)(stTv.tv_usec / 1000);
+  }
+  memset(&stTurn, 0, sizeof(stTurn));
+  stTurn.i64TurnID = i64TurnID;
+  stTurn.i64ProjID = i64ProjID;
+  stTurn.i64ConvID = 9200 + i64ProjID;
+  stTurn.i64BotID = 920 + i64ProjID;
+  stTurn.pcDeviceID = "dev_bf920_proxy";
+  stTurn.pcVendor = "claude";
+  stTurn.pcModel = "claude-sonnet-4-5";
+  stTurn.i64RawInputTokens = 100;
+  stTurn.i64RawOutputTokens = 50;
+  stTurn.dUpstreamCostUsd = dCostUsd;
+  stTurn.i64StartMs = i64NowMs;
+  stTurn.i64FirstChunkMs = i64NowMs;
+  stTurn.i64EndMs = i64NowMs;
+  stTurn.pcDataSource = "proxy";
+
+  pstObs->iDbPending++;
+  ASSERT_EQ_INT(usage_record_turn_async(&stTurn, on_db_done, pstObs), DM_OK);
+  wait_db_done(pstObs);
+  ASSERT_EQ_INT(pstObs->iLastDbRc, DM_OK);
+}
+
+static void test_bf920_proxy_real_m6_budget_gate(void)
+{
+  char acDir[512];
+  char acDb[560];
+  char acTok[BF_PROXY_TOKEN_CAP];
+  char acJson[512];
+  bf_proxy_hooks_st stHooks;
+  bf_proxy_config_st stCfg;
+  bf_proxy_status_st stStat;
+  test_obs_st stObs;
+  mock_server_st stUp;
+  test_http_cli_st stCli;
+  int64 i64UpID = 0;
+  uint16 u16Port = 0u;
+
+  make_temp_dir("bf920_bud", acDir, sizeof(acDir));
+  (void)snprintf(acDb, sizeof(acDb), "%s/proxy_bf920_bud.db", acDir);
+
+  memset(&stObs, 0, sizeof(stObs));
+  memset(&stHooks, 0, sizeof(stHooks));
+  /* Production wiring (src/main_hooks.c:325): pfIsBudgetBlocked MUST be NULL! */
+  stHooks.pfIsBudgetBlocked = NULL;
+  stHooks.bForwardUsageToM6 = DM_TRUE;
+  stHooks.pvUser = &stObs;
+
+  dm_set_init_phase(DM_TRUE);
+  ASSERT_EQ_INT(dm_db_open(acDb), DM_OK);
+  ASSERT_EQ_INT(bf_svc_usage_init(NULL), DM_OK);
+  ASSERT_EQ_INT(bf_api_proxy_init(&stHooks), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  memset(&stCfg, 0, sizeof(stCfg));
+  stCfg.bEnabled = DM_TRUE;
+  stCfg.u16ListenPort = 0u;
+  stCfg.u32DefaultCbFails = 3u;
+  stCfg.u32DefaultCbCooldownMs = 30000u;
+  stCfg.bFailoverOn429 = DM_FALSE;
+  stCfg.bFailoverOn5xx = DM_FALSE;
+  stCfg.u32MaxFailoverHops = 1u;
+  stCfg.bProtocolBridgeOn = DM_FALSE;
+
+  stObs.iDbPending = 1;
+  ASSERT_EQ_INT(bf_proxy_config_set(&stCfg, on_db_done, &stObs), DM_OK);
+  wait_db_done(&stObs);
+  u16Port = bf_proxy_listen_port_get();
+  ASSERT_TRUE(u16Port > 0u);
+  ASSERT_EQ_INT(bf_proxy_token_get(acTok, sizeof(acTok)), DM_OK);
+
+  mock_server_start(&stUp, MOCK_OK_JSON);
+  (void)snprintf(acJson, sizeof(acJson),
+                 "{\"vendor\":\"claude\",\"name\":\"u_bf920\",\"base_url\":\"http://127.0.0.1:%u\","
+                 "\"priority\":10,\"enabled\":true,\"api_key\":\"k_bf920\"}",
+                 (unsigned)stUp.u16Port);
+  ASSERT_EQ_INT(upsert_upstream_helper(DM_FRAME_F_SENSITIVE, acJson, &i64UpID, &stObs), DM_OK);
+
+  /* BF-P3T1-BUD-001: global daily block_usd=0.05 with $0.06 spent -> HTTP 429 & 0 upstream dial */
+  bf920_set_budget_sync("global", 0, 0.02, 0.05, DM_TRUE, &stObs);
+  bf920_record_spend_sync(0, 92001, 0.06, &stObs);
+  http_post_sync(u16Port, "/v1/messages", acTok, NULL, "{\"ping\":\"bud001\"}", &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 429);
+  ASSERT_TRUE(NULL != strstr(stCli.acResp, "BF_PROXY_E_BUDGET_EXCEEDED"));
+  ASSERT_TRUE(NULL != strstr(stCli.acResp, "-211003"));
+  ASSERT_EQ_INT(stUp.u32ReqCount, 0u);
+  ASSERT_EQ_INT(bf_proxy_status_get(&stStat), DM_OK);
+  ASSERT_EQ_INT(stStat.u64TotalBudgetRejects, 1u);
+  ASSERT_EQ_INT(stStat.iLastErrCode, BF_PROXY_E_BUDGET_EXCEEDED);
+
+  /* BF-P3T1-BUD-002: project=101 blocked while project=102 allowed (global disabled) */
+  bf920_set_budget_sync("global", 0, 0.0, 0.0, DM_FALSE, &stObs);
+  bf920_set_budget_sync("project", 101, 0.02, 0.05, DM_TRUE, &stObs);
+  bf920_record_spend_sync(101, 92002, 0.06, &stObs);
+
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 101\r\n", "{\"ping\":\"bud002a\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 429);
+  ASSERT_TRUE(NULL != strstr(stCli.acResp, "BF_PROXY_E_BUDGET_EXCEEDED"));
+  ASSERT_EQ_INT(stUp.u32ReqCount, 0u);
+
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 102\r\n", "{\"ping\":\"bud002b\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 200);
+  ASSERT_EQ_INT(stUp.u32ReqCount, 1u);
+
+  /* BF-P3T1-BUD-003: global block_usd boundary (spent $0.12 == block $0.12) overrides proj 102 */
+  bf920_set_budget_sync("project", 102, 0.0, 100.0, DM_TRUE, &stObs);
+  bf920_set_budget_sync("global", 0, 0.0, 0.12, DM_TRUE, &stObs);
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 102\r\n", "{\"ping\":\"bud003\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 429);
+  ASSERT_TRUE(NULL != strstr(stCli.acResp, "-211003"));
+  ASSERT_EQ_INT(stUp.u32ReqCount, 1u);
+
+  /* BF-P3T1-BUD-004: warn_usd only (below block_usd) & block_usd==0.0 unlimited MUST NOT block */
+  bf920_set_budget_sync("global", 0, 0.05, 1.00, DM_TRUE, &stObs);
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 102\r\n", "{\"ping\":\"bud004a\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 200);
+  ASSERT_EQ_INT(stUp.u32ReqCount, 2u);
+
+  bf920_set_budget_sync("project", 101, 0.01, 0.0, DM_TRUE, &stObs);
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 101\r\n", "{\"ping\":\"bud004b\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 200);
+  ASSERT_EQ_INT(stUp.u32ReqCount, 3u);
+
+  /* BF-P3T1-BUD-005: re-block project=101 -> 429, then raise block_usd -> immediate 200 recovery */
+  bf920_set_budget_sync("project", 101, 0.02, 0.05, DM_TRUE, &stObs);
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 101\r\n", "{\"ping\":\"bud005a\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 429);
+  ASSERT_EQ_INT(stUp.u32ReqCount, 3u);
+
+  bf920_set_budget_sync("project", 101, 0.02, 1.00, DM_TRUE, &stObs);
+  http_post_sync(u16Port, "/v1/messages", acTok, "X-BF-Proj-Id: 101\r\n", "{\"ping\":\"bud005b\"}",
+                 &stCli);
+  ASSERT_EQ_INT(stCli.iHttpStatus, 200);
+  ASSERT_EQ_INT(stUp.u32ReqCount, 4u);
+
+  ASSERT_EQ_INT(bf_proxy_status_get(&stStat), DM_OK);
+  ASSERT_EQ_INT(stStat.u64TotalBudgetRejects, 4u);
+
+  mock_server_stop(&stUp);
+  bf_api_proxy_fini();
+  bf_svc_usage_fini();
+  dm_db_close();
+  pump_loop_ms(32);
+  (void)dm_fs_rm_rf(acDir);
+  printf("[PASS] BF-920 GAP-BE-01 real M6 proxy budget gate (BUD-001..005, rejects=4)\n");
+}
+
 int main(void)
 {
   size_t uLeak = 0u;
@@ -2551,6 +2742,7 @@ int main(void)
 #endif
   test_qa_w2_06_opencode_relay_explicit_and_fallback();
   test_audit_w2_p0_tls_uaf_and_sync_dial_regressions();
+  test_bf920_proxy_real_m6_budget_gate();
 
   pump_loop_ms(32);
   (void)dm_loop_close(dm_default_loop());

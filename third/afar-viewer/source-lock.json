@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "component": "afar-viewer",
+  "license": "Apache-2.0",
+  "protocol": "af_direct_proto_v6",
+  "version": "0.6.4",
+  "source_commit": "25fcdc6",
+  "targets": {
+    "darwin-arm64": {
+      "bundle_relpath": "BotFlow.app/Contents/Helpers/afar-viewer",
+      "binary_format": "macho_arm64",
+      "min_bytes": 65536,
+      "sha256": "5b759ccdce8ad71bef31a34f4eb86ac77440b9544e263f212c0c6816d3b14619",
+      "requires_host_codesign": true
+    },
+    "win32-x64": {
+      "bundle_relpath": "resources/bin/afar-viewer.exe",
+      "binary_format": "pe_x64",
+      "min_bytes": 65536,
+      "sha256": "967587bafcaae0115c53426146317ae2a1f72ede58204ba046a7d7c0bc765a7a",
+      "requires_host_codesign": false
+    },
+    "linux-x64": {
+      "bundle_relpath": "resources/bin/afar-viewer",
+      "binary_format": "elf_x64",
+      "min_bytes": 65536,
+      "sha256": "7f6751762a926b280f4162ce4fdb5e65569882cd190e2e0959740b5b1cf90288",
+      "requires_host_codesign": false
+    }
+  }
+}

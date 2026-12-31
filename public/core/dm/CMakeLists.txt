@@ -31,7 +31,7 @@ if(NOT DM_ENABLE_GATHER)
   list(FILTER dm_sources EXCLUDE REGEX "/src/service/gather\\.c$")
 endif()
 if(NOT DM_ENABLE_FS_TOOLS)
-  list(FILTER dm_sources EXCLUDE REGEX "/src/infra/(flock|sha256|fs_util)\\.c$")
+  list(FILTER dm_sources EXCLUDE REGEX "/src/infra/(flock|sha256|fs_util|fs_path)\\.c$")
 endif()
 set(dm_include_dir "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
@@ -106,7 +106,10 @@ add_library(dm_static STATIC ${dm_sources}
   include/dm/sha256.h
   include/dm/fs_util.h
   include/dm/diag.h
-  include/dm/rbtree.h)
+  include/dm/rbtree.h
+  include/dm/utf8.h
+  include/dm/codec.h
+  include/dm/uuid.h)
 target_include_directories(dm_static PUBLIC
   $<BUILD_INTERFACE:${dm_include_dir}>
   $<INSTALL_INTERFACE:include>)

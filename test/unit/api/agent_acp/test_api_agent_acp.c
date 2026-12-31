@@ -16,12 +16,11 @@
 
 #include <dm.h>
 #include "../../common/bf_test_db_fixture.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
 #include <dm/proc_ext.h>
-#include <dm/screen.h>
 
 #include "api/agent_acp/bf_api_acp.h"
 #include "api/agent_acp/bf_api_acp_priv.h"
@@ -33,6 +32,10 @@
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/usage/bf_svc_usage_ext.h"
+
+extern int bf_acp_exec_compact(dm_in uint32 u32SlotID, dm_in int64 i64TurnID,
+                               dm_out char *pcModeOut, dm_in size_t uModeCap);
+extern int bf_chat_compact_hook_set(dm_in const bf_chat_compact_hook_cfg_st *pstCfg);
 
 #include <math.h>
 #include <stdio.h>
@@ -678,25 +681,17 @@ typedef struct acp_test_path_env
 static void acp_test_tmpdir(char *pcBuf, size_t uCap)
 {
   size_t uLen = 0u;
+  size_t uTmpCap = uCap;
 
   if ((NULL == pcBuf) || (0u == uCap))
   {
     return;
   }
   pcBuf[0] = '\0';
-#ifdef _WIN32
-  size_t uEnvCap = uCap;
-  if ((0 != dm_os_getenv("TEMP", pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
+  if ((0 != dm_os_tmpdir(pcBuf, &uTmpCap)) || ('\0' == pcBuf[0]))
   {
-    uEnvCap = uCap;
-    if ((0 != dm_os_getenv("TMP", pcBuf, &uEnvCap)) || ('\0' == pcBuf[0]))
-    {
-      (void)snprintf(pcBuf, uCap, ".");
-    }
+    (void)snprintf(pcBuf, uCap, ".");
   }
-#else
-  (void)snprintf(pcBuf, uCap, "/tmp");
-#endif
   uLen = strlen(pcBuf);
   while ((uLen > 1u) && (('/' == pcBuf[uLen - 1u]) || ('\\' == pcBuf[uLen - 1u])) &&
          !((3u == uLen) && (':' == pcBuf[1])))
@@ -1383,7 +1378,7 @@ static int test_postcompact_prompt_injection(const char *pcSelfExe)
   memset(&stCompactCfg, 0, sizeof(stCompactCfg));
   stCompactCfg.u32PreCompactPct = 75u;
   (void)snprintf(stCompactCfg.acStateFile, sizeof(stCompactCfg.acStateFile), "%s", acStatePath);
-  (void)snprintf(stCompactCfg.acRosterFile, sizeof(stCompactCfg.acRosterFile), "%s", acRosterPath);
+  (void)snprintf(stCompactCfg.acRosterFile, sizeof(stCompactCfg.acRosterFile), "r.md");
   ASSERT_EQ(bf_chat_compact_hook_set(&stCompactCfg), DM_OK);
 
   memset(&stRec, 0, sizeof(stRec));
@@ -3634,7 +3629,7 @@ static int bf551_on_chat_push(dm_in uint16 u16TopicID, dm_in const char *pcKey,
   (void)u32Len;
   (void)pvUser;
   if ((BF_CHAT_TOPIC_TURN_STREAM == u16TopicID) && (NULL != pcJson) &&
-      (NULL != strstr(pcJson, "\"turn_segment_reset\"")))
+      (NULL != strstr(pcJson, "\"reason\":\"segment_reset\"")))
   {
     g_stBf551Push.u32SegResetCount++;
     bf_str_copy(g_stBf551Push.acLastSegResetJson, sizeof(g_stBf551Push.acLastSegResetJson), pcJson);
@@ -4343,7 +4338,7 @@ static int test_w1b_bf529_bf533_probe_params_telemetry(void)
 
   /* 1. S-15: agy transcript.jsonl CHECKPOINT 探针（排除 ERROR/CANCELLED 与正文干扰词，防路径穿越）
    */
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_w1b_probe_%lld", (long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("w1b_probe", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acTranscriptDir, sizeof(acTranscriptDir),
                  "%s/brain/sess_w1b_533/.system_generated/logs", acDir);
   (void)snprintf(acTranscriptFile, sizeof(acTranscriptFile), "%s/transcript.jsonl",
@@ -4524,7 +4519,7 @@ static int test_w2c_ext_mcp_codex_relay_cwd(void)
 {
   bf_acct_asset_item_st stAsset;
   bf_acp_ext_mcp_spec_st stSpec;
-  char aacRelayBuf[6][640];
+  char aacRelayBuf[BF_ACP_RELAY_ENV_MAX][640];
   const char *apcEnv[16];
   uint32 u32Cnt = 0u;
   uint32 u32I = 0u;
@@ -4570,16 +4565,16 @@ static int test_w2c_ext_mcp_codex_relay_cwd(void)
   /* 3. BF-526: opencode 中转池环境变量注入 */
   memset(aacRelayBuf, 0, sizeof(aacRelayBuf));
   memset(apcEnv, 0, sizeof(apcEnv));
-  bf_acp__append_relay_env("opencode", "http://127.0.0.1:19999", "bfprx_test_tok", aacRelayBuf,
-                           apcEnv, &u32Cnt);
+  bf_acp__append_relay_env("opencode", NULL, "http://127.0.0.1:19999", "bfprx_test_tok",
+                           aacRelayBuf, apcEnv, &u32Cnt);
   ASSERT_EQ(u32Cnt, 4u);
   for (u32I = 0u; u32I < u32Cnt; u32I++)
   {
-    if (0 == strcmp(apcEnv[u32I], "OPENAI_BASE_URL=http://127.0.0.1:19999/v1"))
+    if (0 == strcmp(apcEnv[u32I], "OPENAI_BASE_URL=http://127.0.0.1:19999/r/openai/v1"))
     {
       bHasOpenaiUrl = DM_TRUE;
     }
-    if (0 == strcmp(apcEnv[u32I], "ANTHROPIC_BASE_URL=http://127.0.0.1:19999"))
+    if (0 == strcmp(apcEnv[u32I], "ANTHROPIC_BASE_URL=http://127.0.0.1:19999/r/anthropic"))
     {
       bHasAnthUrl = DM_TRUE;
     }
@@ -5008,10 +5003,15 @@ static int test_w4_bf548_bf552_bf549_bf554_acp_guard(void)
   }
 
   /* 4. BF-554 远端流缓存入库与清理零泄漏 */
-  bf_acp_on_remote_stream_ev(9901, 8801, 7701, "acp.thought", "{\"text\":\"remote_think\"}", 23u,
-                             NULL);
-  bf_acp_on_remote_stream_ev(9901, 8801, 7701, "acp.tool", "{\"title\":\"grep\"}", 16u, NULL);
-  bf_acp_on_remote_stream_ev(9901, 8801, 7701, NULL, NULL, 0u, NULL);
+  {
+    const char *pcTh =
+        "{\"event\":\"turn_delta\",\"delta_kind\":\"thinking\",\"text\":\"remote_think\"}";
+    const char *pcTl =
+        "{\"event\":\"turn_delta\",\"delta_kind\":\"tool_start\",\"tool_name\":\"grep\"}";
+    bf_acp_on_remote_stream_ev(9901, 8801, 7701, "turn_delta", pcTh, strlen(pcTh), NULL);
+    bf_acp_on_remote_stream_ev(9901, 8801, 7701, "turn_delta", pcTl, strlen(pcTl), NULL);
+    bf_acp_on_remote_stream_ev(9901, 8801, 7701, NULL, NULL, 0u, NULL);
+  }
 
   printf("[PASS] W4 BF-548/552/549/554 ACP guard, 4-trigger matrix, session/load baseline & remote "
          "cache\n");

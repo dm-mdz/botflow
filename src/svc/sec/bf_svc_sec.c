@@ -141,6 +141,8 @@ static const char *sec__todo_kind_str(dm_in bf_sec_todo_kind_et eKind)
     return "secure_input";
   case BF_SEC_TODO_TASK_DECISION:
     return "task_decision";
+  case BF_SEC_TODO_VAULT_GRANT:
+    return "vault_grant_card";
   default:
     return "acp_perm";
   }
@@ -167,6 +169,8 @@ bf_sec_todo_kind_et sec__todo_kind_parse(dm_in const char *pcKind)
     return BF_SEC_TODO_SECURE_INPUT;
   if (0 == strcmp(pcKind, "task_decision"))
     return BF_SEC_TODO_TASK_DECISION;
+  if (0 == strcmp(pcKind, "vault_grant_card"))
+    return BF_SEC_TODO_VAULT_GRANT;
   return BF_SEC_TODO_ELICITATION;
 }
 
@@ -270,9 +274,12 @@ static int sec__load_caches_db(dm_in dm_db_st *pstDb)
       bf_str_copy(pstSlot->acTurnUID, sizeof(pstSlot->acTurnUID),
                   (NULL != pcTurnUid) ? pcTurnUid : "");
       pstSlot->i64CreatedMs = dm_db_col_int64(pstStmt, 7);
-      pstSlot->i64ExpireMs = (BF_SEC_TODO_SECURE_INPUT == pstSlot->eKind)
-                                 ? (pstSlot->i64CreatedMs + BF_SEC_TICKET_TTL_MS)
-                                 : (pstSlot->i64CreatedMs + BF_SEC_GENERAL_TODO_TTL_MS);
+      pstSlot->i64ExpireMs =
+          (BF_SEC_TODO_SECURE_INPUT == pstSlot->eKind)
+              ? (pstSlot->i64CreatedMs + BF_SEC_TICKET_TTL_MS)
+              : ((BF_SEC_TODO_VAULT_GRANT == pstSlot->eKind)
+                     ? (pstSlot->i64CreatedMs + (int64)BF_VAULT_APPROVAL_TIMEOUT_MS)
+                     : (pstSlot->i64CreatedMs + BF_SEC_GENERAL_TODO_TTL_MS));
       bf_str_copy(pstSlot->acTodoID, sizeof(pstSlot->acTodoID), pcId);
       bf_str_copy(pstSlot->acTitle, sizeof(pstSlot->acTitle), pcTitle);
       sec__slot_detail_set(&pstSlot->pcDetailHeap, pstSlot->acDetailInline,
@@ -349,6 +356,14 @@ int bf_svc_sec_init(dm_in const bf_svc_sec_hooks_st *pstHooks)
     bf_svc_sec_fini();
     return iRc;
   }
+  (void)gate_vault_run_sweep_orphan_tmp(g_stSecMgr.acDataDir);
+  iRc = sec__vault_grant_init(pstDb);
+  if (DM_OK != iRc)
+  {
+    bf_svc_sec_fini();
+    return iRc;
+  }
+  sec__vault_card_init();
 
   g_stSecMgr.bInited = DM_TRUE;
   sec__sync_register();
@@ -361,6 +376,8 @@ void bf_svc_sec_fini(void)
 
   sec__sync_fini();
   sec__expire_reset();
+  sec__vault_card_fini();
+  sec__vault_grant_fini();
   sec__vault_fini();
   sec__policy_fini();
   for (u32I = 0u; u32I < BF_SEC_TODO_MAX; u32I++)
@@ -522,9 +539,18 @@ int gate_todo_open(dm_in const bf_sec_todo_req_st *pstReq, dm_out char *pcTodoID
   }
   pstSlot->u32ReplyLinkID = pstReq->u32ReplyLinkID;
   pstSlot->i64CreatedMs = i64Now;
-  pstSlot->i64ExpireMs = (BF_SEC_TODO_SECURE_INPUT == eEffKind)
-                             ? (i64Now + BF_SEC_TICKET_TTL_MS)
-                             : (i64Now + BF_SEC_GENERAL_TODO_TTL_MS);
+  if (BF_SEC_TODO_SECURE_INPUT == eEffKind)
+  {
+    pstSlot->i64ExpireMs = i64Now + BF_SEC_TICKET_TTL_MS;
+  }
+  else if (BF_SEC_TODO_VAULT_GRANT == eEffKind)
+  {
+    pstSlot->i64ExpireMs = i64Now + (int64)BF_VAULT_APPROVAL_TIMEOUT_MS;
+  }
+  else
+  {
+    pstSlot->i64ExpireMs = i64Now + BF_SEC_GENERAL_TODO_TTL_MS;
+  }
   (void)snprintf(pstSlot->acTodoID, sizeof(pstSlot->acTodoID), "todo_%llu_%s",
                  (unsigned long long)g_stSecMgr.u64TodoSeq, acRandHex);
   bf_str_copy(pstSlot->acTitle, sizeof(pstSlot->acTitle), pstReq->pcTitle);
@@ -613,6 +639,7 @@ typedef struct sec_cas_job
   bool_t bIsAlways;
   bool_t bInsertGrant;
   bool_t bVerifyInDb;
+  bool_t bInternalCancel;
   bf_sec_cas_done_cb pfUserDone;
   void *pvUser;
 } sec_cas_job_st;
@@ -675,6 +702,19 @@ static int sec__verify_in_db(dm_in dm_db_st *pstDb, dm_io sec_cas_job_st *pstJ)
   if ((DM_TRUE == pstJ->bIsAlways) && (DM_TRUE == stNorm.bDangerous))
   {
     return BF_SEC_E_DANGEROUS_ALWAYS;
+  }
+  if ((BF_SEC_TODO_VAULT_GRANT == eKind) && (DM_FALSE == pstJ->bInternalCancel))
+  {
+    if ((DM_FALSE == pstJ->bIsHuman) || (pstJ->i64ActorBotID > 0))
+    {
+      return DM_PERM;
+    }
+    if ((0 != strcmp(pstJ->acAction, "allow_30m")) && (0 != strcmp(pstJ->acAction, "approve")) &&
+        (0 != strcmp(pstJ->acAction, "allow_once")) && (0 != strcmp(pstJ->acAction, "allow_bot")) &&
+        (0 != strcmp(pstJ->acAction, "deny")))
+    {
+      return DM_INVALID;
+    }
   }
   if (DM_FALSE == pstJ->bIsHuman)
   {
@@ -838,6 +878,11 @@ static void sec__todo_answer_cas_done(dm_in int iRc, dm_io void *pvUser)
     sec__emit_todo_push("todo_answered", pstJ->acTodoID, pstJ->acKind, pstJ->acStatus,
                         pstJ->i64ProjID, (NULL != pstSlot) ? pstSlot->i64ConvID : 0, pstJ->i64BotID,
                         (NULL != pstSlot) ? pstSlot->acTitle : "", pstJ->acAction);
+    if ((0 == strcmp(pstJ->acKind, "vault_grant_card")) ||
+        (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == pstJ->u32ReplyLinkID))
+    {
+      gate_vault_card_on_answered(pstJ->acTodoID, pstJ->acAction);
+    }
     if (NULL != g_stSecMgr.stHooks.pfTodoReply)
     {
       g_stSecMgr.stHooks.pfTodoReply(pstJ->u32ReplyLinkID, pstJ->acTodoID, pstJ->acAction,
@@ -882,6 +927,20 @@ static int sec__validate_answer(dm_in const bf_sec_todo_cas_ans_st *pstAns,
     if ((DM_TRUE == bIsAlways) && (DM_TRUE == pstSlot->stNorm.bDangerous))
     {
       return BF_SEC_E_DANGEROUS_ALWAYS;
+    }
+    if (BF_SEC_TODO_VAULT_GRANT == pstSlot->eKind)
+    {
+      if ((DM_FALSE == pstAns->bIsHuman) || (pstAns->i64ActorBotID > 0))
+      {
+        return DM_PERM;
+      }
+      if ((0 != strcmp(pstAns->pcAction, "allow_30m")) &&
+          (0 != strcmp(pstAns->pcAction, "approve")) &&
+          (0 != strcmp(pstAns->pcAction, "allow_once")) &&
+          (0 != strcmp(pstAns->pcAction, "allow_bot")) && (0 != strcmp(pstAns->pcAction, "deny")))
+      {
+        return DM_INVALID;
+      }
     }
     if ((DM_FALSE == pstAns->bIsHuman) &&
         ((BF_SEC_REPLY_LINK_MCP_ADMIN_OP == pstSlot->u32ReplyLinkID) ||
@@ -994,6 +1053,55 @@ int gate_todo_answer_cas_async(dm_in const bf_sec_todo_cas_ans_st *pstAns,
   return DM_OK;
 }
 
+int sec__todo_cancel_cas(dm_in const char *pcTodoID, dm_in const char *pcNote)
+{
+  bf_sec_todo_cas_ans_st stAns;
+  bf_sec_todo_slot_st *pstSlot = NULL;
+  sec_cas_job_st *pstJob = NULL;
+  int iRc = DM_OK;
+
+  if ((NULL == pcTodoID) || ('\0' == pcTodoID[0]))
+  {
+    return DM_INVALID;
+  }
+  pstSlot = sec__todo_find(pcTodoID);
+  if (NULL == pstSlot)
+  {
+    return BF_SEC_E_TODO_GONE;
+  }
+  if (BF_SEC_TODO_ST_PENDING != pstSlot->eState)
+  {
+    return (BF_SEC_TODO_ST_EXPIRED == pstSlot->eState) ? BF_SEC_E_TICKET_USED : BF_SEC_E_TODO_GONE;
+  }
+  memset(&stAns, 0, sizeof(stAns));
+  stAns.pcTodoID = pcTodoID;
+  stAns.pcAction = "cancel";
+  stAns.pcNote = pcNote;
+  stAns.bIsHuman = DM_TRUE;
+
+  pstJob = sec__build_cas_job(&stAns, pstSlot, DM_FALSE, NULL, NULL);
+  if (NULL == pstJob)
+  {
+    return DM_ALLOC;
+  }
+  pstJob->bInternalCancel = DM_TRUE;
+  iRc = dm_db_submit(sec__todo_answer_cas_job, sec__todo_answer_cas_done, pstJob);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstJob);
+    if (DM_LINK_ERR_STATE == iRc)
+    {
+      pstSlot->eState = BF_SEC_TODO_ST_CANCELLED;
+      sec__emit_todo_push("todo_answered", pstSlot->acTodoID, sec__slot_kind_str(pstSlot),
+                          "cancelled", pstSlot->i64ProjID, pstSlot->i64ConvID, pstSlot->i64BotID,
+                          pstSlot->acTitle, "cancel");
+      return DM_OK;
+    }
+    return iRc;
+  }
+  return DM_OK;
+}
+
 int gate_todo_answer_cas(dm_in const bf_sec_todo_cas_ans_st *pstAns)
 {
   bf_sec_todo_slot_st *pstSlot = NULL;
@@ -1039,6 +1147,11 @@ int gate_todo_answer_cas(dm_in const bf_sec_todo_cas_ans_st *pstAns)
       {
         sec__grant_cache_upsert(pstSlot->i64ProjID, pstSlot->i64BotID, pstSlot->stNorm.acTool,
                                 pstSlot->stNorm.acPattern);
+      }
+      if ((BF_SEC_TODO_VAULT_GRANT == pstSlot->eKind) ||
+          (BF_SEC_REPLY_LINK_MCP_VAULT_CARD == pstSlot->u32ReplyLinkID))
+      {
+        gate_vault_card_on_answered(pstSlot->acTodoID, pstAns->pcAction);
       }
       return DM_OK;
     }

@@ -9,7 +9,7 @@
 #define DM_LOG_MOD "biz.cluster.bot"
 
 #include "bf_biz_cluster_priv.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -362,13 +362,12 @@ int bf_cluster_node_list(dm_in int64 i64BotIDOpt, dm_out bf_bot_managed_dev_view
       pstV->bOnline = pstN->bOnline;
       pstV->bIsMetered = pstN->bIsMetered;
       pstV->u32RttMs = pstN->u32RttMs;
-      pstV->bCanRunBot = bf_cluster_node_is_compute(pstN);
-      pstV->bVendorReady = (DM_TRUE == bHasBot)
-                               ? bf_cluster_node_has_harness(pstN, stBot.acVendor)
-                               : (((DM_TRUE == pstV->bCanRunBot) &&
-                                   (DM_TRUE == bf__cluster_node_has_any_cli_harness(pstN)))
-                                      ? DM_TRUE
-                                      : DM_FALSE);
+      pstV->bCanRunBot = ((DM_TRUE == bf_cluster_node_is_compute(pstN)) &&
+                          (DM_TRUE == bf__cluster_node_has_any_cli_harness(pstN)))
+                             ? DM_TRUE
+                             : DM_FALSE;
+      pstV->bVendorReady = (DM_TRUE == bHasBot) ? bf_cluster_node_has_harness(pstN, stBot.acVendor)
+                                                : pstV->bCanRunBot;
       pstV->bIsLocal = (0 == strcmp(pstN->acDeviceID, g_stCluster.stStatus.acLocalDeviceID))
                            ? DM_TRUE
                            : DM_FALSE;
@@ -379,9 +378,12 @@ int bf_cluster_node_list(dm_in int64 i64BotIDOpt, dm_out bf_bot_managed_dev_view
           bf_cluster_eval_bot_dev_cap(pstN, (DM_TRUE == bHasBot) ? stBot.acVendor : NULL);
       if (DM_TRUE == bHasBot)
       {
-        bf__cluster_managed_slot_st *pstM = bf__cluster_find_managed(i64BotIDOpt, pstN->acDeviceID);
         pstV->bIsExecDevice =
             (0 == strcmp(stBot.acExecDeviceID, pstN->acDeviceID)) ? DM_TRUE : DM_FALSE;
+      }
+      if (i64BotIDOpt > 0)
+      {
+        bf__cluster_managed_slot_st *pstM = bf__cluster_find_managed(i64BotIDOpt, pstN->acDeviceID);
         if (NULL != pstM)
         {
           pstV->bManagedEnabled = pstM->bEnabled;
@@ -391,6 +393,10 @@ int bf_cluster_node_list(dm_in int64 i64BotIDOpt, dm_out bf_bot_managed_dev_view
       u32Filled++;
     }
     u32Cnt++;
+  }
+  if (0 == i64BotIDOpt)
+  {
+    bf__cluster_append_allow_controls_view(pastOut, u32MaxOut, &u32Cnt, &u32Filled);
   }
   if ((NULL != pastOut) && (u32Filled > 1u))
   {
@@ -465,43 +471,62 @@ static int bf__cluster_validate_switch_target(dm_in const bf_cluster_bot_info_st
   return DM_OK;
 }
 
-static int bf__cluster_commit_bot_switch(dm_in const bf_cluster_bot_info_st *pstBot,
-                                         dm_in const bf_bot_exec_switch_req_st *pstReq,
-                                         dm_out bf_bot_exec_switch_resp_st *pstResp)
-{
-  int64 i64NewEpoch = pstBot->i64BindEpoch + 1;
-  uint32 u32Dispatched = 0u;
-  dm_json_mut_doc_t *pstDoc = NULL;
-  int iRc = DM_OK;
+#define BF__CL_SW_FLUSH_TMO_MS 2000u
 
-  if (NULL == g_stCluster.stOpt.pfBotCommitSwitch)
+static bool_t bf__cluster_bot_allow_direct_wake(dm_in int64 i64BotID)
+{
+  bf_push_presence_st stPres;
+  memset(&stPres, 0, sizeof(stPres));
+  if ((DM_OK == push_presence_get(i64BotID, &stPres)) && (BF_BOT_ST_ERROR == stPres.eState))
   {
-    return DM_UNSUPPORTED;
+    return DM_FALSE;
   }
-  iRc = g_stCluster.stOpt.pfBotCommitSwitch(
-      pstReq->i64BotID, pstReq->acTargetDeviceID, pstReq->bHasExpectedBindEpoch,
-      pstReq->i64ExpectedBindEpoch, &i64NewEpoch, g_stCluster.stOpt.pvUser);
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
+  return DM_TRUE;
+}
+
+static void bf__cluster_commit_step_d(dm_in const bf_cluster_bot_info_st *pstBot,
+                                      dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                      dm_in int64 i64NewEpoch, dm_in bool_t bFromWaitIdle,
+                                      dm_in bool_t bAllowAutoDispatch,
+                                      dm_out bf_bot_exec_switch_resp_st *pstRespOpt,
+                                      dm_out bool_t *pbWokeOut)
+{
+  uint32 u32Dispatched = 0u;
+  bool_t bWoke = DM_FALSE;
+  dm_json_mut_doc_t *pstDoc = NULL;
 
   /* P1-4: 任意切绑提交成功后立即清除该 Bot 的任何旧 wait_idle 挂起槽防竞态覆写 */
   bf__cluster_clear_pending_sw(pstReq->i64BotID);
 
   /* 通知旧机按新 bind_epoch 废弃旧槽，防止延迟旧流式帧回灌 */
-  if ((NULL != g_stCluster.stOpt.pfDiscardSlot) && ('\0' != pstBot->acExecDeviceID[0]) &&
+  if (('\0' != pstBot->acExecDeviceID[0]) &&
       (0 != strcmp(pstBot->acExecDeviceID, pstReq->acTargetDeviceID)))
   {
-    g_stCluster.stOpt.pfDiscardSlot(pstReq->i64BotID, pstBot->acExecDeviceID, i64NewEpoch,
-                                    g_stCluster.stOpt.pvUser);
+    if (0 != strcmp(pstBot->acExecDeviceID, g_stCluster.stStatus.acLocalDeviceID))
+    {
+      int64 i64OldTurn =
+          bf_cluster_rturn_out_turn_for_bot(pstReq->i64BotID, pstBot->acExecDeviceID);
+      if (i64OldTurn > 0)
+      {
+        (void)bf_cluster_rturn_cancel(i64OldTurn, pstReq->i64BotID, NULL);
+      }
+    }
+    if (NULL != g_stCluster.stOpt.pfDiscardSlot)
+    {
+      g_stCluster.stOpt.pfDiscardSlot(pstReq->i64BotID, pstBot->acExecDeviceID, i64NewEpoch,
+                                      g_stCluster.stOpt.pvUser);
+    }
   }
 
-  /* 若有积压排队消息，立即在新运行电脑合并拉起执行 */
-  if ((pstBot->u32QueuedCount > 0u) && (NULL != g_stCluster.stOpt.pfBotWakeQueued))
+  /* F2 Step D Gate: error 停机/禁止自动派发时绝不调用 pfBotWakeQueued */
+  if ((DM_TRUE == bAllowAutoDispatch) && (NULL != g_stCluster.stOpt.pfBotWakeQueued) &&
+      ((DM_TRUE == bFromWaitIdle) || (pstBot->u32QueuedCount > 0u)))
   {
-    (void)g_stCluster.stOpt.pfBotWakeQueued(pstReq->i64BotID, &u32Dispatched,
-                                            g_stCluster.stOpt.pvUser);
+    if (DM_OK == g_stCluster.stOpt.pfBotWakeQueued(pstReq->i64BotID, &u32Dispatched,
+                                                   g_stCluster.stOpt.pvUser))
+    {
+      bWoke = DM_TRUE;
+    }
   }
 
   pstDoc = dm_json_mut_new(DM_FALSE);
@@ -516,17 +541,201 @@ static int bf__cluster_commit_bot_switch(dm_in const bf_cluster_bot_info_st *pst
     bf__cluster_emit_mut_doc(BF_CLUSTER_TOPIC_BOT, "bot_exec_switched", pstDoc);
   }
 
-  if (NULL != pstResp)
+  if (NULL != pstRespOpt)
   {
-    memset(pstResp, 0, sizeof(*pstResp));
-    pstResp->bOk = DM_TRUE;
-    pstResp->i64BotID = pstReq->i64BotID;
-    bf_str_copy(pstResp->acExecDeviceID, sizeof(pstResp->acExecDeviceID), pstReq->acTargetDeviceID);
-    pstResp->i64BindEpoch = i64NewEpoch;
-    bf_str_copy(pstResp->acState, sizeof(pstResp->acState), "committed");
-    pstResp->u32DispatchedQueued = u32Dispatched;
+    memset(pstRespOpt, 0, sizeof(*pstRespOpt));
+    pstRespOpt->bOk = DM_TRUE;
+    pstRespOpt->i64BotID = pstReq->i64BotID;
+    bf_str_copy(pstRespOpt->acExecDeviceID, sizeof(pstRespOpt->acExecDeviceID),
+                pstReq->acTargetDeviceID);
+    pstRespOpt->i64BindEpoch = i64NewEpoch;
+    bf_str_copy(pstRespOpt->acState, sizeof(pstRespOpt->acState), "committed");
+    pstRespOpt->u32DispatchedQueued = u32Dispatched;
   }
+  if (NULL != pbWokeOut)
+  {
+    *pbWokeOut = bWoke;
+  }
+}
+
+static int bf__cluster_commit_bot_switch(dm_in const bf_cluster_bot_info_st *pstBot,
+                                         dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                         dm_out bf_bot_exec_switch_resp_st *pstResp)
+{
+  int64 i64NewEpoch = pstBot->i64BindEpoch + 1;
+  int iRc = DM_OK;
+
+  if (NULL == g_stCluster.stOpt.pfBotCommitSwitch)
+  {
+    return DM_UNSUPPORTED;
+  }
+  iRc = g_stCluster.stOpt.pfBotCommitSwitch(
+      pstReq->i64BotID, pstReq->acTargetDeviceID, pstReq->bHasExpectedBindEpoch,
+      pstReq->i64ExpectedBindEpoch, &i64NewEpoch, g_stCluster.stOpt.pvUser);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  bf__cluster_commit_step_d(pstBot, pstReq, i64NewEpoch, DM_FALSE,
+                            bf__cluster_bot_allow_direct_wake(pstReq->i64BotID), pstResp, NULL);
   return DM_OK;
+}
+
+typedef struct bf__cl_bot_sw_ctx
+{
+  bf_cluster_bot_info_st stBot;
+  bf_bot_exec_switch_req_st stReq;
+  int64 i64NewEpoch;
+  bool_t bFromWaitIdle;
+  bool_t bAllowAutoDispatch;
+  bool_t bStepDDone;
+  uint32 u32Refs;
+  uint32 u32FlushTmoJobID;
+  bf_cluster_bot_exec_switch_done_cb pfSwitchDone;
+  bf_cluster_bot_idle_done_fn pfIdleDone;
+  void *pvUser;
+} bf__cl_bot_sw_ctx_st;
+
+static void bf__cl_bot_sw_release(dm_io bf__cl_bot_sw_ctx_st *pstC)
+{
+  if ((NULL == pstC) || (0u == pstC->u32Refs))
+    return;
+  pstC->u32Refs--;
+  if (0u == pstC->u32Refs)
+    dm_free_tag(pstC);
+}
+
+static void bf__cl_bot_sw_finish_step_d(dm_io bf__cl_bot_sw_ctx_st *pstC)
+{
+  bf_bot_exec_switch_resp_st stResp;
+  bool_t bWoke = DM_FALSE;
+
+  if ((NULL == pstC) || (DM_TRUE == pstC->bStepDDone))
+    return;
+  pstC->bStepDDone = DM_TRUE;
+  if (0u != pstC->u32FlushTmoJobID)
+  {
+    uint32 u32Job = pstC->u32FlushTmoJobID;
+    pstC->u32FlushTmoJobID = 0u;
+    if (DM_OK == sched_cancel(u32Job))
+      bf__cl_bot_sw_release(pstC);
+  }
+  memset(&stResp, 0, sizeof(stResp));
+  bf__cluster_commit_step_d(&pstC->stBot, &pstC->stReq, pstC->i64NewEpoch, pstC->bFromWaitIdle,
+                            pstC->bAllowAutoDispatch, &stResp, &bWoke);
+  if (NULL != pstC->pfSwitchDone)
+    pstC->pfSwitchDone(DM_OK, &stResp, pstC->pvUser);
+  if (NULL != pstC->pfIdleDone)
+    pstC->pfIdleDone(DM_OK, bWoke, pstC->pvUser);
+}
+
+static void bf__cl_bot_sw_on_flush_done(dm_in int iRc, dm_io void *pvUser)
+{
+  bf__cl_bot_sw_ctx_st *pstC = (bf__cl_bot_sw_ctx_st *)pvUser;
+  (void)iRc;
+  bf__cl_bot_sw_finish_step_d(pstC);
+  bf__cl_bot_sw_release(pstC);
+}
+
+static void bf__cl_bot_sw_on_flush_tmo(dm_in const bf_sched_fire_ctx_st *pstFire,
+                                       dm_io void *pvUser)
+{
+  bf__cl_bot_sw_ctx_st *pstC = (bf__cl_bot_sw_ctx_st *)pvUser;
+  (void)pstFire;
+  if (NULL == pstC)
+    return;
+  pstC->u32FlushTmoJobID = 0u;
+  bf__cl_bot_sw_finish_step_d(pstC);
+  bf__cl_bot_sw_release(pstC);
+}
+
+static void bf__cl_bot_sw_on_db_done(dm_in int iRc, dm_in int64 i64NewEpoch, dm_io void *pvUser)
+{
+  bf__cl_bot_sw_ctx_st *pstC = (bf__cl_bot_sw_ctx_st *)pvUser;
+
+  if (NULL == pstC)
+    return;
+  if (DM_OK != iRc)
+  {
+    if (NULL != pstC->pfSwitchDone)
+      pstC->pfSwitchDone(iRc, NULL, pstC->pvUser);
+    if (NULL != pstC->pfIdleDone)
+      pstC->pfIdleDone(iRc, DM_FALSE, pstC->pvUser);
+    bf__cl_bot_sw_release(pstC);
+    return;
+  }
+  pstC->i64NewEpoch = i64NewEpoch;
+  if (NULL != g_stCluster.stOpt.pfFlushSyncAll)
+  {
+    bf_sched_job_req_st stTmo;
+    memset(&stTmo, 0, sizeof(stTmo));
+    stTmo.eScope = BF_SCHED_SCOPE_LOCAL_ONLY;
+    stTmo.u32DelayMs = BF__CL_SW_FLUSH_TMO_MS;
+    stTmo.pfCb = bf__cl_bot_sw_on_flush_tmo;
+    stTmo.pvUser = pstC;
+    pstC->u32Refs++;
+    if (DM_OK == sched_schedule(&stTmo, &pstC->u32FlushTmoJobID))
+      pstC->u32Refs++;
+    if (DM_OK == g_stCluster.stOpt.pfFlushSyncAll(bf__cl_bot_sw_on_flush_done, pstC,
+                                                  g_stCluster.stOpt.pvUser))
+    {
+      bf__cl_bot_sw_release(pstC);
+      return;
+    }
+    bf__cl_bot_sw_release(pstC);
+  }
+  bf__cl_bot_sw_finish_step_d(pstC);
+  bf__cl_bot_sw_release(pstC);
+}
+
+static int bf__cl_bot_sw_start_async(dm_in const bf_cluster_bot_info_st *pstBot,
+                                     dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                     dm_in bool_t bFromWaitIdle, dm_in bool_t bAllowAutoDispatch,
+                                     dm_in bf_cluster_bot_exec_switch_done_cb pfSwitchDone,
+                                     dm_in bf_cluster_bot_idle_done_fn pfIdleDone,
+                                     dm_io void *pvUser)
+{
+  bf__cl_bot_sw_ctx_st *pstC = NULL;
+  int iRc = DM_OK;
+
+  if ((NULL == g_stCluster.stOpt.pfBotCommitSwitchAsync) &&
+      (NULL == g_stCluster.stOpt.pfBotCommitSwitch))
+  {
+    return DM_UNSUPPORTED;
+  }
+  pstC = (bf__cl_bot_sw_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstC)
+  {
+    return DM_ALLOC;
+  }
+  pstC->stBot = *pstBot;
+  pstC->stReq = *pstReq;
+  pstC->u32Refs = 1u;
+  pstC->bFromWaitIdle = bFromWaitIdle;
+  pstC->bAllowAutoDispatch = bAllowAutoDispatch;
+  pstC->pfSwitchDone = pfSwitchDone;
+  pstC->pfIdleDone = pfIdleDone;
+  pstC->pvUser = pvUser;
+
+  if (NULL != g_stCluster.stOpt.pfBotCommitSwitchAsync)
+  {
+    iRc = g_stCluster.stOpt.pfBotCommitSwitchAsync(
+        pstReq->i64BotID, pstReq->acTargetDeviceID, pstReq->bHasExpectedBindEpoch,
+        pstReq->i64ExpectedBindEpoch, bf__cl_bot_sw_on_db_done, pstC, g_stCluster.stOpt.pvUser);
+    if (DM_OK != iRc)
+    {
+      dm_free_tag(pstC);
+    }
+    return iRc;
+  }
+  {
+    int64 i64NewEpoch = pstBot->i64BindEpoch + 1;
+    iRc = g_stCluster.stOpt.pfBotCommitSwitch(
+        pstReq->i64BotID, pstReq->acTargetDeviceID, pstReq->bHasExpectedBindEpoch,
+        pstReq->i64ExpectedBindEpoch, &i64NewEpoch, g_stCluster.stOpt.pvUser);
+    bf__cl_bot_sw_on_db_done(iRc, i64NewEpoch, pstC);
+    return DM_OK;
+  }
 }
 
 static int bf__cluster_queue_pending_switch(dm_in const bf_bot_exec_switch_req_st *pstReq,
@@ -571,12 +780,14 @@ static int bf__cluster_queue_pending_switch(dm_in const bf_bot_exec_switch_req_s
   return DM_OK;
 }
 
-int bf_cluster_bot_exec_device_switch(dm_in const bf_bot_exec_switch_req_st *pstReq,
-                                      dm_out bf_bot_exec_switch_resp_st *pstResp)
+static int bf__cluster_prepare_exec_switch(dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                           dm_out bf_cluster_bot_info_st *pstBotOut,
+                                           dm_out bf_bot_exec_switch_resp_st *pstPendRespOpt,
+                                           dm_out bool_t *pbQueuedPending)
 {
-  bf_cluster_bot_info_st stBot;
   int iRc = DM_OK;
 
+  *pbQueuedPending = DM_FALSE;
   if ((DM_TRUE != g_stCluster.bInited) || (NULL == pstReq) || (pstReq->i64BotID <= 0) ||
       ('\0' == pstReq->acTargetDeviceID[0]))
   {
@@ -590,21 +801,18 @@ int bf_cluster_bot_exec_device_switch(dm_in const bf_bot_exec_switch_req_st *pst
   {
     return DM_UNSUPPORTED;
   }
-  memset(&stBot, 0, sizeof(stBot));
-  iRc = g_stCluster.stOpt.pfBotGetInfo(pstReq->i64BotID, &stBot, g_stCluster.stOpt.pvUser);
+  memset(pstBotOut, 0, sizeof(*pstBotOut));
+  iRc = g_stCluster.stOpt.pfBotGetInfo(pstReq->i64BotID, pstBotOut, g_stCluster.stOpt.pvUser);
   if (DM_OK != iRc)
   {
     return iRc;
   }
-
-  iRc = bf__cluster_validate_switch_target(&stBot, pstReq);
+  iRc = bf__cluster_validate_switch_target(pstBotOut, pstReq);
   if (DM_OK != iRc)
   {
     return iRc;
   }
-
-  /* 活跃轮次处理：reject / wait_idle / stop_now */
-  if (DM_TRUE == stBot.bTurnRunning)
+  if (DM_TRUE == pstBotOut->bTurnRunning)
   {
     if (BF_SWITCH_MODE_REJECT == pstReq->eMode)
     {
@@ -612,24 +820,80 @@ int bf_cluster_bot_exec_device_switch(dm_in const bf_bot_exec_switch_req_st *pst
     }
     if (BF_SWITCH_MODE_WAIT_IDLE == pstReq->eMode)
     {
-      return bf__cluster_queue_pending_switch(pstReq, &stBot, pstResp);
+      iRc = bf__cluster_queue_pending_switch(pstReq, pstBotOut, pstPendRespOpt);
+      if (DM_OK == iRc)
+      {
+        *pbQueuedPending = DM_TRUE;
+      }
+      return iRc;
     }
     if (BF_SWITCH_MODE_STOP_NOW != pstReq->eMode)
     {
       return DM_INVALID;
     }
-    if (NULL != g_stCluster.stOpt.pfTurnCancel)
+    if (NULL == g_stCluster.stOpt.pfTurnCancel)
     {
-      iRc = g_stCluster.stOpt.pfTurnCancel(pstReq->i64BotID, stBot.acExecDeviceID,
-                                           g_stCluster.stOpt.pvUser);
-      if (DM_OK != iRc)
-      {
-        return iRc;
-      }
+      return DM_UNSUPPORTED;
+    }
+    iRc = g_stCluster.stOpt.pfTurnCancel(pstReq->i64BotID, pstBotOut->acExecDeviceID,
+                                         g_stCluster.stOpt.pvUser);
+    if (DM_OK != iRc)
+    {
+      return iRc;
     }
   }
+  return DM_OK;
+}
 
+int bf_cluster_bot_exec_device_switch(dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                      dm_out bf_bot_exec_switch_resp_st *pstResp)
+{
+  bf_cluster_bot_info_st stBot;
+  bool_t bPending = DM_FALSE;
+  int iRc = bf__cluster_prepare_exec_switch(pstReq, &stBot, pstResp, &bPending);
+  if ((DM_OK != iRc) || (DM_TRUE == bPending))
+  {
+    return iRc;
+  }
   return bf__cluster_commit_bot_switch(&stBot, pstReq, pstResp);
+}
+
+int bf_cluster_bot_exec_device_switch_async(dm_in const bf_bot_exec_switch_req_st *pstReq,
+                                            dm_in bf_cluster_bot_exec_switch_done_cb pfDone,
+                                            dm_io void *pvUser)
+{
+  bf_cluster_bot_info_st stBot;
+  bf_bot_exec_switch_resp_st stPendResp;
+  bool_t bPending = DM_FALSE;
+  int iRc = DM_OK;
+
+  if (NULL == g_stCluster.stOpt.pfBotCommitSwitchAsync)
+  {
+    memset(&stPendResp, 0, sizeof(stPendResp));
+    iRc = bf_cluster_bot_exec_device_switch(pstReq, &stPendResp);
+    if ((DM_OK == iRc) && (NULL != pfDone))
+    {
+      pfDone(DM_OK, &stPendResp, pvUser);
+    }
+    return iRc;
+  }
+  memset(&stPendResp, 0, sizeof(stPendResp));
+  iRc = bf__cluster_prepare_exec_switch(pstReq, &stBot, &stPendResp, &bPending);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  if (DM_TRUE == bPending)
+  {
+    if (NULL != pfDone)
+    {
+      pfDone(DM_OK, &stPendResp, pvUser);
+    }
+    return DM_OK;
+  }
+  return bf__cl_bot_sw_start_async(&stBot, pstReq, DM_FALSE,
+                                   bf__cluster_bot_allow_direct_wake(pstReq->i64BotID), pfDone,
+                                   NULL, pvUser);
 }
 
 int bf_cluster_on_bot_turn_idle(dm_in int64 i64BotID, dm_out bf_bot_exec_switch_resp_st *pstRespOpt)
@@ -675,6 +939,79 @@ int bf_cluster_on_bot_turn_idle(dm_in int64 i64BotID, dm_out bf_bot_exec_switch_
     return iRc;
   }
   return bf__cluster_commit_bot_switch(&stBot, &stReq, pstRespOpt);
+}
+
+int bf_cluster_on_bot_turn_idle_async(dm_in int64 i64BotID, dm_in bool_t bAllowAutoDispatch,
+                                      dm_in bf_cluster_bot_idle_done_fn pfDone, dm_io void *pvUser)
+{
+  bf__cluster_pending_sw_slot_st *pstSlot = NULL;
+  bf_bot_exec_switch_req_st stReq;
+  bf_cluster_bot_info_st stBot;
+  int iRc = DM_OK;
+
+  if ((DM_TRUE != g_stCluster.bInited) || (i64BotID <= 0))
+  {
+    return DM_INVALID;
+  }
+  pstSlot = bf__cluster_find_pending_sw(i64BotID);
+  if (NULL == pstSlot)
+  {
+    if (NULL != pfDone)
+    {
+      pfDone(DM_OK, DM_FALSE, pvUser);
+    }
+    return DM_OK;
+  }
+  if (!bf__cluster_is_write_allowed())
+  {
+    return BF_CLUSTER_E_STALE_EPOCH;
+  }
+  if (NULL == g_stCluster.stOpt.pfBotGetInfo)
+  {
+    return DM_UNSUPPORTED;
+  }
+  memset(&stBot, 0, sizeof(stBot));
+  iRc = g_stCluster.stOpt.pfBotGetInfo(i64BotID, &stBot, g_stCluster.stOpt.pvUser);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  if (DM_TRUE == stBot.bTurnRunning)
+  {
+    return BF_CLUSTER_E_BOT_BUSY;
+  }
+  stReq = pstSlot->stReq;
+  pstSlot->bUsed = DM_FALSE;
+
+  iRc = bf__cluster_validate_switch_target(&stBot, &stReq);
+  if (DM_OK != iRc)
+  {
+    if (NULL != pfDone)
+    {
+      pfDone(iRc, DM_FALSE, pvUser);
+    }
+    return DM_OK;
+  }
+  return bf__cl_bot_sw_start_async(&stBot, &stReq, DM_TRUE, bAllowAutoDispatch, NULL, pfDone,
+                                   pvUser);
+}
+
+int bf_cluster_bot_apply_remote_commit(dm_in int64 i64BotID, dm_in const char *pcExecDeviceID,
+                                       dm_in int64 i64BindEpoch,
+                                       dm_in bf_cluster_bot_commit_done_fn pfDone,
+                                       dm_io void *pvUser)
+{
+  if ((DM_TRUE != g_stCluster.bInited) || (i64BotID <= 0) || (NULL == pcExecDeviceID) ||
+      ('\0' == pcExecDeviceID[0]) || (i64BindEpoch <= 0))
+  {
+    return DM_INVALID;
+  }
+  if (NULL == g_stCluster.stOpt.pfBotMirrorCommit)
+  {
+    return DM_UNSUPPORTED;
+  }
+  return g_stCluster.stOpt.pfBotMirrorCommit(i64BotID, pcExecDeviceID, i64BindEpoch, pfDone, pvUser,
+                                             g_stCluster.stOpt.pvUser);
 }
 
 int bf_cluster_verify_bot_bind_epoch(dm_in int64 i64BotID, dm_in int64 i64FrameBindEpoch)
@@ -970,6 +1307,32 @@ static int bf__cluster_verify_exec_gates(dm_in const bf_tool_exec_req_st *pstReq
   return DM_OK;
 }
 
+static void bf__cluster_record_tool_exec_audit(dm_in const bf_tool_exec_req_st *pstReq,
+                                               dm_in const char *pcStatus, dm_in int iErrCode,
+                                               dm_in const char *pcTodoID)
+{
+  bf_exec_audit_item_st stAud;
+
+  if (NULL == pstReq)
+  {
+    return;
+  }
+  memset(&stAud, 0, sizeof(stAud));
+  stAud.i64BotID = pstReq->i64BotID;
+  stAud.i64ProjID = pstReq->i64ProjID;
+  bf_str_copy(stAud.acCallerDeviceID, sizeof(stAud.acCallerDeviceID), pstReq->acOriginDeviceID);
+  bf_str_copy(stAud.acTargetDeviceID, sizeof(stAud.acTargetDeviceID), pstReq->acTargetDeviceID);
+  bf_str_copy(stAud.acOp, sizeof(stAud.acOp), pstReq->acOp);
+  bf_str_copy(stAud.acCmdSummary, sizeof(stAud.acCmdSummary), pstReq->acTargetPath);
+  bf_str_copy(stAud.acStatus, sizeof(stAud.acStatus), pcStatus);
+  stAud.i32ErrorCode = iErrCode;
+  if (NULL != pcTodoID)
+  {
+    bf_str_copy(stAud.acTodoID, sizeof(stAud.acTodoID), pcTodoID);
+  }
+  (void)bf_cluster_exec_audit_record(&stAud);
+}
+
 int bf_cluster_dev_tool_exec(dm_in const bf_tool_exec_req_st *pstReq,
                              dm_out bf_tool_exec_resp_st *pstResp)
 {
@@ -992,6 +1355,7 @@ int bf_cluster_dev_tool_exec(dm_in const bf_tool_exec_req_st *pstReq,
   iRc = bf__cluster_verify_exec_gates(pstReq, u32ReqScope);
   if (DM_OK != iRc)
   {
+    bf__cluster_record_tool_exec_audit(pstReq, "denied", iRc, "");
     return iRc;
   }
 
@@ -1001,6 +1365,7 @@ int bf_cluster_dev_tool_exec(dm_in const bf_tool_exec_req_st *pstReq,
     if ((DM_TRUE == bf__cluster_path_has_escape(pstReq->acTargetPath)) ||
         (NULL == g_stCluster.stOpt.pfCheckWorkspacePath))
     {
+      bf__cluster_record_tool_exec_audit(pstReq, "denied", BF_TOOL_E_PATH_ESCAPE, "");
       return BF_TOOL_E_PATH_ESCAPE;
     }
     iRc = g_stCluster.stOpt.pfCheckWorkspacePath(pstReq->i64ProjID, pstReq->acProjUID,
@@ -1008,6 +1373,7 @@ int bf_cluster_dev_tool_exec(dm_in const bf_tool_exec_req_st *pstReq,
                                                  pstReq->acTargetPath, g_stCluster.stOpt.pvUser);
     if (DM_OK != iRc)
     {
+      bf__cluster_record_tool_exec_audit(pstReq, "denied", BF_TOOL_E_PATH_ESCAPE, "");
       return BF_TOOL_E_PATH_ESCAPE;
     }
   }
@@ -1017,11 +1383,13 @@ int bf_cluster_dev_tool_exec(dm_in const bf_tool_exec_req_st *pstReq,
   {
     if (DM_TRUE != g_stCluster.stStatus.bAllowDesktopTakeover)
     {
+      bf__cluster_record_tool_exec_audit(pstReq, "denied", DM_PERM, "");
       return DM_PERM;
     }
     if ((NULL != g_stCluster.stOpt.pfIsLocalUserActive) &&
         (DM_TRUE == g_stCluster.stOpt.pfIsLocalUserActive(g_stCluster.stOpt.pvUser)))
     {
+      bf__cluster_record_tool_exec_audit(pstReq, "denied", BF_TOOL_E_TAKEOVER_ACTIVE, "");
       return BF_TOOL_E_TAKEOVER_ACTIVE;
     }
   }
@@ -1051,15 +1419,18 @@ int bf_cluster_dev_tool_exec(dm_in const bf_tool_exec_req_st *pstReq,
       iRc = gate_todo_open(&stTodo, pstResp->acTodoID, sizeof(pstResp->acTodoID));
       if (DM_OK != iRc)
       {
+        bf__cluster_record_tool_exec_audit(pstReq, "error", iRc, "");
         return iRc;
       }
       pstResp->bAllowed = DM_FALSE;
       pstResp->bPendingApproval = DM_TRUE;
+      bf__cluster_record_tool_exec_audit(pstReq, "pending_approval", DM_BUSY, pstResp->acTodoID);
       return DM_BUSY;
     }
   }
 
   pstResp->bAllowed = DM_TRUE;
   pstResp->bPendingApproval = DM_FALSE;
+  bf__cluster_record_tool_exec_audit(pstReq, "allowed", DM_OK, "");
   return DM_OK;
 }

@@ -396,6 +396,30 @@ static void proxy__apply_client_hdr_line(dm_in const char *pcLine, dm_in size_t 
     {
       pstOut->bUnsupportedTe = DM_TRUE;
     }
+    return;
+  }
+  if ((17u == uKLen) && (0 == bf__proxy_strncasecmp(pcLine, "anthropic-version", 17u)))
+  {
+    proxy__copy_hdr_slice(pstOut->stFwd.acAnthropicVer, sizeof(pstOut->stFwd.acAnthropicVer), pcV,
+                          uVLen);
+  }
+  else if ((14u == uKLen) && (0 == bf__proxy_strncasecmp(pcLine, "anthropic-beta", 14u)))
+  {
+    proxy__copy_hdr_slice(pstOut->stFwd.acAnthropicBeta, sizeof(pstOut->stFwd.acAnthropicBeta), pcV,
+                          uVLen);
+  }
+  else if ((12u == uKLen) && (0 == bf__proxy_strncasecmp(pcLine, "http-referer", 12u)))
+  {
+    proxy__copy_hdr_slice(pstOut->stFwd.acHttpReferer, sizeof(pstOut->stFwd.acHttpReferer), pcV,
+                          uVLen);
+  }
+  else if ((7u == uKLen) && (0 == bf__proxy_strncasecmp(pcLine, "x-title", 7u)))
+  {
+    proxy__copy_hdr_slice(pstOut->stFwd.acXTitle, sizeof(pstOut->stFwd.acXTitle), pcV, uVLen);
+  }
+  else if ((6u == uKLen) && (0 == bf__proxy_strncasecmp(pcLine, "accept", 6u)))
+  {
+    proxy__copy_hdr_slice(pstOut->stFwd.acAccept, sizeof(pstOut->stFwd.acAccept), pcV, uVLen);
   }
 }
 
@@ -443,17 +467,41 @@ bool_t bf__proxy_parse_client_headers(dm_in const char *pcHdr, dm_in size_t uHdr
   return DM_TRUE;
 }
 
-int bf__proxy_build_up_wire_req(dm_in const char *pcMethod, dm_in const char *pcOutPath,
-                                dm_in const bf_proxy_url_parts_st *pstUrl,
-                                dm_in bool_t bPrependBasePath, dm_in const char *pcContentType,
-                                dm_in bf_proxy_auth_mode_et eAuthMode, dm_in const char *pcSecret,
-                                dm_in const char *pcBody, dm_in size_t uBodyLen,
-                                dm_io bf_jbuf_st *pstWire)
+static int wire__append_hdr_kv(dm_io bf_jbuf_st *pstWire, dm_in const char *pcName,
+                               dm_in const char *pcVal)
 {
-  char acHostHdr[320];
+  int iRc = DM_OK;
+  if ((NULL == pcVal) || ('\0' == pcVal[0]))
+  {
+    return DM_OK;
+  }
+  iRc = bf_jbuf_append_s(pstWire, pcName);
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstWire, ": ");
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstWire, pcVal);
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstWire, "\r\n");
+  return iRc;
+}
+
+int bf__proxy_build_up_wire_req_ex(dm_in const char *pcMethod, dm_in const char *pcOutPath,
+                                   dm_in const bf_proxy_url_parts_st *pstUrl,
+                                   dm_in bool_t bPrependBasePath, dm_in const char *pcContentType,
+                                   dm_in bf_proxy_auth_mode_et eAuthMode,
+                                   dm_in const char *pcSecret, dm_in const char *pcBody,
+                                   dm_in size_t uBodyLen,
+                                   dm_in const bf_proxy_wire_extra_st *pstExtraOpt,
+                                   dm_io bf_jbuf_st *pstWire)
+{
+  char acHostHdr[384];
   int iN = 0;
   int iRc = DM_OK;
+  bool_t bOmitPort = ((DM_TRUE == pstUrl->bIsHttps) && (443u == pstUrl->u16Port)) ||
+                     ((DM_FALSE == pstUrl->bIsHttps) && (80u == pstUrl->u16Port));
   const char *pcTarget = ((NULL != pcOutPath) && ('\0' != pcOutPath[0])) ? pcOutPath : "/";
+  const bf_proxy_fwd_hdrs_st *pstFwd = (NULL != pstExtraOpt) ? pstExtraOpt->pstFwd : NULL;
+  bool_t bIsAnth = (NULL != pstExtraOpt) ? pstExtraOpt->bIsAnthropicCompat : DM_FALSE;
 
   iRc = bf_jbuf_append_s(pstWire, pcMethod);
   if (DM_OK == iRc)
@@ -479,17 +527,46 @@ int bf__proxy_build_up_wire_req(dm_in const char *pcMethod, dm_in const char *pc
   }
   if (DM_OK == iRc)
   {
-    iN = snprintf(acHostHdr, sizeof(acHostHdr),
-                  " HTTP/1.1\r\nHost: %s:%u\r\nContent-Type: %s\r\n"
-                  "Content-Length: %zu\r\nConnection: close\r\n",
-                  pstUrl->acHost, (unsigned)pstUrl->u16Port,
-                  ((NULL != pcContentType) && ('\0' != pcContentType[0])) ? pcContentType
-                                                                          : "application/json",
-                  uBodyLen);
+    const char *pcCt = ((NULL != pcContentType) && ('\0' != pcContentType[0])) ? pcContentType
+                                                                               : "application/json";
+    if (DM_TRUE == bOmitPort)
+    {
+      iN = snprintf(acHostHdr, sizeof(acHostHdr),
+                    " HTTP/1.1\r\nHost: %s\r\nContent-Type: %s\r\n"
+                    "Content-Length: %zu\r\nConnection: close\r\n",
+                    pstUrl->acHost, pcCt, uBodyLen);
+    }
+    else
+    {
+      iN = snprintf(acHostHdr, sizeof(acHostHdr),
+                    " HTTP/1.1\r\nHost: %s:%u\r\nContent-Type: %s\r\n"
+                    "Content-Length: %zu\r\nConnection: close\r\n",
+                    pstUrl->acHost, (unsigned)pstUrl->u16Port, pcCt, uBodyLen);
+    }
     if ((iN > 0) && ((size_t)iN < sizeof(acHostHdr)))
     {
       iRc = bf_jbuf_append_n(pstWire, acHostHdr, (size_t)iN);
     }
+  }
+  if (DM_OK == iRc)
+  {
+    const char *pcAnthVer =
+        ((NULL != pstFwd) && ('\0' != pstFwd->acAnthropicVer[0])) ? pstFwd->acAnthropicVer : "";
+    if (('\0' == pcAnthVer[0]) && (DM_TRUE == bIsAnth))
+    {
+      pcAnthVer = "2023-06-01";
+    }
+    iRc = wire__append_hdr_kv(pstWire, "anthropic-version", pcAnthVer);
+  }
+  if ((DM_OK == iRc) && (NULL != pstFwd))
+  {
+    iRc = wire__append_hdr_kv(pstWire, "anthropic-beta", pstFwd->acAnthropicBeta);
+    if (DM_OK == iRc)
+      iRc = wire__append_hdr_kv(pstWire, "HTTP-Referer", pstFwd->acHttpReferer);
+    if (DM_OK == iRc)
+      iRc = wire__append_hdr_kv(pstWire, "X-Title", pstFwd->acXTitle);
+    if (DM_OK == iRc)
+      iRc = wire__append_hdr_kv(pstWire, "Accept", pstFwd->acAccept);
   }
   if ((DM_OK == iRc) && (NULL != pcSecret) && ('\0' != pcSecret[0]))
   {
@@ -653,4 +730,87 @@ bool_t bf__proxy_extract_passthrough_usage(dm_in const char *pcBuf, dm_in size_t
     pcP = (NULL != pcNl) ? (pcNl + 1) : pcEnd;
   }
   return bFound;
+}
+
+void bf__proxy_chunk_dec_reset(dm_io bf_proxy_chunk_dec_st *pstDec)
+{
+  if (NULL == pstDec)
+  {
+    return;
+  }
+  pstDec->u8State = 0u;
+  pstDec->uChunkRem = 0u;
+  pstDec->stLine.uLen = 0u;
+  if (NULL != pstDec->stLine.pcBuf)
+  {
+    pstDec->stLine.pcBuf[0] = '\0';
+  }
+}
+
+int bf__proxy_chunk_dec_feed(dm_io bf_proxy_chunk_dec_st *pstDec, dm_in const char *pcData,
+                             dm_in size_t uLen, dm_in bf_proxy_chunk_data_cb pfOnData,
+                             dm_io void *pvUser)
+{
+  size_t i = 0u;
+  int iRc = DM_OK;
+
+  if ((NULL == pstDec) || (NULL == pfOnData))
+  {
+    return DM_INVALID;
+  }
+  while ((i < uLen) && (DM_OK == iRc) && (3u != pstDec->u8State))
+  {
+    if (0u == pstDec->u8State)
+    {
+      if ('\n' == pcData[i])
+      {
+        size_t uSz = 0u;
+        const char *pcLine = (NULL != pstDec->stLine.pcBuf) ? pstDec->stLine.pcBuf : "";
+        if (DM_FALSE == bf__proxy_chunk_parse_hex(pcLine, &uSz))
+        {
+          return DM_HTTP_BAD_REQ;
+        }
+        pstDec->stLine.uLen = 0u;
+        if (0u == uSz)
+        {
+          pstDec->u8State = 3u;
+        }
+        else
+        {
+          pstDec->uChunkRem = uSz;
+          pstDec->u8State = 1u;
+        }
+      }
+      else if ('\r' != pcData[i])
+      {
+        if (pstDec->stLine.uLen >= BF_PROXY_MAX_SSE_LINE_BYTES)
+        {
+          return DM_OVERFLOW;
+        }
+        iRc = bf_jbuf_append_c(&pstDec->stLine, pcData[i]);
+      }
+      i++;
+    }
+    else if (1u == pstDec->u8State)
+    {
+      size_t uAvail = uLen - i;
+      size_t uTake = (uAvail < pstDec->uChunkRem) ? uAvail : pstDec->uChunkRem;
+      iRc = pfOnData(pvUser, pcData + i, uTake);
+      i += uTake;
+      pstDec->uChunkRem -= uTake;
+      if (0u == pstDec->uChunkRem)
+      {
+        pstDec->u8State = 2u;
+      }
+    }
+    else if (2u == pstDec->u8State)
+    {
+      if ('\n' == pcData[i])
+      {
+        pstDec->u8State = 0u;
+      }
+      i++;
+    }
+  }
+  return iRc;
 }

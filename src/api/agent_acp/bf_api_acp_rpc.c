@@ -8,8 +8,11 @@
 
 #define DM_LOG_MOD "api.acp.rpc"
 
+#include "bf_api_acp_judge.h"
 #include "bf_api_acp_priv.h"
 #include "svc/usage/bf_svc_usage_ext.h"
+
+int bf_acp_rules_mount_rpc_telemetry(dm_in bf_acp_rpc_done_cb pfDone, dm_io void *pvDoneUser);
 
 #include <stdio.h>
 #include <string.h>
@@ -86,8 +89,8 @@ static bool_t bf_acp__has_any_live_model(void)
   for (u32I = 0u; u32I < BF_VENDOR_COUNT; u32I++)
   {
     uint32 u32Cnt = 0u;
-    if ((DM_TRUE == catalog_runtime_models_get(g_astBfVendors[u32I].pcID, NULL, 0u, NULL, 0u,
-                                               &u32Cnt)) &&
+    if ((DM_TRUE ==
+         catalog_runtime_models_get(g_astBfVendors[u32I].pcID, NULL, 0u, NULL, 0u, &u32Cnt)) &&
         (u32Cnt > 0u))
     {
       return DM_TRUE;
@@ -281,10 +284,9 @@ static int bf_acp__rpc_vendor_list(dm_in bf_acp_rpc_done_cb pfDone, dm_io void *
     }
     for (u32K = 0u; (DM_OK == iRc) && (u32K < u32RtCnt); u32K++)
     {
-      iRc = bf_acp__rpc_append_model_item(&pcBuf, &uLen, &uCap, (u32MOut > 0u) ? DM_TRUE : DM_FALSE,
-                                          pstV->pcID, pastRt[u32K].acModelID,
-                                          pastRt[u32K].acDisplayName,
-                                          pastRt[u32K].u32ContextWindow);
+      iRc = bf_acp__rpc_append_model_item(
+          &pcBuf, &uLen, &uCap, (u32MOut > 0u) ? DM_TRUE : DM_FALSE, pstV->pcID,
+          pastRt[u32K].acModelID, pastRt[u32K].acDisplayName, pastRt[u32K].u32ContextWindow);
       u32MOut++;
     }
   }
@@ -722,6 +724,16 @@ int bf_acp_rpc_dispatch(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in uint32 
     break;
   case BF_RPC_AGENT_ACP_TRACE:
     iRc = bf_acp__rpc_trace_list(pstRoot, pfDone, pvDoneUser);
+    break;
+  case BF_RPC_AGENT_RULES_GET:
+    iRc = bf_acp_rules_mount_rpc_telemetry(pfDone, pvDoneUser);
+    break;
+  case BF_RPC_AGENT_SEMANTIC_JUDGE:
+    iRc = bf_acp_semantic_judge_rpc(pstRoot, pfDone, pvDoneUser);
+    if (DM_OK != iRc)
+    {
+      bf_acp__rpc_emit_err(pfDone, pvDoneUser, iRc, NULL);
+    }
     break;
   default:
     iRc = DM_LINK_ERR_NOT_FOUND;

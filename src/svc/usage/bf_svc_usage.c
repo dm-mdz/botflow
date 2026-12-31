@@ -58,6 +58,7 @@ typedef struct bf_usage_mgr
 } bf_usage_mgr_st;
 
 static bf_usage_mgr_st g_stUsageMgr;
+static uint32 g_u32UsageEpoch = 1u;
 
 /* ======================== 5 张独占表 DDL（03 册 §3.1） ======================== */
 
@@ -146,6 +147,11 @@ const bf_svc_usage_hooks_st *usage__hooks_get(void)
 bool_t usage__is_inited(void)
 {
   return g_stUsageMgr.bInited;
+}
+
+uint32 usage__epoch_get(void)
+{
+  return g_u32UsageEpoch;
 }
 
 void usage__budgets_replace_mem(dm_in const bf_usage_budget_slot_st *pastSlots,
@@ -330,6 +336,7 @@ int bf_svc_usage_init(dm_in const bf_svc_usage_hooks_st *pstHooks)
   {
     return DM_OK;
   }
+  g_u32UsageEpoch++;
   memset(&g_stUsageMgr, 0, sizeof(g_stUsageMgr));
   if (NULL != pstHooks)
   {
@@ -367,6 +374,8 @@ int bf_svc_usage_init(dm_in const bf_svc_usage_hooks_st *pstHooks)
 
 void bf_svc_usage_fini(void)
 {
+  g_u32UsageEpoch++;
+  g_stUsageMgr.bInited = DM_FALSE;
   cat__probe_reset();
   cat__cli_overrides_reset();
   cat__skills_cache_reset();
@@ -567,6 +576,7 @@ static void usage__budget_accumulate_and_alert(dm_in int64 i64ProjID, dm_in doub
 
 typedef struct usage_record_job
 {
+  uint32 u32Epoch;
   int64 i64TurnID;
   char acTurnUid[BF_USAGE_UID_CAP];
   int64 i64ProjID;
@@ -654,9 +664,12 @@ static int usage__record_turn_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 static void usage__record_turn_done(dm_in int iRc, dm_io void *pvUser)
 {
   usage_record_job_st *pstJ = (usage_record_job_st *)pvUser;
+  bool_t bCurrent = ((pstJ->u32Epoch == g_u32UsageEpoch) && (DM_TRUE == g_stUsageMgr.bInited))
+                        ? DM_TRUE
+                        : DM_FALSE;
 
-  /* P1-5: 仅在 DB 实际新插 1 行（changes()==1）后才累加预算，彻底防重启重报翻倍 */
-  if ((DM_OK == iRc) && (DM_TRUE == pstJ->bInserted))
+  /* P1-5 & BF-836: 仅在同代次且 DB 实际新插 1 行后才累加预算，切号排空绝不回写旧账 */
+  if ((DM_TRUE == bCurrent) && (DM_OK == iRc) && (DM_TRUE == pstJ->bInserted))
   {
     usage__budget_accumulate_and_alert(pstJ->i64ProjID, pstJ->dCostUsd, pstJ->i64TotalTokens,
                                        pstJ->i64CreatedMs);
@@ -668,7 +681,7 @@ static void usage__record_turn_done(dm_in int iRc, dm_io void *pvUser)
   }
   if (NULL != pstJ->pfDone)
   {
-    pstJ->pfDone(iRc, pstJ->pvUser);
+    pstJ->pfDone((DM_TRUE == bCurrent) ? iRc : BF_ACCT_E_SWITCHING, pstJ->pvUser);
   }
   dm_free_tag(pstJ);
 }
@@ -754,6 +767,7 @@ int usage_record_turn_async(dm_in const bf_usage_turn_in_st *pstIn,
   {
     return DM_ALLOC;
   }
+  pstJob->u32Epoch = g_u32UsageEpoch;
   pstJob->i64TurnID = pstIn->i64TurnID;
   bf_str_copy(pstJob->acTurnUid, sizeof(pstJob->acTurnUid), acTurnUid);
   pstJob->i64ProjID = pstIn->i64ProjID;
@@ -778,7 +792,6 @@ int usage_record_turn_async(dm_in const bf_usage_turn_in_st *pstIn,
   pstJob->pfDone = pfDone;
   pstJob->pvUser = pvUser;
 
-  usage_quota_mark_dirty(pstIn->pcVendor);
   iRc = dm_db_submit(usage__record_turn_job, usage__record_turn_done, pstJob);
   if (DM_OK != iRc)
   {
@@ -851,6 +864,7 @@ int budget_check_gate(dm_in int64 i64ProjID, dm_out bf_budget_level_et *peLevel)
 
 typedef struct usage_budget_set_job
 {
+  uint32 u32Epoch;
   char acScopeType[16];
   int64 i64ScopeID;
   char acPeriod[16];
@@ -917,8 +931,11 @@ static int usage__budget_set_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 static void usage__budget_set_done(dm_in int iRc, dm_io void *pvUser)
 {
   usage_budget_set_job_st *pstJ = (usage_budget_set_job_st *)pvUser;
+  bool_t bCurrent = ((pstJ->u32Epoch == g_u32UsageEpoch) && (DM_TRUE == g_stUsageMgr.bInited))
+                        ? DM_TRUE
+                        : DM_FALSE;
 
-  if (DM_OK == iRc)
+  if ((DM_TRUE == bCurrent) && (DM_OK == iRc))
   {
     uint32 u32I = 0u;
     for (u32I = 0u; u32I < BF_USAGE_BUDGET_MAX; u32I++)
@@ -936,7 +953,7 @@ static void usage__budget_set_done(dm_in int iRc, dm_io void *pvUser)
   }
   if (NULL != pstJ->pfDone)
   {
-    pstJ->pfDone(iRc, pstJ->pvUser);
+    pstJ->pfDone((DM_TRUE == bCurrent) ? iRc : BF_ACCT_E_SWITCHING, pstJ->pvUser);
   }
   dm_free_tag(pstJ);
 }
@@ -1023,6 +1040,7 @@ int usage_budget_set(dm_in const bf_usage_budget_cfg_st *pstCfg, dm_in bf_usage_
   {
     return DM_ALLOC;
   }
+  pstJ->u32Epoch = g_u32UsageEpoch;
   bf_str_copy(pstJ->acScopeType, sizeof(pstJ->acScopeType), pstSlot->acScopeType);
   pstJ->i64ScopeID = pstSlot->i64ScopeID;
   bf_str_copy(pstJ->acPeriod, sizeof(pstJ->acPeriod), pstSlot->acPeriod);
@@ -1094,314 +1112,4 @@ int usage_budget_get(dm_in const char *pcScopeType, dm_in int64 i64ScopeID,
     }
   }
   return DM_NOT_FOUND;
-}
-
-/* ======================== 逐轮明细与汇总联合查询（P0-2 / BF-692） ======================== */
-
-typedef struct usage_turns_job
-{
-  int64 i64ProjID;
-  char acVendor[32];
-  int64 i64SinceMs;
-  int32 i32TzOffsetMin;
-  uint32 u32Limit;
-  bf_usage_summary_st stSum;
-  bf_usage_turn_row_st *pastRows;
-  uint32 u32Count;
-  bf_usage_daily_bucket_st *pastDaily;
-  uint32 u32DailyCount;
-  bf_usage_vendor_bucket_st *pastVendors;
-  uint32 u32VendorCount;
-  bf_usage_turns_cb pfDone;
-  void *pvUser;
-} usage_turns_job_st;
-
-static int usage__query_summary_db(dm_in dm_db_st *pstDb, dm_io usage_turns_job_st *pstJ)
-{
-  dm_stmt_st *pstStmt = NULL;
-  int iRc = dm_db_prep(
-      pstDb,
-      "SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
-      "COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_creation_tokens), 0), "
-      "COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cost_usd), 0.0) "
-      "FROM acct_usage "
-      "WHERE (?1 <= 0 OR proj_id=?1) AND (?2 = '' OR vendor=?2) AND (?3 <= 0 OR created_ms >= ?3);",
-      &pstStmt);
-
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64ProjID);
-  (void)dm_db_bind_text(pstStmt, 2, pstJ->acVendor, -1);
-  (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64SinceMs);
-  if (DM_DB_ROW == dm_db_step(pstStmt))
-  {
-    pstJ->stSum.i64RowCount = dm_db_col_int64(pstStmt, 0);
-    pstJ->stSum.i64InputTokens = dm_db_col_int64(pstStmt, 1);
-    pstJ->stSum.i64OutputTokens = dm_db_col_int64(pstStmt, 2);
-    pstJ->stSum.i64CacheReadTokens = dm_db_col_int64(pstStmt, 3);
-    pstJ->stSum.i64CacheCreateTokens = dm_db_col_int64(pstStmt, 4);
-    pstJ->stSum.i64ReasoningTokens = dm_db_col_int64(pstStmt, 5);
-    pstJ->stSum.dCostUsd = usage__clamp_usd(dm_db_col_double(pstStmt, 6));
-  }
-  dm_db_finalize(pstStmt);
-  return DM_OK;
-}
-
-static int usage__query_daily_db(dm_in dm_db_st *pstDb, dm_io usage_turns_job_st *pstJ)
-{
-  dm_stmt_st *pstStmt = NULL;
-  int64 i64TzOffsetMs = (int64)pstJ->i32TzOffsetMin * 60000LL;
-  uint32 u32I = 0u;
-  int iRc = dm_db_prep(
-      pstDb,
-      "SELECT strftime('%Y-%m-%d', (created_ms + ?4) / 1000.0, 'unixepoch') AS d, "
-      "COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
-      "COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_creation_tokens), 0), "
-      "COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cost_usd), 0.0) "
-      "FROM acct_usage "
-      "WHERE (?1 <= 0 OR proj_id=?1) AND (?2 = '' OR vendor=?2) AND (?3 <= 0 OR created_ms >= ?3) "
-      "GROUP BY d ORDER BY d DESC LIMIT ?5;",
-      &pstStmt);
-
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64ProjID);
-  (void)dm_db_bind_text(pstStmt, 2, pstJ->acVendor, -1);
-  (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64SinceMs);
-  (void)dm_db_bind_int64(pstStmt, 4, i64TzOffsetMs);
-  (void)dm_db_bind_int64(pstStmt, 5, (int64)BF_USAGE_DAILY_BUCKET_MAX);
-  while ((pstJ->u32DailyCount < BF_USAGE_DAILY_BUCKET_MAX) && (DM_DB_ROW == dm_db_step(pstStmt)))
-  {
-    bf_usage_daily_bucket_st *pstD = &pstJ->pastDaily[pstJ->u32DailyCount++];
-    memset(pstD, 0, sizeof(*pstD));
-    bf_str_copy(pstD->acDate, sizeof(pstD->acDate), dm_db_col_text(pstStmt, 0));
-    pstD->i64Turns = dm_db_col_int64(pstStmt, 1);
-    pstD->i64InputTokens = dm_db_col_int64(pstStmt, 2);
-    pstD->i64OutputTokens = dm_db_col_int64(pstStmt, 3);
-    pstD->i64CacheReadTokens = dm_db_col_int64(pstStmt, 4);
-    pstD->i64CacheCreateTokens = dm_db_col_int64(pstStmt, 5);
-    pstD->i64ReasoningTokens = dm_db_col_int64(pstStmt, 6);
-    pstD->dCostUsd = usage__clamp_usd(dm_db_col_double(pstStmt, 7));
-  }
-  dm_db_finalize(pstStmt);
-  for (u32I = 0u; u32I < (pstJ->u32DailyCount / 2u); u32I++)
-  {
-    uint32 u32Opp = pstJ->u32DailyCount - 1u - u32I;
-    bf_usage_daily_bucket_st stTmp = pstJ->pastDaily[u32I];
-    pstJ->pastDaily[u32I] = pstJ->pastDaily[u32Opp];
-    pstJ->pastDaily[u32Opp] = stTmp;
-  }
-  return DM_OK;
-}
-
-static int usage__query_vendor_db(dm_in dm_db_st *pstDb, dm_io usage_turns_job_st *pstJ)
-{
-  dm_stmt_st *pstStmt = NULL;
-  int iRc = dm_db_prep(
-      pstDb,
-      "SELECT vendor, COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
-      "COALESCE(SUM(cache_read_tokens), 0), COALESCE(SUM(cache_creation_tokens), 0), "
-      "COALESCE(SUM(reasoning_tokens), 0), COALESCE(SUM(cost_usd), 0.0) "
-      "FROM acct_usage "
-      "WHERE (?1 <= 0 OR proj_id=?1) AND (?2 = '' OR vendor=?2) AND (?3 <= 0 OR created_ms >= ?3) "
-      "GROUP BY vendor "
-      "ORDER BY (COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0) + "
-      "COALESCE(SUM(cache_read_tokens), 0) + COALESCE(SUM(cache_creation_tokens), 0) + "
-      "COALESCE(SUM(reasoning_tokens), 0)) DESC, vendor ASC LIMIT ?4;",
-      &pstStmt);
-
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64ProjID);
-  (void)dm_db_bind_text(pstStmt, 2, pstJ->acVendor, -1);
-  (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64SinceMs);
-  (void)dm_db_bind_int64(pstStmt, 4, (int64)BF_USAGE_VENDOR_BUCKET_MAX);
-  while ((pstJ->u32VendorCount < BF_USAGE_VENDOR_BUCKET_MAX) && (DM_DB_ROW == dm_db_step(pstStmt)))
-  {
-    bf_usage_vendor_bucket_st *pstV = &pstJ->pastVendors[pstJ->u32VendorCount++];
-    memset(pstV, 0, sizeof(*pstV));
-    bf_str_copy(pstV->acVendor, sizeof(pstV->acVendor), dm_db_col_text(pstStmt, 0));
-    pstV->i64Turns = dm_db_col_int64(pstStmt, 1);
-    pstV->i64InputTokens = dm_db_col_int64(pstStmt, 2);
-    pstV->i64OutputTokens = dm_db_col_int64(pstStmt, 3);
-    pstV->i64CacheReadTokens = dm_db_col_int64(pstStmt, 4);
-    pstV->i64CacheCreateTokens = dm_db_col_int64(pstStmt, 5);
-    pstV->i64ReasoningTokens = dm_db_col_int64(pstStmt, 6);
-    pstV->dCostUsd = usage__clamp_usd(dm_db_col_double(pstStmt, 7));
-  }
-  dm_db_finalize(pstStmt);
-  return DM_OK;
-}
-
-static int usage__query_turns_rows_db(dm_in dm_db_st *pstDb, dm_io usage_turns_job_st *pstJ)
-{
-  dm_stmt_st *pstStmt = NULL;
-  int iRc = dm_db_prep(
-      pstDb,
-      "SELECT id, proj_id, bot_id, conv_id, turn_id, vendor, model, "
-      "input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, reasoning_tokens, "
-      "cost_usd, ttft_ms, gen_ms, tps, data_source, created_ms "
-      "FROM acct_usage "
-      "WHERE (?1 <= 0 OR proj_id=?1) AND (?2 = '' OR vendor=?2) AND (?3 <= 0 OR created_ms >= ?3) "
-      "ORDER BY created_ms DESC, id DESC LIMIT ?4;",
-      &pstStmt);
-
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64ProjID);
-  (void)dm_db_bind_text(pstStmt, 2, pstJ->acVendor, -1);
-  (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64SinceMs);
-  (void)dm_db_bind_int64(pstStmt, 4, (int64)pstJ->u32Limit);
-  while ((pstJ->u32Count < pstJ->u32Limit) && (DM_DB_ROW == dm_db_step(pstStmt)))
-  {
-    bf_usage_turn_row_st *pstR = &pstJ->pastRows[pstJ->u32Count++];
-    memset(pstR, 0, sizeof(*pstR));
-    pstR->i64ID = dm_db_col_int64(pstStmt, 0);
-    pstR->i64ProjID = dm_db_col_int64(pstStmt, 1);
-    pstR->i64BotID = dm_db_col_int64(pstStmt, 2);
-    pstR->i64ConvID = dm_db_col_int64(pstStmt, 3);
-    pstR->i64TurnID = dm_db_col_int64(pstStmt, 4);
-    bf_str_copy(pstR->acVendor, sizeof(pstR->acVendor), dm_db_col_text(pstStmt, 5));
-    bf_str_copy(pstR->acModel, sizeof(pstR->acModel), dm_db_col_text(pstStmt, 6));
-    pstR->i64InputTokens = dm_db_col_int64(pstStmt, 7);
-    pstR->i64OutputTokens = dm_db_col_int64(pstStmt, 8);
-    pstR->i64CacheReadTokens = dm_db_col_int64(pstStmt, 9);
-    pstR->i64CacheCreateTokens = dm_db_col_int64(pstStmt, 10);
-    pstR->i64ReasoningTokens = dm_db_col_int64(pstStmt, 11);
-    pstR->dCostUsd = usage__clamp_usd(dm_db_col_double(pstStmt, 12));
-    pstR->i64TtftMs = dm_db_col_int64(pstStmt, 13);
-    pstR->i64GenMs = dm_db_col_int64(pstStmt, 14);
-    pstR->dTps = dm_db_col_double(pstStmt, 15);
-    bf_str_copy(pstR->acDataSource, sizeof(pstR->acDataSource), dm_db_col_text(pstStmt, 16));
-    pstR->i64CreatedMs = dm_db_col_int64(pstStmt, 17);
-  }
-  dm_db_finalize(pstStmt);
-  return DM_OK;
-}
-
-static int usage__query_turns_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
-{
-  usage_turns_job_st *pstJ = (usage_turns_job_st *)pvUser;
-  int iRc = usage__query_summary_db(pstDb, pstJ);
-
-  if (DM_OK == iRc)
-  {
-    iRc = usage__query_daily_db(pstDb, pstJ);
-  }
-  if (DM_OK == iRc)
-  {
-    iRc = usage__query_vendor_db(pstDb, pstJ);
-  }
-  if (DM_OK == iRc)
-  {
-    iRc = usage__query_turns_rows_db(pstDb, pstJ);
-  }
-  return iRc;
-}
-
-static void usage__query_turns_free_job(dm_io usage_turns_job_st *pstJ)
-{
-  if (NULL == pstJ)
-  {
-    return;
-  }
-  if (NULL != pstJ->pastVendors)
-  {
-    dm_free_tag(pstJ->pastVendors);
-  }
-  if (NULL != pstJ->pastDaily)
-  {
-    dm_free_tag(pstJ->pastDaily);
-  }
-  if (NULL != pstJ->pastRows)
-  {
-    dm_free_tag(pstJ->pastRows);
-  }
-  dm_free_tag(pstJ);
-}
-
-static void usage__query_turns_done(dm_in int iRc, dm_io void *pvUser)
-{
-  usage_turns_job_st *pstJ = (usage_turns_job_st *)pvUser;
-  bf_usage_query_res_st stRes;
-
-  memset(&stRes, 0, sizeof(stRes));
-  stRes.stSum = pstJ->stSum;
-  stRes.pastRows = pstJ->pastRows;
-  stRes.u32Count = pstJ->u32Count;
-  stRes.pastDaily = pstJ->pastDaily;
-  stRes.u32DailyCount = pstJ->u32DailyCount;
-  stRes.pastVendors = pstJ->pastVendors;
-  stRes.u32VendorCount = pstJ->u32VendorCount;
-  if (NULL != pstJ->pfDone)
-  {
-    pstJ->pfDone(iRc, &stRes, pstJ->pvUser);
-  }
-  usage__query_turns_free_job(pstJ);
-}
-
-int usage_query_turns(dm_in int64 i64ProjID, dm_in const char *pcVendorOpt, dm_in int64 i64SinceMs,
-                      dm_in int32 i32TzOffsetMin, dm_in uint32 u32Limit,
-                      dm_in bf_usage_turns_cb pfDone, dm_io void *pvUser)
-{
-  usage_turns_job_st *pstJ = NULL;
-  uint32 u32Lim = (0u == u32Limit) ? BF_USAGE_TURNS_QUERY_MAX : u32Limit;
-  int32 i32Tz = i32TzOffsetMin;
-  int iRc = DM_OK;
-
-  if (NULL == pfDone)
-  {
-    return DM_INVALID;
-  }
-  if (u32Lim > BF_USAGE_TURNS_QUERY_MAX)
-  {
-    u32Lim = BF_USAGE_TURNS_QUERY_MAX;
-  }
-  if (i32Tz < -BF_USAGE_TZ_OFFSET_MIN_LIMIT)
-  {
-    i32Tz = -BF_USAGE_TZ_OFFSET_MIN_LIMIT;
-  }
-  if (i32Tz > BF_USAGE_TZ_OFFSET_MIN_LIMIT)
-  {
-    i32Tz = BF_USAGE_TZ_OFFSET_MIN_LIMIT;
-  }
-  pstJ = (usage_turns_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
-  if (NULL == pstJ)
-  {
-    return DM_ALLOC;
-  }
-  pstJ->pastRows = (bf_usage_turn_row_st *)dm_calloc_tag(u32Lim, sizeof(bf_usage_turn_row_st),
-                                                         DM_MEM_TAG_SCENARIO);
-  pstJ->pastDaily = (bf_usage_daily_bucket_st *)dm_calloc_tag(
-      BF_USAGE_DAILY_BUCKET_MAX, sizeof(bf_usage_daily_bucket_st), DM_MEM_TAG_SCENARIO);
-  pstJ->pastVendors = (bf_usage_vendor_bucket_st *)dm_calloc_tag(
-      BF_USAGE_VENDOR_BUCKET_MAX, sizeof(bf_usage_vendor_bucket_st), DM_MEM_TAG_SCENARIO);
-  if ((NULL == pstJ->pastRows) || (NULL == pstJ->pastDaily) || (NULL == pstJ->pastVendors))
-  {
-    usage__query_turns_free_job(pstJ);
-    return DM_ALLOC;
-  }
-  pstJ->i64ProjID = i64ProjID;
-  bf_str_copy(pstJ->acVendor, sizeof(pstJ->acVendor), pcVendorOpt);
-  pstJ->i64SinceMs = (i64SinceMs > 0) ? i64SinceMs : 0;
-  pstJ->i32TzOffsetMin = i32Tz;
-  pstJ->u32Limit = u32Lim;
-  pstJ->pfDone = pfDone;
-  pstJ->pvUser = pvUser;
-
-  iRc = dm_db_submit(usage__query_turns_job, usage__query_turns_done, pstJ);
-  if (DM_OK != iRc)
-  {
-    usage__query_turns_free_job(pstJ);
-    return iRc;
-  }
-  return DM_OK;
 }

@@ -19,8 +19,9 @@
 
 static bool_t bf__tool_cua_action_valid(dm_in const char *pcAction)
 {
-  static const char *const s_apcActions[] = {"click", "dblclick", "rclick", "drag", "scroll",
-                                             "type",  "key",      "hotkey", "shot"};
+  static const char *const s_apcActions[] = {
+      "click", "dblclick", "rclick", "drag", "scroll",
+      "type",  "key",      "hotkey", "shot", "configure_backoff"};
   uint32 u32I = 0u;
 
   if ((NULL == pcAction) || ('\0' == pcAction[0]))
@@ -109,25 +110,13 @@ static int bf__tool_cua_insert_audit_db(dm_in dm_db_st *pstDb,
   return iRc;
 }
 
-/* 校验 2000ms 人工活跃让权与 15s 独占租约（纯内存快路径，不碰 DB） */
-static int bf__tool_cua_acquire_gate(dm_in const bf_tool_cua_action_req_st *pstReq,
-                                     dm_out int64 *pi64NowOut, dm_out const char **ppcAuditStatus,
-                                     dm_out bf_tool_cua_exec_fn *ppfExec, dm_out void **ppvUser)
+/* 校验动作请求并解析控制模式、时间戳与人工空闲时长 */
+static int bf__tool_cua_validate_req(dm_in const bf_tool_cua_action_req_st *pstReq,
+                                     dm_out bool_t *pbIsHuman, dm_out const char **ppcMode,
+                                     dm_out int64 *pi64Now, dm_out uint64 *pu64IdleMs)
 {
-  int64 i64Now = 0;
-  uint64 u64IdleMs = UINT64_MAX;
   bool_t bIsHuman = DM_FALSE;
-
-  *pi64NowOut = 0;
-  *ppcAuditStatus = "error";
-  if (NULL != ppfExec)
-  {
-    *ppfExec = NULL;
-  }
-  if (NULL != ppvUser)
-  {
-    *ppvUser = NULL;
-  }
+  uint64 u64IdleMs = UINT64_MAX;
 
   if ((DM_FALSE == g_stBizTool.bInited) || (NULL == pstReq))
   {
@@ -142,15 +131,22 @@ static int bf__tool_cua_acquire_gate(dm_in const bf_tool_cua_action_req_st *pstR
       ((NULL != pstReq->pcChannelKind) && (0 == strcmp(pstReq->pcChannelKind, "human_takeover")))
           ? DM_TRUE
           : DM_FALSE;
+  if (0 == strcmp(pstReq->pcAction, "configure_backoff"))
+  {
+    if (0u == pstReq->u32RetryBaseSecOpt)
+    {
+      return DM_INVALID;
+    }
+    *pbIsHuman = bIsHuman;
+    *ppcMode = bf__tool_cua_sm_norm_mode(pstReq->pcControlMode);
+    *pi64Now = (pstReq->i64NowMs > 0) ? pstReq->i64NowMs : bf_now_utc_ms();
+    *pu64IdleMs = UINT64_MAX;
+    return DM_OK;
+  }
   if ((DM_FALSE == bIsHuman) && (pstReq->i64BotID <= 0))
   {
     return DM_INVALID;
   }
-
-  i64Now = (pstReq->i64NowMs > 0) ? pstReq->i64NowMs : bf_now_utc_ms();
-  *pi64NowOut = i64Now;
-
-  /* 1. 铁律 #3：本机人工键鼠 < 2,000 ms 内活跃立即精准让权（human_takeover 通道豁免） */
   if (DM_FALSE == bIsHuman)
   {
     if (pstReq->i64HumanIdleMs >= 0)
@@ -161,59 +157,151 @@ static int bf__tool_cua_acquire_gate(dm_in const bf_tool_cua_action_req_st *pstR
     {
       u64IdleMs = g_stBizTool.pfGetHumanIdleMs(g_stBizTool.pvUser);
     }
-    if (u64IdleMs < (uint64)BF_CUA_IDLE_YIELD_MS)
-    {
-      *ppcAuditStatus = "user_active";
-      return BF_TOOL_E_TAKEOVER_ACTIVE;
-    }
   }
+  *pbIsHuman = bIsHuman;
+  *ppcMode = bf__tool_cua_sm_norm_mode(pstReq->pcControlMode);
+  *pi64Now = (pstReq->i64NowMs > 0) ? pstReq->i64NowMs : bf_now_utc_ms();
+  *pu64IdleMs = u64IdleMs;
+  return DM_OK;
+}
 
-  /* 2. 铁律 #4：15 秒全局独占租约校验与续期（human_takeover 释放 Bot 租约且不占 Bot 租约） */
-  dm_mutex_lock(&g_stBizTool.stLock);
-  if ((DM_TRUE == g_stBizTool.stCuaLease.bHeld) && (i64Now >= g_stBizTool.stCuaLease.i64ExpireMs))
+/* 前台人工抢占判定与递进退避（持锁调用）；返回 DM_TRUE 表示已触发抢占/退避 */
+static bool_t bf__tool_cua_check_fg_preempt_locked(
+    dm_in const bf_tool_cua_action_req_st *pstReq, dm_in int64 i64Now, dm_in uint64 u64IdleMs,
+    dm_out bf_cua_lease_st *pstEmitSnap, dm_out bool_t *pbEmitBorder,
+    dm_out uint64 *pu64EmitDelayMs, dm_out const char **ppcEmitReason,
+    dm_out const char **ppcAuditStatus, dm_out int *piRcOut)
+{
+  bool_t bInPaused =
+      (0 == strcmp(g_stBizTool.stCuaLease.acBorderState, "paused_human")) ? DM_TRUE : DM_FALSE;
+  bool_t bHumanActive = (u64IdleMs < (uint64)BF_CUA_IDLE_YIELD_MS) ? DM_TRUE : DM_FALSE;
+  bool_t bWaitBackoff =
+      ((DM_TRUE == bInPaused) && (i64Now < g_stBizTool.stCuaLease.i64NextRetryAtMs)) ? DM_TRUE
+                                                                                     : DM_FALSE;
+  bool_t bNotQuietYet =
+      ((DM_TRUE == bInPaused) && (u64IdleMs < (uint64)BF_CUA_HUMAN_QUIET_MS)) ? DM_TRUE : DM_FALSE;
+  int iRc = DM_OK;
+
+  if ((DM_FALSE == bHumanActive) && (DM_FALSE == bWaitBackoff) && (DM_FALSE == bNotQuietYet))
   {
-    bool_t bPaused = g_stBizTool.stCuaLease.bTakeoverPaused;
-    memset(&g_stBizTool.stCuaLease, 0, sizeof(g_stBizTool.stCuaLease));
-    g_stBizTool.stCuaLease.bTakeoverPaused = bPaused;
+    return DM_FALSE;
   }
-
-  if (DM_TRUE == g_stBizTool.stCuaLease.bTakeoverPaused)
+  if ((DM_FALSE == g_stBizTool.stCuaLease.bHeld) && (DM_FALSE == bInPaused))
   {
-    dm_mutex_unlock(&g_stBizTool.stLock);
+    *pbEmitBorder = DM_FALSE;
+    *pu64EmitDelayMs = 0u;
+    *ppcEmitReason = "human_active";
     *ppcAuditStatus = "user_active";
-    return BF_TOOL_E_TAKEOVER_ACTIVE;
+    *piRcOut = BF_TOOL_E_TAKEOVER_ACTIVE;
+    return DM_TRUE;
   }
+  bf_str_copy(g_stBizTool.stCuaLease.acControlMode, sizeof(g_stBizTool.stCuaLease.acControlMode),
+              "foreground");
+  g_stBizTool.stCuaLease.i64ProjID = pstReq->i64ProjID;
+  g_stBizTool.stCuaLease.i64BotID = pstReq->i64BotID;
+  iRc = bf__tool_cua_sm_on_preempt_locked(&g_stBizTool.stCuaLease, i64Now, "human_active",
+                                          pbEmitBorder, pu64EmitDelayMs);
+  *pstEmitSnap = g_stBizTool.stCuaLease;
+  *ppcEmitReason =
+      (BF_TOOL_E_HUMAN_PREEMPTED_EXIT == iRc) ? "HUMAN_PREEMPTED_EXIT" : "human_active";
+  *ppcAuditStatus =
+      (BF_TOOL_E_HUMAN_PREEMPTED_EXIT == iRc) ? "human_preempted_exit" : "user_active";
+  *piRcOut = iRc;
+  return DM_TRUE;
+}
 
-  if (DM_TRUE == bIsHuman)
+/* 校验 2000ms 人工活跃让权、前台/后台控制模式退避状态机与 15s 独占租约（纯内存快路径） */
+static int bf__tool_cua_acquire_gate(dm_in const bf_tool_cua_action_req_st *pstReq,
+                                     dm_out int64 *pi64NowOut, dm_out const char **ppcAuditStatus,
+                                     dm_out bf_tool_cua_exec_fn *ppfExec, dm_out void **ppvUser)
+{
+  int64 i64Now = 0;
+  uint64 u64IdleMs = UINT64_MAX;
+  bool_t bIsHuman = DM_FALSE;
+  const char *pcMode = "foreground";
+  bool_t bIsBackground = DM_FALSE;
+  bf_cua_lease_st stEmitSnap;
+  bool_t bEmitBorder = DM_FALSE;
+  uint64 u64EmitDelayMs = 0u;
+  const char *pcEmitReason = "";
+  int iRc = DM_OK;
+
+  *pi64NowOut = 0;
+  *ppcAuditStatus = "error";
+  if (NULL != ppfExec)
+    *ppfExec = NULL;
+  if (NULL != ppvUser)
+    *ppvUser = NULL;
+  iRc = bf__tool_cua_validate_req(pstReq, &bIsHuman, &pcMode, &i64Now, &u64IdleMs);
+  if (DM_OK != iRc)
   {
-    if (DM_TRUE == g_stBizTool.stCuaLease.bHeld)
-    {
-      g_stBizTool.stCuaLease.bHeld = DM_FALSE;
-      g_stBizTool.stCuaLease.i64ProjID = 0;
-      g_stBizTool.stCuaLease.i64BotID = 0;
-      g_stBizTool.stCuaLease.i64TurnID = 0;
-      g_stBizTool.stCuaLease.acHolderDev[0] = '\0';
-      g_stBizTool.stCuaLease.i64ExpireMs = 0;
-    }
-    if (NULL != ppfExec)
-    {
-      *ppfExec = g_stBizTool.pfExecCua;
-    }
-    if (NULL != ppvUser)
-    {
-      *ppvUser = g_stBizTool.pvUser;
-    }
+    return iRc;
+  }
+  bIsBackground = (0 == strcmp(pcMode, "background")) ? DM_TRUE : DM_FALSE;
+  *pi64NowOut = i64Now;
+
+  memset(&stEmitSnap, 0, sizeof(stEmitSnap));
+  dm_mutex_lock(&g_stBizTool.stLock);
+  bf__tool_cua_sm_init_defaults(&g_stBizTool.stCuaLease);
+  if (pstReq->u32RetryBaseSecOpt > 0u)
+  {
+    g_stBizTool.stCuaLease.u32RetryBaseSec =
+        (pstReq->u32RetryBaseSecOpt > 30u) ? 30u : pstReq->u32RetryBaseSecOpt;
+  }
+  if (0 == strcmp(pstReq->pcAction, "configure_backoff"))
+  {
     dm_mutex_unlock(&g_stBizTool.stLock);
     *ppcAuditStatus = "ok";
     return DM_OK;
   }
-
+  if ((DM_TRUE == g_stBizTool.stCuaLease.bHeld) && (i64Now >= g_stBizTool.stCuaLease.i64ExpireMs))
+  {
+    bf__tool_cua_sm_on_clear_locked(&g_stBizTool.stCuaLease, DM_TRUE, &bEmitBorder);
+    stEmitSnap = g_stBizTool.stCuaLease;
+    pcEmitReason = "lease_expired";
+  }
+  if (DM_TRUE == g_stBizTool.stCuaLease.bTakeoverPaused)
+  {
+    dm_mutex_unlock(&g_stBizTool.stLock);
+    if (DM_TRUE == bEmitBorder)
+      bf__tool_cua_sm_emit_border(&stEmitSnap, 0u, pcEmitReason);
+    *ppcAuditStatus = "user_active";
+    return BF_TOOL_E_TAKEOVER_ACTIVE;
+  }
+  if (DM_TRUE == bIsHuman)
+  {
+    if (DM_TRUE == g_stBizTool.stCuaLease.bHeld)
+    {
+      bf__tool_cua_sm_on_clear_locked(&g_stBizTool.stCuaLease, DM_TRUE, &bEmitBorder);
+      stEmitSnap = g_stBizTool.stCuaLease;
+      pcEmitReason = "human_takeover";
+    }
+    if (NULL != ppfExec)
+      *ppfExec = g_stBizTool.pfExecCua;
+    if (NULL != ppvUser)
+      *ppvUser = g_stBizTool.pvUser;
+    dm_mutex_unlock(&g_stBizTool.stLock);
+    if (DM_TRUE == bEmitBorder)
+      bf__tool_cua_sm_emit_border(&stEmitSnap, 0u, pcEmitReason);
+    *ppcAuditStatus = "ok";
+    return DM_OK;
+  }
   if ((DM_TRUE == g_stBizTool.stCuaLease.bHeld) &&
       (g_stBizTool.stCuaLease.i64BotID != pstReq->i64BotID))
   {
     dm_mutex_unlock(&g_stBizTool.stLock);
     *ppcAuditStatus = "busy";
     return DM_BUSY;
+  }
+  if ((DM_FALSE == bIsBackground) &&
+      (DM_TRUE == bf__tool_cua_check_fg_preempt_locked(pstReq, i64Now, u64IdleMs, &stEmitSnap,
+                                                       &bEmitBorder, &u64EmitDelayMs, &pcEmitReason,
+                                                       ppcAuditStatus, &iRc)))
+  {
+    dm_mutex_unlock(&g_stBizTool.stLock);
+    if (DM_TRUE == bEmitBorder)
+      bf__tool_cua_sm_emit_border(&stEmitSnap, u64EmitDelayMs, pcEmitReason);
+    return iRc;
   }
 
   g_stBizTool.stCuaLease.bHeld = DM_TRUE;
@@ -223,15 +311,16 @@ static int bf__tool_cua_acquire_gate(dm_in const bf_tool_cua_action_req_st *pstR
   bf_str_copy(g_stBizTool.stCuaLease.acHolderDev, sizeof(g_stBizTool.stCuaLease.acHolderDev),
               (NULL != pstReq->pcRemoteDeviceID) ? pstReq->pcRemoteDeviceID : "");
   g_stBizTool.stCuaLease.i64ExpireMs = i64Now + BF_CUA_LEASE_TTL_MS;
+  bf__tool_cua_sm_on_active_locked(&g_stBizTool.stCuaLease, pcMode, &bEmitBorder);
+  stEmitSnap = g_stBizTool.stCuaLease;
+  pcEmitReason = (DM_TRUE == bIsBackground) ? "background_active" : "foreground_active";
   if (NULL != ppfExec)
-  {
     *ppfExec = g_stBizTool.pfExecCua;
-  }
   if (NULL != ppvUser)
-  {
     *ppvUser = g_stBizTool.pvUser;
-  }
   dm_mutex_unlock(&g_stBizTool.stLock);
+  if (DM_TRUE == bEmitBorder)
+    bf__tool_cua_sm_emit_border(&stEmitSnap, 0u, pcEmitReason);
   *ppcAuditStatus = "ok";
   return DM_OK;
 }
@@ -421,11 +510,18 @@ int bf_biz_tool_cua_lease_status(dm_in int64 i64NowMs, dm_out bf_cua_lease_st *p
   }
 
   dm_mutex_lock(&g_stBizTool.stLock);
+  bf__tool_cua_sm_init_defaults(&g_stBizTool.stCuaLease);
   if ((DM_TRUE == g_stBizTool.stCuaLease.bHeld) && (i64Now >= g_stBizTool.stCuaLease.i64ExpireMs))
   {
-    bool_t bPaused = g_stBizTool.stCuaLease.bTakeoverPaused;
-    memset(&g_stBizTool.stCuaLease, 0, sizeof(g_stBizTool.stCuaLease));
-    g_stBizTool.stCuaLease.bTakeoverPaused = bPaused;
+    bool_t bEmit = DM_FALSE;
+    bf__tool_cua_sm_on_clear_locked(&g_stBizTool.stCuaLease, DM_TRUE, &bEmit);
+    if (DM_TRUE == bEmit)
+    {
+      *pstOut = g_stBizTool.stCuaLease;
+      dm_mutex_unlock(&g_stBizTool.stLock);
+      bf__tool_cua_sm_emit_border(pstOut, 0u, "lease_expired");
+      return DM_OK;
+    }
   }
   *pstOut = g_stBizTool.stCuaLease;
   dm_mutex_unlock(&g_stBizTool.stLock);
@@ -434,28 +530,36 @@ int bf_biz_tool_cua_lease_status(dm_in int64 i64NowMs, dm_out bf_cua_lease_st *p
 
 void bf_biz_tool_cua_set_takeover_paused(dm_in bool_t bPaused)
 {
+  bf_cua_lease_st stSnap;
+  bool_t bEmit = DM_FALSE;
+
   if (DM_FALSE == g_stBizTool.bInited)
   {
     return;
   }
+  memset(&stSnap, 0, sizeof(stSnap));
   dm_mutex_lock(&g_stBizTool.stLock);
+  bf__tool_cua_sm_init_defaults(&g_stBizTool.stCuaLease);
   g_stBizTool.stCuaLease.bTakeoverPaused = bPaused;
   if (DM_TRUE == bPaused)
   {
-    g_stBizTool.stCuaLease.bHeld = DM_FALSE;
-    g_stBizTool.stCuaLease.i64ProjID = 0;
-    g_stBizTool.stCuaLease.i64BotID = 0;
-    g_stBizTool.stCuaLease.i64TurnID = 0;
-    g_stBizTool.stCuaLease.acHolderDev[0] = '\0';
-    g_stBizTool.stCuaLease.i64ExpireMs = 0;
+    bf__tool_cua_sm_on_clear_locked(&g_stBizTool.stCuaLease, DM_TRUE, &bEmit);
+    stSnap = g_stBizTool.stCuaLease;
   }
   dm_mutex_unlock(&g_stBizTool.stLock);
+  if (DM_TRUE == bEmit)
+  {
+    bf__tool_cua_sm_emit_border(&stSnap, 0u, "takeover_paused");
+  }
 }
 
 /* AUD-15 不可妥协红线：MOBILE 角色严禁调用 tool.cu.lease.release(5665)，强拦返 DM_PERM(-100008) */
 int bf_biz_tool_cua_lease_release(dm_in uint32 u32CallerRole, dm_in bool_t bForce,
                                   dm_in int64 i64BotIDOpt)
 {
+  bf_cua_lease_st stSnap;
+  bool_t bEmit = DM_FALSE;
+
   if (DM_FALSE == g_stBizTool.bInited)
   {
     return DM_INVALID;
@@ -466,20 +570,22 @@ int bf_biz_tool_cua_lease_release(dm_in uint32 u32CallerRole, dm_in bool_t bForc
     return DM_PERM;
   }
 
+  memset(&stSnap, 0, sizeof(stSnap));
   dm_mutex_lock(&g_stBizTool.stLock);
+  bf__tool_cua_sm_init_defaults(&g_stBizTool.stCuaLease);
   if ((DM_FALSE == bForce) && (DM_TRUE == g_stBizTool.stCuaLease.bHeld) && (i64BotIDOpt > 0) &&
       (g_stBizTool.stCuaLease.i64BotID != i64BotIDOpt))
   {
     dm_mutex_unlock(&g_stBizTool.stLock);
     return DM_PERM;
   }
-  g_stBizTool.stCuaLease.bHeld = DM_FALSE;
-  g_stBizTool.stCuaLease.i64ProjID = 0;
-  g_stBizTool.stCuaLease.i64BotID = 0;
-  g_stBizTool.stCuaLease.i64TurnID = 0;
-  g_stBizTool.stCuaLease.acHolderDev[0] = '\0';
-  g_stBizTool.stCuaLease.i64ExpireMs = 0;
+  bf__tool_cua_sm_on_clear_locked(&g_stBizTool.stCuaLease, DM_TRUE, &bEmit);
+  stSnap = g_stBizTool.stCuaLease;
   dm_mutex_unlock(&g_stBizTool.stLock);
+  if (DM_TRUE == bEmit)
+  {
+    bf__tool_cua_sm_emit_border(&stSnap, 0u, "lease_released");
+  }
   return DM_OK;
 }
 

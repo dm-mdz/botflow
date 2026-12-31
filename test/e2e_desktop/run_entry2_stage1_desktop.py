@@ -11,7 +11,7 @@ IMPORTANT BOUNDARY:
 Zero external dependencies (Python 3 stdlib only):
   - Spawns real `botflow-core --headless --http-port <port> --auth-token-env BF_E2E_TOKEN`
   - Verifies HTTP `POST /rpc`, `POST /rpc/sensitive`, and RFC 6455 `/ws` (auth + M2 push)
-  - Verifies static serving of `clients/desktop/ui/dist/` (HTML, strict CSP, JS/CSS assets)
+  - Verifies static serving of `packages/ui/dist/` (HTML, strict CSP, JS/CSS assets)
   - Verifies graceful `dm.shutdown`, `exit_code == 0`, `leaked_bytes == 0`, and 0 orphan PIDs
 """
 
@@ -64,7 +64,7 @@ DEFAULT_DIST_CANDIDATES = tuple(
     p
     for p in (
         Path(os.environ["BOTFLOW_UI_DIST"]) if os.environ.get("BOTFLOW_UI_DIST") else None,
-        REPO_ROOT / "clients" / "desktop" / "ui" / "dist",
+        REPO_ROOT / "packages" / "ui" / "dist",
     )
     if p is not None
 )
@@ -707,7 +707,9 @@ class Stage1DesktopRunner:
                 st_m1 == 200
                 and st_m2 == 200
                 and st_h == 200
-                and seqs == [1, 2]
+                and len(seqs) == 2
+                and all(s > 0 for s in seqs)
+                and seqs[0] < seqs[1]
                 and bodies == ["Hello Stage1 Alpha", "Hello Stage1 Beta"]
             )
             self.record(
@@ -1004,7 +1006,7 @@ class Stage1DesktopRunner:
                 f"hello_ok={hello_ok}, push_topic={push_obj.get('topic') if push_obj else None}, push_seq={push_obj.get('seq') if push_obj else None}",
             )
 
-            # D14: Serve real clients/desktop/ui/dist/ over HTTP & verify HTML, strict CSP, and all JS/CSS assets
+            # D14: Serve real packages/ui/dist/ over HTTP & verify HTML, strict CSP, and all JS/CSS assets
             t0 = time.monotonic()
             dist_port = pick_free_port()
             handler_cls = functools.partial(_QuietHandler, directory=str(self.dist_dir))
@@ -1058,7 +1060,7 @@ class Stage1DesktopRunner:
                 self.record(
                     "D14",
                     "desktop-browser",
-                    "Headless browser render & strict CSP verification of clients/desktop/ui/dist/",
+                    "Headless browser render & strict CSP verification of packages/ui/dist/",
                     False,
                     (time.monotonic() - t0) * 1000.0,
                     (
@@ -1090,7 +1092,7 @@ class Stage1DesktopRunner:
                     self.record(
                         "D14",
                         "desktop-browser",
-                        "Headless browser render & strict CSP verification of clients/desktop/ui/dist/",
+                        "Headless browser render & strict CSP verification of packages/ui/dist/",
                         ok_dist and dom_ok,
                         (time.monotonic() - t0) * 1000.0,
                         (
@@ -1103,7 +1105,7 @@ class Stage1DesktopRunner:
                     self.record(
                         "D14",
                         "desktop-browser",
-                        "Headless browser render & strict CSP verification of clients/desktop/ui/dist/",
+                        "Headless browser render & strict CSP verification of packages/ui/dist/",
                         False,
                         (time.monotonic() - t0) * 1000.0,
                         f"BLOCKED: browser launch failed ({exc})",

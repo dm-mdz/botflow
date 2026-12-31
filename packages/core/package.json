@@ -1,0 +1,33 @@
+{
+  "name": "@botflow/core",
+  "version": "3.1.0",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm --dir ../ui exec vitest run --root ../core --environment node"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./protocol": "./protocol/index.ts",
+    "./transport": "./transport/index.ts",
+    "./state": "./state/index.ts",
+    "./state/chat": "./state/chat/index.ts",
+    "./state/workspace": "./state/workspace/index.ts",
+    "./state/cluster": "./state/cluster/index.ts",
+    "./state/tasks": "./state/tasks/index.ts",
+    "./state/approvals": "./state/approvals/index.ts",
+    "./state/files": "./state/files/index.ts",
+    "./state/vault": "./state/vault/index.ts",
+    "./state/voice": "./state/voice/index.ts",
+    "./state/remote": "./state/remote/index.ts",
+    "./state/settings": "./state/settings/index.ts",
+    "./state/shared": "./state/shared/index.ts",
+    "./viewmodels": "./viewmodels/index.ts",
+    "./contracts": "./contracts/index.ts"
+  }
+}

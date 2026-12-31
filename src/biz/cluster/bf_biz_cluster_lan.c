@@ -10,9 +10,9 @@
 #define DM_LOG_MOD "biz.cluster.lan"
 
 #include "bf_biz_cluster_priv.h"
+#include "common/bf_common_util.h"
 
-#include <dm/screen.h>
-
+#include <dm.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -575,9 +575,13 @@ static void bf__lan_send_to_ip(dm_in const char *pcIp, dm_in uint16 u16Port,
 
 static void bf__lan_send_seed_unicasts(dm_in const char *pcPayload, dm_in size_t uLen)
 {
-  const char *pcSeeds = getenv("BOTFLOW_SYNC_SEEDS");
-  const char *pcCur = pcSeeds;
+  char acSeeds[512];
+  const char *pcCur = acSeeds;
 
+  if (DM_TRUE != bf_env_get("BOTFLOW_SYNC_SEEDS", acSeeds, sizeof(acSeeds)))
+  {
+    return;
+  }
   while ((NULL != pcCur) && ('\0' != *pcCur))
   {
     const char *pcEnd = NULL;
@@ -697,7 +701,6 @@ static void bf__lan_broadcast_once(void)
   uint32 u32NB = 0u;
   uint32 u32I = 0u;
   size_t uLen = 0u;
-  const char *pcIncVirt = NULL;
   bool_t bHasRank2 = DM_FALSE;
   bool_t bIncludeVirt = DM_FALSE;
 
@@ -721,8 +724,7 @@ static void bf__lan_broadcast_once(void)
 
   /* BF-336 / BF-446: 分级过滤广播网卡（禁 rank=0；有物理 LAN rank=2 时跳过 WSL/虚拟网卡 rank=1） */
   u32NB = bf__lan_ipv4_broadcast_addrs(aacBcast, 16u);
-  pcIncVirt = getenv("BOTFLOW_LAN_INCLUDE_VIRTUAL");
-  bIncludeVirt = ((NULL != pcIncVirt) && (0 == strcmp(pcIncVirt, "1"))) ? DM_TRUE : DM_FALSE;
+  bIncludeVirt = bf_env_truthy("BOTFLOW_LAN_INCLUDE_VIRTUAL");
   for (u32I = 0u; u32I < u32NB; u32I++)
   {
     if (2u == bf__cluster_lan_ip_rank(aacBcast[u32I]))
@@ -775,7 +777,7 @@ int bf_cluster_lan_beacon_start(dm_in uint16 u16Port)
   dm_udp_st *pstUdp = NULL;
   bf_sched_job_req_st stReq;
   uint16 u16EffPort = (0u != u16Port) ? u16Port : (uint16)BF_CLUSTER_LAN_BEACON_PORT_DEFAULT;
-  const char *pcEnvPort = getenv("BOTFLOW_LAN_PORT");
+  char acEnvPort[32];
   const char *pcBind = "0.0.0.0";
 
   if (DM_FALSE == g_stCluster.bInited)
@@ -783,16 +785,16 @@ int bf_cluster_lan_beacon_start(dm_in uint16 u16Port)
   if (DM_TRUE == g_stLan.bRunning)
     return DM_OK;
 
-  if ((0u == u16Port) && (NULL != pcEnvPort) && ('\0' != pcEnvPort[0]))
+  if ((0u == u16Port) && (DM_TRUE == bf_env_get("BOTFLOW_LAN_PORT", acEnvPort, sizeof(acEnvPort))))
   {
-    if ((0 == strcmp(pcEnvPort, "0")) || (0 == strcmp(pcEnvPort, "off")) ||
-        (0 == strcmp(pcEnvPort, "disabled")))
+    if ((0 == strcmp(acEnvPort, "0")) || (0 == strcmp(acEnvPort, "off")) ||
+        (0 == strcmp(acEnvPort, "disabled")))
     {
-      BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = "LAN_BEACON_DISABLED"}), "env_port=%s", pcEnvPort);
+      BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = "LAN_BEACON_DISABLED"}), "env_port=%s", acEnvPort);
       return DM_OK;
     }
     {
-      long lParsed = strtol(pcEnvPort, NULL, 10);
+      long lParsed = strtol(acEnvPort, NULL, 10);
       if ((lParsed > 0L) && (lParsed <= 65535L))
       {
         u16EffPort = (uint16)lParsed;

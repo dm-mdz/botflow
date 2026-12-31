@@ -169,4 +169,17 @@ int ws__proj_update_workdir_db(dm_in dm_db_st *pstDb, dm_in const bf_proj_st *ps
                                dm_in const char *pcDeviceID, dm_in const char *pcWorkDir,
                                dm_in bool_t bPathExists, dm_in int64 i64NowMs);
 
+/* BF-1147 项目分组文档 DDL 与 M3 同步回调（bf_biz_workspace_groups.c） */
+struct bf_sync_digest;
+int ws__groups_init_ddl_db(dm_in dm_db_st *pstDb);
+int ws__sync_serialize_proj_groups_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                      dm_out char **ppcJsonOut, dm_io void *pvCtx);
+int ws__sync_apply_proj_groups_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                  dm_in const char *pcJson, dm_io void *pvCtx);
+int bf_ws__sync_delete_proj_groups_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
+                                      dm_io void *pvCtx);
+int ws__sync_digest_proj_groups_db(dm_in dm_db_st *pstDb, dm_out struct bf_sync_digest *pstOut,
+                                   dm_io void *pvCtx);
+void ws__sync_after_commit_proj_groups(dm_in uint32 u32AppliedCount, dm_io void *pvCtx);
+
 #endif /* BF_BIZ_WORKSPACE_PRIV_H */

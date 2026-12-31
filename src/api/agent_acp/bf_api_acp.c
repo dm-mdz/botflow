@@ -12,6 +12,7 @@
 
 #define DM_LOG_MOD "api.acp"
 
+#include "adapters/bf_acp_adapter.h"
 #include "bf_api_acp_priv.h"
 #include "bf_api_acp_rules_mount.h"
 #include "biz/chat/bf_biz_chat_global_rules.h"
@@ -268,7 +269,7 @@ void bf_acp__finish_turn_if_draining(dm_io bf_acp_slot_st *pstSlot)
   {
     (void)bf_acp_stop_slot(pstSlot->u32SlotID);
   }
-  else if ((DM_TRUE == pstSlot->bPendingMigrate) &&
+  else if (((DM_TRUE == pstSlot->bPendingMigrate) || (DM_TRUE == pstSlot->bForceReopenAfterTurn)) &&
            (DM_TRUE == bf_acp__shard_slot_can_drain_now(pstSlot)))
   {
     bf_acp__shard_drain_migrating_slot(pstSlot);
@@ -348,10 +349,63 @@ void bf_acp__sweep_timer_sync(void)
   }
 }
 
+static bool_t g_bAcpSwitching = DM_FALSE;
+
+void bf_acp_switch_quiesce(void)
+{
+  if (DM_TRUE != g_stAcpMgr.bInited)
+  {
+    return;
+  }
+  g_bAcpSwitching = DM_TRUE;
+  g_stAcpMgr.u32MgrEpoch++;
+  (void)sched_cancel_key("acp.async.wake.poll");
+  g_stAcpMgr.bAsyncPollArmed = DM_FALSE;
+}
+
+void bf_acp_switch_resume(void)
+{
+  if (DM_TRUE == g_stAcpMgr.bInited)
+  {
+    g_bAcpSwitching = DM_FALSE;
+  }
+}
+
+uint32 bf_acp_switch_drain_and_cancel(dm_in uint32 u32GraceMs)
+{
+  int64 ai64Turns[BF_ACP_SLOT_MAX];
+  uint32 u32Cnt = 0u;
+  uint32 u32I = 0u;
+
+  if (DM_TRUE != g_stAcpMgr.bInited)
+  {
+    return 0u;
+  }
+  if (u32GraceMs > 0u)
+  {
+    uint64 u64End = (uint64)bf_now_mono_ms() + (uint64)u32GraceMs;
+    while ((bf_acp_list_active_turns(ai64Turns, BF_ACP_SLOT_MAX, NULL) > 0u) &&
+           ((uint64)bf_now_mono_ms() < u64End))
+    {
+      (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+      dm_sleep(2u);
+    }
+  }
+  bf_acp__perm_waits_cancel_slot(0u, "account_switch");
+  bf_acp__runners_flush_for_shutdown();
+  u32Cnt = bf_acp_list_active_turns(ai64Turns, BF_ACP_SLOT_MAX, NULL);
+  for (u32I = 0u; u32I < u32Cnt; u32I++)
+  {
+    (void)bf_acp_cancel_turn_by_id(ai64Turns[u32I], 0);
+  }
+  return u32Cnt;
+}
+
 int bf_api_acp_init(dm_in const bf_api_acp_hooks_st *pstHooks)
 {
   uint32 u32NextEpoch = g_stAcpMgr.u32MgrEpoch + 1u;
 
+  g_bAcpSwitching = DM_FALSE;
   memset(&g_stAcpMgr, 0, sizeof(g_stAcpMgr));
   g_stAcpMgr.bInited = DM_TRUE;
   if (DM_OK == bf_svc_sched_ensure_local())
@@ -383,6 +437,8 @@ int bf_api_acp_init(dm_in const bf_api_acp_hooks_st *pstHooks)
   }
   bf_acp__shard_reset();
   bf_acp__mcp_profile_reset_cache();
+  bf_acp_agy_probe_cache_reset();
+  bf_acp_extradirs_reset_cache();
   bf_acp__sess_tokens_init();
   bf_acp__runners_init();
   bf_acp__updater_set_on_settled(bf_acp__runner_on_updater_settled);
@@ -403,7 +459,8 @@ void bf_api_acp_fini(void)
   {
     return;
   }
-  bf_acp__runners_flush_for_shutdown();
+  bf_acp_switch_quiesce();
+  (void)bf_acp_switch_drain_and_cancel(0u);
   bf_acp__updater_set_test_hooks(NULL);
   bf_acp__updater_fini();
   if (0u != g_stAcpMgr.u32IdleSweepJobID)
@@ -411,6 +468,8 @@ void bf_api_acp_fini(void)
     (void)sched_cancel(g_stAcpMgr.u32IdleSweepJobID);
     g_stAcpMgr.u32IdleSweepJobID = 0u;
   }
+  (void)sched_cancel_key("acp.async.wake.poll");
+  g_stAcpMgr.bAsyncPollArmed = DM_FALSE;
   bf_chat_set_bot_retiring_list_hook(NULL);
   bf_chat_set_bot_retiring_hook(NULL);
   bf_chat_set_preamble_invalidate_hook(NULL, NULL);
@@ -419,6 +478,7 @@ void bf_api_acp_fini(void)
   bf_ws_bot_dir_set_observer(NULL, NULL);
   g_stAcpMgr.u32MgrEpoch++;
   g_stAcpMgr.bInited = DM_FALSE;
+  g_bAcpSwitching = DM_FALSE;
   bf_acp__model_probes_fini();
   bf_acp__runners_fini();
   bf_acp__perm_waits_clear_slot(0u);
@@ -431,6 +491,9 @@ void bf_api_acp_fini(void)
   bf_acp__sess_tokens_fini();
   bf_acp__procs_fini();
   bf_acp__shard_reset();
+  bf_acp__mcp_profile_reset_cache();
+  bf_acp_agy_probe_cache_reset();
+  bf_acp_extradirs_reset_cache();
   if (DM_TRUE == g_stAcpMgr.bSchedHeld)
   {
     g_stAcpMgr.bSchedHeld = DM_FALSE;
@@ -496,27 +559,16 @@ int bf_acp_pool_config_get(dm_out bf_acp_pool_cfg_st *pstOut)
 /* 五厂商命令构建（BF-268 agy turbo / Codex service_tier & 自定义模型）        */
 /* ========================================================================== */
 
-static bool_t bf_acp__is_valid_codex_tier(dm_in const char *pcTier)
-{
-  if ((NULL == pcTier) || ('\0' == pcTier[0]))
-  {
-    return DM_TRUE;
-  }
-  if ((0 == strcmp(pcTier, "default")) || (0 == strcmp(pcTier, "fast")) ||
-      (0 == strcmp(pcTier, "flex")))
-  {
-    return DM_TRUE;
-  }
-  return DM_FALSE;
-}
-
 int bf_acp_build_cmd(dm_in const bf_acp_cmd_req_st *pstReq, dm_out bf_acp_cmd_spec_st *pstOut)
 {
   const bf_cat_vendor_st *pstVendor = NULL;
   const bf_cat_perm_mode_st *pstPerm = NULL;
+  const bf_vendor_harness_caps_st *pstHC = NULL;
+  const bf_acp_adapter_vtbl_st *pstAdp = NULL;
   const char *pcMode = NULL;
   const char *pcTier = NULL;
   uint32 u32I = 0u;
+  int iRc = DM_OK;
 
   if ((NULL == pstReq) || (NULL == pstOut) || (NULL == pstReq->pcVendor) ||
       ('\0' == pstReq->pcVendor[0]))
@@ -526,7 +578,9 @@ int bf_acp_build_cmd(dm_in const bf_acp_cmd_req_st *pstReq, dm_out bf_acp_cmd_sp
   memset(pstOut, 0, sizeof(*pstOut));
 
   pstVendor = bf_cat_vendor_by_id(pstReq->pcVendor);
-  if (NULL == pstVendor)
+  pstHC = bf_vendor_harness_caps_by_id(pstReq->pcVendor);
+  pstAdp = bf_acp_adapter_get(pstReq->pcVendor);
+  if ((NULL == pstVendor) || (NULL == pstHC) || (NULL == pstAdp))
   {
     return BF_CAT_E_VENDOR_UNKNOWN;
   }
@@ -539,18 +593,6 @@ int bf_acp_build_cmd(dm_in const bf_acp_cmd_req_st *pstReq, dm_out bf_acp_cmd_sp
     return DM_INVALID;
   }
   pcTier = (NULL != pstReq->pcServiceTier) ? pstReq->pcServiceTier : "";
-  if (0 == strcmp(pstVendor->pcID, "codex"))
-  {
-    if (DM_TRUE != bf_acp__is_valid_codex_tier(pcTier))
-    {
-      return DM_INVALID;
-    }
-    bf_acp__copy_str(pstOut->acServiceTier, sizeof(pstOut->acServiceTier), pcTier);
-  }
-  else if ('\0' != pcTier[0])
-  {
-    return DM_INVALID;
-  }
 
   bf_acp__copy_str(pstOut->acVendor, sizeof(pstOut->acVendor), pstVendor->pcID);
   bf_acp__copy_str(pstOut->acPermMode, sizeof(pstOut->acPermMode), pstPerm->pcModeID);
@@ -572,18 +614,13 @@ int bf_acp_build_cmd(dm_in const bf_acp_cmd_req_st *pstReq, dm_out bf_acp_cmd_sp
     }
   }
 
-  /* BF-268 硬红线：agy 传 turbo 时强制拼装 --dangerously-skip-permissions 且 skip_perms=1 */
-  if ((0 == strcmp(pstVendor->pcID, "agy")) && (0 == strcmp(pstPerm->pcModeID, "turbo")))
+  if (NULL != pstAdp->pfFillExtraCmdArgs)
   {
-    if (pstOut->u32ArgCount >= BF_ACP_CMD_ARGS_MAX)
+    iRc = pstAdp->pfFillExtraCmdArgs(pstHC, pstPerm, pcTier, pstOut);
+    if (DM_OK != iRc)
     {
-      return DM_OVERFLOW;
+      return iRc;
     }
-    bf_acp__copy_str(pstOut->aacArgs[pstOut->u32ArgCount], sizeof(pstOut->aacArgs[0]),
-                     "--dangerously-skip-permissions");
-    pstOut->u32ArgCount++;
-    pstOut->bSkipPerms = DM_TRUE;
-    pstOut->bHasDangerSkipFlag = DM_TRUE;
   }
   return DM_OK;
 }
@@ -753,6 +790,7 @@ static void bf_acp__populate_slot_fields(dm_io bf_acp_slot_st *pstSlot,
                    (NULL != pstReq->pcRoleName) ? pstReq->pcRoleName : "");
   bf_acp__mcp_profile_resolve(pstReq->i64ProjID, pstReq->pcRolePrompt, pstReq->pcMcpProfileOpt,
                               pstSlot->acMcpProfile, sizeof(pstSlot->acMcpProfile));
+  bf_acp__mcp_bind_init_slot(pstSlot, pstReq);
   bf_acp__copy_str(pstSlot->acRolePrompt, sizeof(pstSlot->acRolePrompt),
                    (NULL != pstReq->pcRolePrompt) ? pstReq->pcRolePrompt : "");
   pstSlot->i64CurRoleMs = pstReq->i64RoleUpdatedMs;
@@ -802,6 +840,7 @@ static int bf_acp__reopen_slot_for_conv(dm_io bf_acp_slot_st *pstSlot,
                    (NULL != pstReq->pcRoleName) ? pstReq->pcRoleName : "");
   bf_acp__mcp_profile_resolve(pstReq->i64ProjID, pstReq->pcRolePrompt, pstReq->pcMcpProfileOpt,
                               pstSlot->acMcpProfile, sizeof(pstSlot->acMcpProfile));
+  bf_acp__mcp_bind_init_slot(pstSlot, pstReq);
   bf_acp__copy_str(pstSlot->acRolePrompt, sizeof(pstSlot->acRolePrompt),
                    (NULL != pstReq->pcRolePrompt) ? pstReq->pcRolePrompt : "");
   pstSlot->i64CurRoleMs = pstReq->i64RoleUpdatedMs;
@@ -834,7 +873,7 @@ static void bf_acp__drain_stale_codex_profile_slot(dm_in const bf_acp_cmd_spec_s
   char acReqProf[24];
   uint32 u32I = 0u;
 
-  if (0 != strcmp(pstCmd->acVendor, "codex"))
+  if (DM_FALSE == bf_vendor_harness_uses_global_pool(pstCmd->acVendor))
   {
     return;
   }
@@ -844,7 +883,8 @@ static void bf_acp__drain_stale_codex_profile_slot(dm_in const bf_acp_cmd_spec_s
   {
     bf_acp_slot_st *pstCand = &g_stAcpMgr.astSlots[u32I];
     const char *pcSlotProf = ('\0' != pstCand->acMcpProfile[0]) ? pstCand->acMcpProfile : "code";
-    if ((DM_TRUE != pstCand->bUsed) || (0 != strcmp(pstCand->acVendor, "codex")) ||
+    if ((DM_TRUE != pstCand->bUsed) ||
+        (DM_FALSE == bf_vendor_harness_uses_global_pool(pstCand->acVendor)) ||
         (pstCand->i64ProjID != pstReq->i64ProjID) || (pstCand->i64BotID != pstReq->i64BotID) ||
         (0 != strcmp(pstCand->acEnvFp, pcUseEnv)) ||
         (0 != strcmp(pstCand->acLaunchFp, pcLaunchFp)) || (0 == strcmp(pcSlotProf, acReqProf)))
@@ -921,9 +961,10 @@ bf_acp__acquire_try_hot_hit(dm_in const bf_acp_cmd_spec_st *pstCmd,
     return DM_FALSE;
   }
   pstHitProc = bf_acp__slot_proc(pstHit);
-  bNeedMig = ((DM_TRUE == pstHit->bPendingMigrate) ||
+  bNeedMig = ((DM_TRUE == pstHit->bPendingMigrate) || (DM_TRUE == pstHit->bForceReopenAfterTurn) ||
+              (DM_TRUE == bf_acp__mcp_bind_slot_stale(pstHit, pstReq)) ||
               ((i64TargetOwner > 0) && (NULL != pstHitProc) &&
-               (0 != strcmp(pstHitProc->acVendor, "codex")) &&
+               (DM_FALSE == bf_vendor_harness_uses_global_pool(pstHitProc->acVendor)) &&
                (DM_TRUE == pstHitProc->bSharedMux) && (0 == pstHitProc->i64OwnerProjID)))
                  ? DM_TRUE
                  : DM_FALSE;
@@ -1035,6 +1076,10 @@ int bf_acp_acquire_slot(dm_in const bf_acp_spawn_req_st *pstReq, dm_out uint32 *
   {
     return DM_INVALID;
   }
+  if (DM_TRUE == g_bAcpSwitching)
+  {
+    return DM_BUSY;
+  }
   *pu32SlotIDOut = 0u;
   stEffReq = *pstReq;
 
@@ -1058,7 +1103,7 @@ int bf_acp_acquire_slot(dm_in const bf_acp_spawn_req_st *pstReq, dm_out uint32 *
   {
     return BF_PROC_E_BIN_MISSING;
   }
-  if ((0 == strcmp(stCmd.acVendor, "gemini")) &&
+  if ((DM_TRUE == bf_vendor_harness_exclude_gemini_api(stCmd.acVendor)) &&
       (DM_TRUE == bf_acp__is_excluded_gemini_api(acResolvedExe)))
   {
     return BF_PROC_E_BIN_MISSING;
@@ -1473,6 +1518,8 @@ int bf_acp_send_prompt(dm_in const bf_acp_prompt_req_st *pstReq,
 
   if ((DM_TRUE != g_stAcpMgr.bInited) || (NULL == pstReq))
     return DM_INVALID;
+  if (DM_TRUE == g_bAcpSwitching)
+    return DM_BUSY;
   pstSlot = bf_acp__slot_by_id(pstReq->u32SlotID);
   if (NULL == pstSlot)
     return DM_NOT_FOUND;

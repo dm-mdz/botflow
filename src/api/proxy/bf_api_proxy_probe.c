@@ -22,6 +22,9 @@ typedef struct proxy_probe_ctx
 {
   bf_proxy_url_parts_st stUrl;
   char acVendor[32];
+  char acProtocol[32];
+  char acTemplateID[64];
+  char acProbePath[128];
   bf_proxy_auth_mode_et eAuthMode;
   char acSecret[BF_PROXY_SECRET_MAX];
   int64 i64StartMonoMs;
@@ -36,18 +39,6 @@ typedef struct proxy_probe_ctx
 
 static proxy_probe_ctx_st *g_apstProbes[BF_PROXY_PROBE_MAX];
 static bf_sched_deadline_st g_stProbeDl;
-
-static bool_t probe__has_suffix_ci(dm_in const char *pcStr, dm_in const char *pcSuffix)
-{
-  size_t uSLen = strlen(pcStr);
-  size_t uSufLen = strlen(pcSuffix);
-
-  if (uSLen < uSufLen)
-  {
-    return DM_FALSE;
-  }
-  return (0 == bf__proxy_strcasecmp(pcStr + (uSLen - uSufLen), pcSuffix)) ? DM_TRUE : DM_FALSE;
-}
 
 static void probe__dl_rearm(void)
 {
@@ -194,24 +185,47 @@ static void probe__on_ready(dm_io bf_proxy_tls_conn_st *pstConn, dm_in int iRc,
     return;
   }
 
-  if (DM_TRUE == probe__has_suffix_ci(pstP->stUrl.acBasePath, "/v1"))
   {
-    (void)snprintf(acPath, sizeof(acPath), "%s/models", pstP->stUrl.acBasePath);
-  }
-  else
-  {
-    (void)snprintf(acPath, sizeof(acPath), "%s/v1/models", pstP->stUrl.acBasePath);
-  }
-  (void)bf_jbuf_init(&stWire, 0u, DM_MEM_TAG_SCENARIO);
-  if (DM_OK != bf__proxy_build_up_wire_req("GET", acPath, &pstP->stUrl, DM_FALSE,
-                                           "application/json", pstP->eAuthMode, pstP->acSecret, "",
-                                           0u, &stWire))
-  {
-    bf_jbuf_fini(&stWire);
-    pstP->stRes.bReachable = DM_FALSE;
-    bf_str_copy(pstP->stRes.acError, sizeof(pstP->stRes.acError), "build request failed");
-    probe__finish(pstP);
-    return;
+    const char *pcProbe = bf__proxy_default_probe_path(pstP->acProtocol, pstP->acVendor,
+                                                       pstP->acTemplateID, pstP->acProbePath);
+    bf_proxy_upstream_st stFakeUp;
+    bf_proxy_fwd_hdrs_st stFwd;
+    bf_proxy_wire_extra_st stEx;
+
+    memset(&stFakeUp, 0, sizeof(stFakeUp));
+    memset(&stFwd, 0, sizeof(stFwd));
+    bf_str_copy(stFakeUp.acVendor, sizeof(stFakeUp.acVendor), pstP->acVendor);
+    bf_str_copy(stFakeUp.acProtocol, sizeof(stFakeUp.acProtocol), pstP->acProtocol);
+    bf_str_copy(stFakeUp.acTemplateID, sizeof(stFakeUp.acTemplateID), pstP->acTemplateID);
+    bf_str_copy(stFakeUp.acBaseUrl, sizeof(stFakeUp.acBaseUrl), pstP->stUrl.acBasePath);
+    if (DM_TRUE == bf__proxy_vendor_alias_matches("openrouter", pstP->acVendor, pstP->acTemplateID))
+    {
+      bf_str_copy(stFwd.acXTitle, sizeof(stFwd.acXTitle), "BotFlow");
+    }
+    stEx.pstFwd = &stFwd;
+    stEx.bIsAnthropicCompat = bf__proxy_is_anthropic_compat(&stFakeUp);
+
+    if (DM_OK !=
+        bf__proxy_join_upstream_path(pstP->stUrl.acBasePath, pcProbe, NULL, acPath, sizeof(acPath)))
+    {
+      pstP->stRes.bReachable = DM_FALSE;
+      pstP->stRes.bAuthOk = DM_FALSE;
+      bf_str_copy(pstP->stRes.acError, sizeof(pstP->stRes.acError), "build path failed");
+      probe__finish(pstP);
+      return;
+    }
+    (void)bf_jbuf_init(&stWire, 0u, DM_MEM_TAG_SCENARIO);
+    if (DM_OK != bf__proxy_build_up_wire_req_ex("GET", acPath, &pstP->stUrl, DM_FALSE,
+                                                "application/json", pstP->eAuthMode, pstP->acSecret,
+                                                "", 0u, &stEx, &stWire))
+    {
+      bf_jbuf_fini(&stWire);
+      pstP->stRes.bReachable = DM_FALSE;
+      pstP->stRes.bAuthOk = DM_FALSE;
+      bf_str_copy(pstP->stRes.acError, sizeof(pstP->stRes.acError), "build request failed");
+      probe__finish(pstP);
+      return;
+    }
   }
   iRc = bf_proxy_tls_write(pstConn, stWire.pcBuf, stWire.uLen, DM_TRUE);
   dm_crypto_zero(stWire.pcBuf, stWire.uLen);
@@ -247,12 +261,7 @@ static void probe__on_data(dm_io bf_proxy_tls_conn_st *pstConn, dm_in const char
   }
   if (DM_TRUE == bf__proxy_parse_up_headers(pstP->stRx.pcBuf, pstP->stRx.uLen, &stHdr))
   {
-    pstP->stRes.bReachable = DM_TRUE;
-    pstP->stRes.i32HttpStatus = (int32)stHdr.iStatus;
-    if ((401 == stHdr.iStatus) || (403 == stHdr.iStatus))
-    {
-      bf_str_copy(pstP->stRes.acError, sizeof(pstP->stRes.acError), "auth_failed");
-    }
+    bf__proxy_classify_probe_status(stHdr.iStatus, &pstP->stRes);
     probe__finish(pstP);
   }
 }
@@ -271,11 +280,12 @@ static void probe__on_close(dm_io bf_proxy_tls_conn_st *pstConn, dm_in int iRc, 
   probe__finish(pstP);
 }
 
-int bf__proxy_probe_upstream_async(dm_in const bf_proxy_url_parts_st *pstUrl,
-                                   dm_in const char *pcVendor,
-                                   dm_in bf_proxy_auth_mode_et eAuthMode,
-                                   dm_in const char *pcSecret, dm_in bool_t bAllowSelfSigned,
-                                   dm_in bf_proxy_probe_done_cb pfDone, dm_io void *pvUser)
+int bf__proxy_probe_upstream_async_ex(dm_in const bf_proxy_url_parts_st *pstUrl,
+                                      dm_in const char *pcVendor, dm_in const char *pcProtocol,
+                                      dm_in const char *pcTemplateID, dm_in const char *pcProbePath,
+                                      dm_in bf_proxy_auth_mode_et eAuthMode,
+                                      dm_in const char *pcSecret, dm_in bool_t bAllowSelfSigned,
+                                      dm_in bf_proxy_probe_done_cb pfDone, dm_io void *pvUser)
 {
   proxy_probe_ctx_st *pstP = NULL;
   uint32 u32Slot = BF_PROXY_PROBE_MAX;
@@ -304,6 +314,11 @@ int bf__proxy_probe_upstream_async(dm_in const bf_proxy_url_parts_st *pstUrl,
   }
   pstP->stUrl = *pstUrl;
   bf_str_copy(pstP->acVendor, sizeof(pstP->acVendor), pcVendor);
+  bf_str_copy(pstP->acProtocol, sizeof(pstP->acProtocol), (NULL != pcProtocol) ? pcProtocol : "");
+  bf_str_copy(pstP->acTemplateID, sizeof(pstP->acTemplateID),
+              (NULL != pcTemplateID) ? pcTemplateID : "");
+  bf_str_copy(pstP->acProbePath, sizeof(pstP->acProbePath),
+              (NULL != pcProbePath) ? pcProbePath : "");
   pstP->eAuthMode = eAuthMode;
   bf_str_copy(pstP->acSecret, sizeof(pstP->acSecret), pcSecret);
   pstP->i64StartMonoMs = bf_now_mono_ms();
@@ -324,10 +339,21 @@ int bf__proxy_probe_upstream_async(dm_in const bf_proxy_url_parts_st *pstUrl,
   if (NULL == pstP->pstConn)
   {
     pstP->stRes.bReachable = DM_FALSE;
+    pstP->stRes.bAuthOk = DM_FALSE;
     bf_str_copy(pstP->stRes.acError, sizeof(pstP->stRes.acError), "dial start failed");
     probe__finish(pstP);
   }
   return DM_OK;
+}
+
+int bf__proxy_probe_upstream_async(dm_in const bf_proxy_url_parts_st *pstUrl,
+                                   dm_in const char *pcVendor,
+                                   dm_in bf_proxy_auth_mode_et eAuthMode,
+                                   dm_in const char *pcSecret, dm_in bool_t bAllowSelfSigned,
+                                   dm_in bf_proxy_probe_done_cb pfDone, dm_io void *pvUser)
+{
+  return bf__proxy_probe_upstream_async_ex(pstUrl, pcVendor, NULL, NULL, NULL, eAuthMode, pcSecret,
+                                           bAllowSelfSigned, pfDone, pvUser);
 }
 
 /* ==================== Async RPC Dispatcher (6913..6919) ==================== */
@@ -349,23 +375,37 @@ static void proxy__on_rpc_probe_done(dm_in int iRc, dm_in const bf_proxy_test_re
     return;
   }
   (void)bf_jbuf_init(&stB, 0u, DM_MEM_TAG_SCENARIO);
-  if ((NULL != pstRes) && (DM_OK == bf_jbuf_append_s(&stB, "{\"ok\":true,\"reachable\":")) &&
-      (DM_OK == bf_jbuf_append_s(&stB, (DM_TRUE == pstRes->bReachable) ? "true" : "false")) &&
-      (DM_OK == bf_jbuf_append_s(&stB, ",\"http_status\":")) &&
-      (DM_OK == bf_jbuf_append_i64(&stB, (int64)pstRes->i32HttpStatus)) &&
-      (DM_OK == bf_jbuf_append_s(&stB, ",\"latency_ms\":")) &&
-      (DM_OK == bf_jbuf_append_i64(&stB, (int64)pstRes->u32LatencyMs)) &&
-      (DM_OK == bf_jbuf_append_s(&stB, ",\"resolved_ip\":")) &&
-      (DM_OK == bf__jbuf_append_json_n(&stB, pstRes->acResolvedIp, strlen(pstRes->acResolvedIp))) &&
-      (DM_OK == bf_jbuf_append_s(&stB, ",\"tls_version\":")) &&
-      (DM_OK == bf__jbuf_append_json_n(&stB, pstRes->acTlsVersion, strlen(pstRes->acTlsVersion))) &&
-      (DM_OK == bf_jbuf_append_s(&stB, ",\"error\":")) &&
-      (DM_OK == bf__jbuf_append_json_n(&stB, pstRes->acError, strlen(pstRes->acError))) &&
-      (DM_OK == bf_jbuf_append_c(&stB, '}')))
+  if (NULL != pstRes)
   {
-    if (NULL != pstW->pfDone)
+    bool_t bOk =
+        ((DM_TRUE == pstRes->bReachable) && (DM_TRUE == pstRes->bAuthOk)) ? DM_TRUE : DM_FALSE;
+    if ((DM_OK == bf_jbuf_append_s(&stB, (DM_TRUE == bOk) ? "{\"ok\":true,\"reachable\":"
+                                                          : "{\"ok\":false,\"reachable\":")) &&
+        (DM_OK == bf_jbuf_append_s(&stB, (DM_TRUE == pstRes->bReachable) ? "true" : "false")) &&
+        (DM_OK == bf_jbuf_append_s(&stB, ",\"auth_ok\":")) &&
+        (DM_OK == bf_jbuf_append_s(&stB, (DM_TRUE == pstRes->bAuthOk) ? "true" : "false")) &&
+        (DM_OK == bf_jbuf_append_s(&stB, ",\"http_status\":")) &&
+        (DM_OK == bf_jbuf_append_i64(&stB, (int64)pstRes->i32HttpStatus)) &&
+        (DM_OK == bf_jbuf_append_s(&stB, ",\"latency_ms\":")) &&
+        (DM_OK == bf_jbuf_append_i64(&stB, (int64)pstRes->u32LatencyMs)) &&
+        (DM_OK == bf_jbuf_append_s(&stB, ",\"resolved_ip\":")) &&
+        (DM_OK ==
+         bf__jbuf_append_json_n(&stB, pstRes->acResolvedIp, strlen(pstRes->acResolvedIp))) &&
+        (DM_OK == bf_jbuf_append_s(&stB, ",\"tls_version\":")) &&
+        (DM_OK ==
+         bf__jbuf_append_json_n(&stB, pstRes->acTlsVersion, strlen(pstRes->acTlsVersion))) &&
+        (DM_OK == bf_jbuf_append_s(&stB, ",\"error\":")) &&
+        (DM_OK == bf__jbuf_append_json_n(&stB, pstRes->acError, strlen(pstRes->acError))) &&
+        (DM_OK == bf_jbuf_append_c(&stB, '}')))
     {
-      pstW->pfDone(iRc, stB.pcBuf, stB.uLen, pstW->pvDoneUser);
+      if (NULL != pstW->pfDone)
+      {
+        pstW->pfDone(iRc, stB.pcBuf, stB.uLen, pstW->pvDoneUser);
+      }
+    }
+    else if (NULL != pstW->pfDone)
+    {
+      pstW->pfDone(DM_ALLOC, "{}", 2u, pstW->pvDoneUser);
     }
   }
   else if (NULL != pstW->pfDone)
@@ -376,8 +416,9 @@ static void proxy__on_rpc_probe_done(dm_in int iRc, dm_in const bf_proxy_test_re
   dm_free_tag(pstW);
 }
 
-static int proxy__dispatch_upstream_test(dm_in const char *pcReqJson, dm_in size_t uReqLen,
-                                         dm_in bf_proxy_rpc_done_cb pfDone, dm_io void *pvDoneUser)
+static int proxy__dispatch_upstream_test(dm_in uint8 u8Flags, dm_in const char *pcReqJson,
+                                         dm_in size_t uReqLen, dm_in bf_proxy_rpc_done_cb pfDone,
+                                         dm_io void *pvDoneUser)
 {
   bf_proxy_state_st *pstSt = bf__proxy_state();
   dm_json_doc_t *pstDoc = NULL;
@@ -385,6 +426,9 @@ static int proxy__dispatch_upstream_test(dm_in const char *pcReqJson, dm_in size
   bf_proxy_url_parts_st stUrl;
   char acBaseUrl[512];
   char acVendor[32];
+  char acProtocol[32];
+  char acTemplateID[64];
+  char acProbePath[128];
   char acSecret[BF_PROXY_SECRET_MAX];
   bf_proxy_auth_mode_et eAuth = BF_PROXY_AUTH_BEARER;
   bool_t bAllowSelfSigned = DM_FALSE;
@@ -405,7 +449,21 @@ static int proxy__dispatch_upstream_test(dm_in const char *pcReqJson, dm_in size
   pstR = dm_json_doc_root(pstDoc);
   memset(acBaseUrl, 0, sizeof(acBaseUrl));
   memset(acVendor, 0, sizeof(acVendor));
+  memset(acProtocol, 0, sizeof(acProtocol));
+  memset(acTemplateID, 0, sizeof(acTemplateID));
+  memset(acProbePath, 0, sizeof(acProbePath));
   memset(acSecret, 0, sizeof(acSecret));
+
+  /* GAP-B7: inline unsaved /api_key MUST carry DM_FRAME_F_SENSITIVE (0x04); ID-only compat */
+  {
+    const char *pcInlineKey = dm_json_str(pstR, "/api_key", "");
+    if (('\0' != pcInlineKey[0]) && (0u == (u8Flags & DM_FRAME_F_SENSITIVE)))
+    {
+      dm_json_doc_free(pstDoc);
+      dm_crypto_zero(acSecret, sizeof(acSecret));
+      return BF_PROXY_E_SENSITIVE_REQUIRED;
+    }
+  }
 
   i64ID = dm_json_int(pstR, "/id", 0);
   if (i64ID > 0)
@@ -417,6 +475,9 @@ static int proxy__dispatch_upstream_test(dm_in const char *pcReqJson, dm_in size
       {
         bf_str_copy(acBaseUrl, sizeof(acBaseUrl), pstSt->astUpstreams[u32I].stPub.acBaseUrl);
         bf_str_copy(acVendor, sizeof(acVendor), pstSt->astUpstreams[u32I].stPub.acVendor);
+        bf_str_copy(acProtocol, sizeof(acProtocol), pstSt->astUpstreams[u32I].stPub.acProtocol);
+        bf_str_copy(acTemplateID, sizeof(acTemplateID),
+                    pstSt->astUpstreams[u32I].stPub.acTemplateID);
         bf_str_copy(acSecret, sizeof(acSecret), pstSt->astUpstreams[u32I].acSecretPlain);
         eAuth = pstSt->astUpstreams[u32I].stPub.eAuthMode;
         bAllowSelfSigned = pstSt->astUpstreams[u32I].stPub.bAllowSelfSigned;
@@ -429,22 +490,37 @@ static int proxy__dispatch_upstream_test(dm_in const char *pcReqJson, dm_in size
     const char *pcV = dm_json_str(pstR, "/vendor", "");
     const char *pcKey = dm_json_str(pstR, "/api_key", "");
     const char *pcAuth = dm_json_str(pstR, "/auth_mode", "");
+    const char *pcProto = dm_json_str(pstR, "/protocol", "");
+    const char *pcTpl = dm_json_str(pstR, "/template_id", "");
+    const char *pcProbe = dm_json_str(pstR, "/probe_path", "");
     if ('\0' != pcUrl[0])
-    {
       bf_str_copy(acBaseUrl, sizeof(acBaseUrl), pcUrl);
-    }
     if ('\0' != pcV[0])
-    {
       bf_str_copy(acVendor, sizeof(acVendor), pcV);
-    }
     if ('\0' != pcKey[0])
-    {
       bf_str_copy(acSecret, sizeof(acSecret), pcKey);
-    }
     if ('\0' != pcAuth[0])
     {
-      eAuth = bf__proxy_auth_mode_parse(pcAuth);
+      if (DM_FALSE == bf__proxy_parse_auth_mode_strict(pcAuth, &eAuth))
+      {
+        dm_json_doc_free(pstDoc);
+        dm_crypto_zero(acSecret, sizeof(acSecret));
+        return DM_INVALID;
+      }
     }
+    if ('\0' != pcProto[0])
+    {
+      if (DM_FALSE == bf__proxy_normalize_protocol_strict(pcProto, acProtocol, sizeof(acProtocol)))
+      {
+        dm_json_doc_free(pstDoc);
+        dm_crypto_zero(acSecret, sizeof(acSecret));
+        return DM_INVALID;
+      }
+    }
+    if ('\0' != pcTpl[0])
+      bf_str_copy(acTemplateID, sizeof(acTemplateID), pcTpl);
+    if ('\0' != pcProbe[0])
+      bf_str_copy(acProbePath, sizeof(acProbePath), pcProbe);
     bAllowSelfSigned = dm_json_bool(pstR, "/allow_self_signed", bAllowSelfSigned);
   }
   dm_json_doc_free(pstDoc);
@@ -469,8 +545,17 @@ static int proxy__dispatch_upstream_test(dm_in const char *pcReqJson, dm_in size
   }
   pstW->pfDone = pfDone;
   pstW->pvDoneUser = pvDoneUser;
-  iRc = bf__proxy_probe_upstream_async(&stUrl, acVendor, eAuth, acSecret, bAllowSelfSigned,
-                                       proxy__on_rpc_probe_done, pstW);
+  if (('\0' == acProtocol[0]) && ('\0' == acTemplateID[0]) && ('\0' == acProbePath[0]))
+  {
+    iRc = bf__proxy_probe_upstream_async(&stUrl, acVendor, eAuth, acSecret, bAllowSelfSigned,
+                                         proxy__on_rpc_probe_done, pstW);
+  }
+  else
+  {
+    iRc = bf__proxy_probe_upstream_async_ex(&stUrl, acVendor, acProtocol, acTemplateID, acProbePath,
+                                            eAuth, acSecret, bAllowSelfSigned,
+                                            proxy__on_rpc_probe_done, pstW);
+  }
   dm_crypto_zero(acSecret, sizeof(acSecret));
   if (DM_OK != iRc)
   {
@@ -484,76 +569,74 @@ int bf__proxy_append_upstream_json(dm_io bf_jbuf_st *pstOut,
 {
   const char *pcCb = bf__proxy_cb_state_str(pstUp->eCbState);
   const char *pcBm = bf__proxy_bridge_mode_str(pstUp->eBridgeMode);
+  const char *pcAm = bf__proxy_auth_mode_str(pstUp->eAuthMode);
+  const char *pcMm = ('\0' != pstUp->acModelMapJson[0]) ? pstUp->acModelMapJson : "{}";
   int iRc = bf_jbuf_append_s(pstOut, "{\"id\":");
 
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_i64(pstOut, pstUp->i64ID);
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, ",\"vendor\":");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf__jbuf_append_json_n(pstOut, pstUp->acVendor, strlen(pstUp->acVendor));
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, ",\"name\":");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf__jbuf_append_json_n(pstOut, pstUp->acName, strlen(pstUp->acName));
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, ",\"base_url\":");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf__jbuf_append_json_n(pstOut, pstUp->acBaseUrl, strlen(pstUp->acBaseUrl));
-  }
   if (DM_OK == iRc)
-  {
+    iRc = bf_jbuf_append_s(pstOut, ",\"auth_mode\":");
+  if (DM_OK == iRc)
+    iRc = bf__jbuf_append_json_n(pstOut, pcAm, strlen(pcAm));
+  if (DM_OK == iRc)
     iRc = bf_jbuf_append_s(pstOut, ",\"priority\":");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_i64(pstOut, (int64)pstUp->i32Priority);
-  }
   if (DM_OK == iRc)
-  {
+    iRc = bf_jbuf_append_s(pstOut, ",\"weight\":");
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_i64(pstOut, (int64)pstUp->i32Weight);
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstOut, ",\"cb_fails\":");
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_i64(pstOut, (int64)pstUp->u32CbFails);
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstOut, ",\"cb_cooldown_ms\":");
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_i64(pstOut, (int64)pstUp->u32CbCooldownMs);
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstOut, ",\"model_map_json\":");
+  if (DM_OK == iRc)
+    iRc = bf__jbuf_append_json_n(pstOut, pcMm, strlen(pcMm));
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstOut, ",\"protocol\":");
+  if (DM_OK == iRc)
+    iRc = bf__jbuf_append_json_n(pstOut, pstUp->acProtocol, strlen(pstUp->acProtocol));
+  if (DM_OK == iRc)
+    iRc = bf_jbuf_append_s(pstOut, ",\"template_id\":");
+  if (DM_OK == iRc)
+    iRc = bf__jbuf_append_json_n(pstOut, pstUp->acTemplateID, strlen(pstUp->acTemplateID));
+  if (DM_OK == iRc)
     iRc = bf_jbuf_append_s(pstOut, ",\"cb_state\":");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf__jbuf_append_json_n(pstOut, pcCb, strlen(pcCb));
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, ",\"bridge_mode\":");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf__jbuf_append_json_n(pstOut, pcBm, strlen(pcBm));
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, (DM_TRUE == pstUp->bEnabled) ? ",\"enabled\":true"
                                                                 : ",\"enabled\":false");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, (DM_TRUE == pstUp->bAllowSelfSigned)
                                        ? ",\"allow_self_signed\":true"
                                        : ",\"allow_self_signed\":false");
-  }
   if (DM_OK == iRc)
-  {
     iRc = bf_jbuf_append_s(pstOut, (DM_TRUE == pstUp->bHasSecret) ? ",\"has_secret\":true}"
                                                                   : ",\"has_secret\":false}");
-  }
   return iRc;
 }
 
@@ -571,7 +654,16 @@ int bf_proxy_rpc_dispatch_async(dm_in uint32 u32Role, dm_in uint8 u8Flags, dm_in
   (void)pvExtUser;
   if (BF_RPC_PROXY_UPSTREAM_TEST == u32LinkID)
   {
-    return proxy__dispatch_upstream_test(pcReqJson, uReqLen, pfDone, pvDoneUser);
+    iRc = proxy__dispatch_upstream_test(u8Flags, pcReqJson, uReqLen, pfDone, pvDoneUser);
+    if ((DM_OK != iRc) && (NULL != pfDone))
+    {
+      const char *pcErrJson =
+          (BF_PROXY_E_SENSITIVE_REQUIRED == iRc)
+              ? "{\"ok\":false,\"error\":\"DM_FRAME_F_SENSITIVE (0x04) required\"}"
+              : "{\"ok\":false,\"error\":\"invalid_request\"}";
+      pfDone(iRc, pcErrJson, strlen(pcErrJson), pvDoneUser);
+    }
+    return iRc;
   }
   if ((NULL != pcReqJson) && (uReqLen > 0u))
   {

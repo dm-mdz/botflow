@@ -8,7 +8,6 @@
 
 #include <dm.h>
 #include "../../common/bf_test_db_fixture.h"
-#include "../../common/bf_test_seams.h"
 #include <dm/crypto.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
@@ -26,6 +25,11 @@ extern int bf_svc_push_sub_add(dm_in dm_conn_id_t u64ConnID, dm_in uint32 u32Top
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/sync/bf_svc_sync.h"
+#include "svc/sync/bf_svc_sync_priv.h"
+
+extern int bf_task_batch_get(dm_in int64 i64BatchID, dm_in bf_task_batch_get_cb pfDone,
+                             dm_io void *pvUser);
+extern uint32 sched_active_count(dm_in bf_sched_scope_et eScope);
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2676,6 +2680,493 @@ static void test_p2_w9_03_batch_15_default_async_wiring(void)
       "  [PASS] TC-DE-S3A-W9-03b: default async wiring starts all 15/15 batch task_chain turns\n");
 }
 
+typedef struct bf904_sync_job
+{
+  test_tk_ctx_st *pstCtx;
+  bf_sync_apply_fn pfApply;
+  bf_sync_delete_fn pfDelete;
+  void *pvCtx;
+  char acUid[BF_TASK_UID_CAP];
+  char acJson[1024];
+  int iRowCnt;
+  int iTombCnt;
+  bool_t bCheckOnly;
+} bf904_sync_job_st;
+
+static int bf904_sync_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bf904_sync_job_st *pstJ = (bf904_sync_job_st *)pvUser;
+  dm_stmt_st *pstS = NULL;
+  int iRc = DM_OK;
+
+  if (DM_FALSE == pstJ->bCheckOnly)
+  {
+    if (NULL != pstJ->pfDelete)
+    {
+      iRc = pstJ->pfDelete(pstDb, pstJ->acUid, pstJ->pvCtx);
+    }
+    else if (NULL != pstJ->pfApply)
+    {
+      iRc = pstJ->pfApply(pstDb, pstJ->acUid, pstJ->acJson, pstJ->pvCtx);
+    }
+    if (DM_OK != iRc)
+    {
+      return iRc;
+    }
+  }
+  if (DM_OK == dm_db_prep(pstDb, "SELECT COUNT(*) FROM task_schedule WHERE sched_uid=?1;", &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pstJ->acUid, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      pstJ->iRowCnt = dm_db_col_int(pstS, 0);
+    }
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT COUNT(*) FROM sync_tombstone "
+                          "WHERE entity_type='task_schedule' AND entity_uid=?1;",
+                          &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pstJ->acUid, -1);
+    if (DM_DB_ROW == dm_db_step(pstS))
+    {
+      pstJ->iTombCnt = dm_db_col_int(pstS, 0);
+    }
+    dm_db_finalize(pstS);
+  }
+  return DM_OK;
+}
+
+static void bf904_sync_job_done(dm_in int iRc, dm_io void *pvUser)
+{
+  bf904_sync_job_st *pstJ = (bf904_sync_job_st *)pvUser;
+  pstJ->pstCtx->iRc = iRc;
+  pstJ->pstCtx->iPending--;
+}
+
+typedef struct bf904_fire_cap
+{
+  uint32 u32Fires;
+} bf904_fire_cap_st;
+
+static void bf904_on_sched_fire(dm_in int64 i64SchedID, dm_in int64 i64ProjID, dm_in int64 i64BotID,
+                                dm_in const char *pcPrompt, dm_in bool_t bRunNow,
+                                dm_io void *pvUser)
+{
+  bf904_fire_cap_st *pstCap = (bf904_fire_cap_st *)pvUser;
+  (void)i64SchedID;
+  (void)i64ProjID;
+  (void)i64BotID;
+  (void)pcPrompt;
+  (void)bRunNow;
+  if (NULL != pstCap)
+  {
+    pstCap->u32Fires++;
+  }
+}
+
+typedef struct bf904_proj_wait
+{
+  int iPending;
+  int iRc;
+  int64 i64ProjID;
+  char acProjUID[64];
+  int64 i64BotID;
+  char acBotUID[64];
+} bf904_proj_wait_st;
+
+static void bf904_on_proj_created(dm_in int iRc, dm_in const bf_ws_proj_create_res_st *pstProj,
+                                  dm_io void *pvUser)
+{
+  bf904_proj_wait_st *pstW = (bf904_proj_wait_st *)pvUser;
+  pstW->iRc = iRc;
+  if ((DM_OK == iRc) && (NULL != pstProj))
+  {
+    pstW->i64ProjID = pstProj->i64ID;
+    snprintf(pstW->acProjUID, sizeof(pstW->acProjUID), "%s", pstProj->acProjUID);
+    pstW->i64BotID = pstProj->i64ManagerBotID;
+  }
+  pstW->iPending--;
+}
+
+static void bf904_on_bot_created(dm_in int iRc, dm_in const bf_chat_bot_create_out_st *pstBot,
+                                 dm_io void *pvUser)
+{
+  bf904_proj_wait_st *pstW = (bf904_proj_wait_st *)pvUser;
+  pstW->iRc = iRc;
+  if ((DM_OK == iRc) && (NULL != pstBot))
+  {
+    pstW->i64BotID = pstBot->i64BotID;
+    snprintf(pstW->acBotUID, sizeof(pstW->acBotUID), "%s", pstBot->acBotUID);
+  }
+  pstW->iPending--;
+}
+
+static bool_t bf904_ram_has_sched_uid(dm_in const char *pcUid, dm_out int64 *pi64IDOut,
+                                      dm_out bool_t *pbEnabledOut)
+{
+  uint32 u32I = 0u;
+  for (u32I = 0u; u32I < BF_TASK__SCHED_CACHE_MAX; u32I++)
+  {
+    if ((DM_TRUE == g_stTaskMgr.astScheds[u32I].bUsed) &&
+        (0 == strcmp(g_stTaskMgr.astScheds[u32I].acSchedUID, pcUid)))
+    {
+      if (NULL != pi64IDOut)
+      {
+        *pi64IDOut = g_stTaskMgr.astScheds[u32I].i64ID;
+      }
+      if (NULL != pbEnabledOut)
+      {
+        *pbEnabledOut = g_stTaskMgr.astScheds[u32I].bEnabled;
+      }
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
+}
+
+static void test_bf904_bf906_sched_sync_del_and_primary_guard(void)
+{
+  bf_test_db_fixture_st stFix;
+  bf_biz_workspace_hooks_st stWsH;
+  bf_biz_chat_hooks_st stChatH;
+  bf_biz_task_hooks_st stTaskH;
+  bf904_fire_cap_st stFire;
+  bf904_proj_wait_st stPW;
+  bf_ws_proj_create_req_st stProjReq;
+  bf_chat_bot_create_in_st stBotIn;
+  bf_task_schedule_upsert_req_st stUp;
+  test_tk_ctx_st stCtx;
+  bf__sync_entity_st *pstEnt = NULL;
+  bf904_sync_job_st stSJ;
+  uint32 u32I = 0u;
+  int64 i64S1ID = 0;
+  char acS1UID[BF_TASK_UID_CAP];
+  char acS2UID[BF_TASK_UID_CAP];
+  int64 i64S3ID = 0;
+  int64 i64RemoteID = 0;
+  bool_t bRemoteEn = DM_FALSE;
+  char acKey[BF_SCHED_KEY_CAP];
+
+  ASSERT_EQ_INT(bf_test_db_fixture_open_ex(&stFix, "bf904_sched", "bf904.db", DM_TRUE), DM_OK);
+  ASSERT_EQ_INT(bf_svc_push_init(NULL), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sched_init(DM_TRUE, 1u), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sync_init(NULL), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sec_init(NULL), DM_OK);
+  memset(&stWsH, 0, sizeof(stWsH));
+  stWsH.pcLocalDeviceID = "dev_bf904";
+  stWsH.pcLocalOs = (':' == stFix.acDir[1]) ? "windows" : "macos";
+  stWsH.pcBackupDir = stFix.acDir;
+  ASSERT_EQ_INT(bf_biz_workspace_init(&stWsH), DM_OK);
+  memset(&stChatH, 0, sizeof(stChatH));
+  stChatH.pcLocalDeviceID = "dev_bf904";
+  ASSERT_EQ_INT(bf_biz_chat_init(&stChatH), DM_OK);
+  memset(&stFire, 0, sizeof(stFire));
+  memset(&stTaskH, 0, sizeof(stTaskH));
+  stTaskH.pfOnScheduleFire = bf904_on_sched_fire;
+  stTaskH.pvUser = &stFire;
+  ASSERT_EQ_INT(bf_biz_task_init(&stTaskH), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  for (u32I = 0u; u32I < BF_SYNC_ENTITY_MAX; u32I++)
+  {
+    if ((DM_TRUE == g_stSync.astEntities[u32I].bUsed) &&
+        (0 == strcmp(g_stSync.astEntities[u32I].acType, "task_schedule")))
+    {
+      pstEnt = &g_stSync.astEntities[u32I];
+      break;
+    }
+  }
+  ASSERT_TRUE(NULL != pstEnt);
+  ASSERT_TRUE(NULL != pstEnt->stReg.pfAfterCommit);
+
+  memset(&stPW, 0, sizeof(stPW));
+  memset(&stProjReq, 0, sizeof(stProjReq));
+  stProjReq.pcName = "BF904 Proj";
+  stProjReq.pcWorkDir = stFix.acDir;
+  stPW.iPending = 1;
+  ASSERT_EQ_INT(bf_ws_proj_create(&stProjReq, bf904_on_proj_created, &stPW), DM_OK);
+  wait_until_done(&stPW.iPending);
+  ASSERT_EQ_INT(stPW.iRc, DM_OK);
+
+  memset(&stBotIn, 0, sizeof(stBotIn));
+  stBotIn.i64ProjID = stPW.i64ProjID;
+  stBotIn.pcName = "BF904Bot";
+  stBotIn.pcExecDeviceID = "dev_bf904";
+  stBotIn.pcVendor = "claude";
+  stBotIn.pcModel = "sonnet";
+  stPW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_bot_create(&stBotIn, bf904_on_bot_created, &stPW), DM_OK);
+  wait_until_done(&stPW.iPending);
+  ASSERT_EQ_INT(stPW.iRc, DM_OK);
+
+  /* 1) Remote sync delete immediately disarms M5 timer & clears RAM cache (0 fires) */
+  memset(&stUp, 0, sizeof(stUp));
+  stUp.i64ProjID = stPW.i64ProjID;
+  stUp.i64BotID = stPW.i64BotID;
+  stUp.pcExpr = "every:60s";
+  stUp.pcPrompt = "ghost timer test 1";
+  stUp.bEnabled = DM_TRUE;
+  memset(&stCtx, 0, sizeof(stCtx));
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_schedule_upsert(&stUp, on_sched_upsert_done, &stCtx), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  i64S1ID = stCtx.stSchedUpsert.i64ID;
+  snprintf(acS1UID, sizeof(acS1UID), "%s", stCtx.stSchedUpsert.acSchedUID);
+  ASSERT_TRUE(DM_TRUE == bf904_ram_has_sched_uid(acS1UID, NULL, NULL));
+
+  memset(&stSJ, 0, sizeof(stSJ));
+  stSJ.pstCtx = &stCtx;
+  stSJ.pfDelete = pstEnt->stReg.pfDelete;
+  stSJ.pvCtx = pstEnt->stReg.pvCtx;
+  snprintf(stSJ.acUid, sizeof(stSJ.acUid), "%s", acS1UID);
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(dm_db_submit(bf904_sync_db_job, bf904_sync_job_done, &stSJ), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  ASSERT_EQ_INT(stSJ.iRowCnt, 0);
+  pstEnt->stReg.pfAfterCommit(1u, pstEnt->stReg.pvCtx);
+  drain_loop();
+  ASSERT_TRUE(DM_FALSE == bf904_ram_has_sched_uid(acS1UID, NULL, NULL));
+  (void)snprintf(acKey, sizeof(acKey), "biz_task.sched.%lld", (long long)i64S1ID);
+  ASSERT_EQ_INT(sched_cancel_key(acKey), DM_NOT_FOUND);
+  ASSERT_EQ_INT(stFire.u32Fires, 0u);
+
+  /* 2) Remote sync apply refreshes RAM cache and arms/disarms cleanly */
+  memset(&stSJ, 0, sizeof(stSJ));
+  stSJ.pstCtx = &stCtx;
+  stSJ.pfApply = pstEnt->stReg.pfApply;
+  stSJ.pvCtx = pstEnt->stReg.pvCtx;
+  snprintf(stSJ.acUid, sizeof(stSJ.acUid), "sch_bf904_remote_01");
+  (void)snprintf(stSJ.acJson, sizeof(stSJ.acJson),
+                 "{\"sched_uid\":\"sch_bf904_remote_01\",\"proj_uid\":\"%s\","
+                 "\"bot_uid\":\"%s\",\"expr\":\"every:60s\",\"prompt\":\"remote put\","
+                 "\"enabled\":1,\"next_run_ms\":%lld}",
+                 stPW.acProjUID, stPW.acBotUID, (long long)(bf_now_utc_ms() + 60000LL));
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(dm_db_submit(bf904_sync_db_job, bf904_sync_job_done, &stSJ), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  pstEnt->stReg.pfAfterCommit(1u, pstEnt->stReg.pvCtx);
+  drain_loop();
+  ASSERT_TRUE(DM_TRUE == bf904_ram_has_sched_uid("sch_bf904_remote_01", &i64RemoteID, &bRemoteEn));
+  ASSERT_TRUE((i64RemoteID > 0) && (DM_TRUE == bRemoteEn));
+
+  (void)snprintf(stSJ.acJson, sizeof(stSJ.acJson),
+                 "{\"sched_uid\":\"sch_bf904_remote_01\",\"proj_uid\":\"%s\","
+                 "\"bot_uid\":\"%s\",\"expr\":\"every:60s\",\"prompt\":\"remote off\","
+                 "\"enabled\":0,\"next_run_ms\":%lld}",
+                 stPW.acProjUID, stPW.acBotUID, (long long)(bf_now_utc_ms() + 60000LL));
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(dm_db_submit(bf904_sync_db_job, bf904_sync_job_done, &stSJ), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  pstEnt->stReg.pfAfterCommit(1u, pstEnt->stReg.pvCtx);
+  drain_loop();
+  ASSERT_TRUE(DM_TRUE == bf904_ram_has_sched_uid("sch_bf904_remote_01", &i64RemoteID, &bRemoteEn));
+  ASSERT_TRUE(DM_FALSE == bRemoteEn);
+  (void)snprintf(acKey, sizeof(acKey), "biz_task.sched.%lld", (long long)i64RemoteID);
+  ASSERT_EQ_INT(sched_cancel_key(acKey), DM_NOT_FOUND);
+
+  /* 3) Delete by sched_uid + project isolation + atomic durable tombstone in DELETE tx */
+  stUp.pcPrompt = "delete by sched_uid test 2";
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_schedule_upsert(&stUp, on_sched_upsert_done, &stCtx), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  snprintf(acS2UID, sizeof(acS2UID), "%s", stCtx.stSchedUpsert.acSchedUID);
+
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_schedule_delete_ex(0, acS2UID, 0, "proj_wrong_bf904", on_op_done, &stCtx),
+                DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_PERM);
+
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_schedule_delete_ex(0, acS2UID, 0, stPW.acProjUID, on_op_done, &stCtx),
+                DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  ASSERT_TRUE(DM_FALSE == bf904_ram_has_sched_uid(acS2UID, NULL, NULL));
+
+  memset(&stSJ, 0, sizeof(stSJ));
+  stSJ.pstCtx = &stCtx;
+  stSJ.bCheckOnly = DM_TRUE;
+  snprintf(stSJ.acUid, sizeof(stSJ.acUid), "%s", acS2UID);
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(dm_db_submit(bf904_sync_db_job, bf904_sync_job_done, &stSJ), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stSJ.iRowCnt, 0);
+  ASSERT_EQ_INT(stSJ.iTombCnt, 1);
+
+  /* 4) BF-906: Non-primary never fires */
+  ASSERT_TRUE(DM_TRUE == sched_is_primary());
+  stUp.pcPrompt = "primary guard test 3";
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_schedule_upsert(&stUp, on_sched_upsert_done, &stCtx), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  i64S3ID = stCtx.stSchedUpsert.i64ID;
+  sched_set_primary(DM_FALSE, 2u);
+  ASSERT_TRUE(DM_FALSE == sched_is_primary());
+  (void)snprintf(acKey, sizeof(acKey), "biz_task.sched.%lld", (long long)i64S3ID);
+  ASSERT_EQ_INT(sched_cancel_key(acKey), DM_NOT_FOUND);
+  ASSERT_EQ_INT(stFire.u32Fires, 0u);
+
+  drain_loop();
+  bf_biz_task_fini();
+  bf_biz_chat_fini();
+  bf_biz_workspace_fini();
+  bf_svc_sec_fini();
+  bf_svc_sync_fini();
+  bf_svc_sched_fini();
+  bf_svc_push_fini();
+  bf_test_db_fixture_close(&stFix);
+  drain_loop();
+  printf("  [PASS] BF-904/BF-906: sync del disarms M5, sched_uid atomic tombstone, non-primary 0 "
+         "fires\n");
+}
+
+typedef struct bf907_disp_cap
+{
+  uint32 u32Count;
+  int64 i64ConvID;
+  int64 i64BotID;
+  char acPrompt[2048];
+} bf907_disp_cap_st;
+
+static void bf907_on_chat_dispatch(dm_in const bf_chat_dispatch_out_st *pstDisp, dm_io void *pvUser)
+{
+  bf907_disp_cap_st *pstC = (bf907_disp_cap_st *)pvUser;
+  if ((NULL == pstC) || (NULL == pstDisp))
+    return;
+  pstC->u32Count++;
+  pstC->i64ConvID = pstDisp->i64ConvID;
+  pstC->i64BotID = pstDisp->i64BotID;
+  snprintf(pstC->acPrompt, sizeof(pstC->acPrompt), "%s",
+           (NULL != pstDisp->pcMergedPrompt) ? pstDisp->pcMergedPrompt : "");
+}
+
+static void test_bf883_bf907_task_submit_channel_and_retry_clean(void)
+{
+  bf_test_db_fixture_st stFix;
+  bf_biz_workspace_hooks_st stWsH;
+  bf_biz_chat_hooks_st stChatH;
+  bf907_disp_cap_st stDisp;
+  bf904_proj_wait_st stPW;
+  bf904_proj_wait_st stDirW;
+  bf904_proj_wait_st stBW;
+  bf_ws_proj_create_req_st stProjReq;
+  bf_chat_bot_create_in_st stBotIn;
+  bf_task_create_req_st stTReq;
+  test_tk_ctx_st stCtx;
+  int iSpin = 0;
+
+  ASSERT_EQ_INT(bf_test_db_fixture_open_ex(&stFix, "bf907_submit", "bf907.db", DM_TRUE), DM_OK);
+  ASSERT_EQ_INT(bf_svc_push_init(NULL), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sched_init(DM_TRUE, 1u), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sync_init(NULL), DM_OK);
+  ASSERT_EQ_INT(bf_svc_sec_init(NULL), DM_OK);
+  memset(&stWsH, 0, sizeof(stWsH));
+  stWsH.pcLocalDeviceID = "dev_bf907";
+  stWsH.pcLocalOs = (':' == stFix.acDir[1]) ? "windows" : "macos";
+  stWsH.pcBackupDir = stFix.acDir;
+  ASSERT_EQ_INT(bf_biz_workspace_init(&stWsH), DM_OK);
+  memset(&stDisp, 0, sizeof(stDisp));
+  memset(&stChatH, 0, sizeof(stChatH));
+  stChatH.pcLocalDeviceID = "dev_bf907";
+  stChatH.pfOnDispatch = bf907_on_chat_dispatch;
+  stChatH.pvUser = &stDisp;
+  ASSERT_EQ_INT(bf_biz_chat_init(&stChatH), DM_OK);
+  ASSERT_EQ_INT(bf_biz_task_init_with_defaults(NULL, NULL), DM_OK);
+  dm_set_init_phase(DM_FALSE);
+
+  memset(&stPW, 0, sizeof(stPW));
+  memset(&stProjReq, 0, sizeof(stProjReq));
+  stProjReq.pcName = "BF907 Proj";
+  stProjReq.pcWorkDir = stFix.acDir;
+  stPW.iPending = 1;
+  ASSERT_EQ_INT(bf_ws_proj_create(&stProjReq, bf904_on_proj_created, &stPW), DM_OK);
+  wait_until_done(&stPW.iPending);
+  ASSERT_EQ_INT(stPW.iRc, DM_OK);
+
+  memset(&stDirW, 0, sizeof(stDirW));
+  memset(&stBotIn, 0, sizeof(stBotIn));
+  stBotIn.i64ProjID = stPW.i64ProjID;
+  stBotIn.pcName = "BF907Director";
+  stBotIn.pcExecDeviceID = "dev_bf907";
+  stBotIn.pcVendor = "claude";
+  stBotIn.pcModel = "sonnet";
+  stDirW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_bot_create(&stBotIn, bf904_on_bot_created, &stDirW), DM_OK);
+  wait_until_done(&stDirW.iPending);
+  ASSERT_EQ_INT(stDirW.iRc, DM_OK);
+
+  memset(&stBW, 0, sizeof(stBW));
+  memset(&stBotIn, 0, sizeof(stBotIn));
+  stBotIn.i64ProjID = stPW.i64ProjID;
+  stBotIn.pcName = "BF907Worker";
+  stBotIn.pcExecDeviceID = "dev_bf907";
+  stBotIn.pcVendor = "claude";
+  stBotIn.pcModel = "sonnet";
+  stBW.iPending = 1;
+  ASSERT_EQ_INT(bf_chat_bot_create(&stBotIn, bf904_on_bot_created, &stBW), DM_OK);
+  wait_until_done(&stBW.iPending);
+  ASSERT_EQ_INT(stBW.iRc, DM_OK);
+
+  bf_chat__collab_on_human_activity(stPW.i64ProjID);
+  memset(&stTReq, 0, sizeof(stTReq));
+  stTReq.i64ProjID = stPW.i64ProjID;
+  stTReq.i64CreatorBotID = stDirW.i64BotID;
+  stTReq.i64AssigneeBotID = stBW.i64BotID;
+  stTReq.pcTitle = "BF907 Task";
+  memset(&stCtx, 0, sizeof(stCtx));
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_create(&stTReq, on_create_done, &stCtx), DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  for (iSpin = 0; (iSpin < 40) && (stDisp.u32Count < 1u); iSpin++)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    dm_sleep(5u);
+  }
+
+  /* Worker submits task -> Director wakes in dm_bot with [CHANNEL ...] + [ROUTE_HINT] */
+  stDisp.acPrompt[0] = '\0';
+  stCtx.iPending = 1;
+  ASSERT_EQ_INT(bf_task_submit(stCtx.stCreate.i64ID, "bf907 qa deliverable", on_op_done, &stCtx),
+                DM_OK);
+  wait_until_done(&stCtx.iPending);
+  ASSERT_EQ_INT(stCtx.iRc, DM_OK);
+  for (iSpin = 0; (iSpin < 60) && ('\0' == stDisp.acPrompt[0]); iSpin++)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    dm_sleep(5u);
+  }
+  ASSERT_EQ_INT(stDisp.i64BotID, stDirW.i64BotID);
+  ASSERT_TRUE(0 == strncmp(stDisp.acPrompt, "[CHANNEL conv_id=", 17u));
+  ASSERT_TRUE(NULL != strstr(stDisp.acPrompt, "kind=dm_bot"));
+  ASSERT_TRUE(NULL != strstr(stDisp.acPrompt, "reply_mode=bot_telegraphic"));
+  ASSERT_TRUE(NULL != strstr(stDisp.acPrompt, "[ROUTE_HINT:"));
+  ASSERT_TRUE(NULL != strstr(stDisp.acPrompt, "botflow_chat_send(conv_id="));
+  ASSERT_TRUE(NULL != strstr(stDisp.acPrompt, "bf907 qa deliverable"));
+
+  drain_loop();
+  bf_biz_task_fini();
+  bf_biz_chat_fini();
+  bf_biz_workspace_fini();
+  bf_svc_sec_fini();
+  bf_svc_sync_fini();
+  bf_svc_sched_fini();
+  bf_svc_push_fini();
+  bf_test_db_fixture_close(&stFix);
+  drain_loop();
+  printf("  [PASS] BF-907/BF-883: [任务提审] injects [CHANNEL] + [ROUTE_HINT] in dm_bot\n");
+}
+
 int main(void)
 {
   dm_set_loop_thread();
@@ -2687,6 +3178,8 @@ int main(void)
   test_w75_bf576_batch_single_ext_and_cas();
   test_p2_w9_03_batch_15_sync_hook_and_chain_guard();
   test_p2_w9_03_batch_15_default_async_wiring();
+  test_bf904_bf906_sched_sync_del_and_primary_guard();
+  test_bf883_bf907_task_submit_channel_and_retry_clean();
 
   (void)dm_loop_close(dm_default_loop());
   if (0u != dm_mem_leaked_bytes())

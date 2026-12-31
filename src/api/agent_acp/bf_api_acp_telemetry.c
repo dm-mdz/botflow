@@ -10,6 +10,7 @@
 #define DM_LOG_MOD "api.acp.telemetry"
 
 #include "bf_api_acp_priv.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 
@@ -49,14 +50,18 @@ static int64 bf_acp__tel_elapsed_ms(dm_in const bf_acp_slot_st *pstSlot, dm_in i
 
 static bool_t bf_acp__tel_is_split_cache_vendor(dm_in const char *pcVendor)
 {
+  const bf_cat_vendor_st *pstV = NULL;
+
   if ((NULL == pcVendor) || ('\0' == pcVendor[0]))
   {
     return DM_FALSE;
   }
-  return ((0 == strcmp(pcVendor, "agy")) || (0 == strcmp(pcVendor, "claude")) ||
-          (0 == strcmp(pcVendor, "gemini")) || (0 == strcmp(pcVendor, "opencode")))
-             ? DM_TRUE
-             : DM_FALSE;
+  pstV = bf_cat_vendor_by_id(pcVendor);
+  if (NULL == pstV)
+  {
+    return DM_FALSE;
+  }
+  return (DM_FALSE == pstV->bInputIncludesCache) ? DM_TRUE : DM_FALSE;
 }
 
 static double bf_acp__tel_calc_cache_rate(dm_in const char *pcVendor, dm_in uint64 u64InTokens,
@@ -273,6 +278,7 @@ void bf_acp__telemetry_on_prompt_start(dm_io bf_acp_slot_st *pstSlot)
   pstSlot->u64HandoffRawReasoning = 0u;
   pstSlot->dHandoffCostUsd = 0.0;
   pstSlot->bHasUsageThisTurn = DM_FALSE;
+  bf_acp__billing_on_turn_start(pstSlot);
   pstSlot->uThinkingLen = 0u;
   if (NULL != pstSlot->pcThinkingBuf)
   {
@@ -626,6 +632,7 @@ static void bf_acp__tel_apply_usage_context(dm_io bf_acp_slot_st *pstSlot,
   }
   if ((DM_FALSE == bExplicitZeroWin) && (pstEv->u64ContextWindow > 0u))
   {
+    pstSlot->u64NativeContextWindow = pstEv->u64ContextWindow;
     pstSlot->u64LastContextWindow = pstEv->u64ContextWindow;
   }
   else if ((DM_FALSE == bExplicitZeroWin) && (0u == pstEv->u64ContextWindow) &&
@@ -844,7 +851,8 @@ void bf_acp__telemetry_on_turn_done(dm_io bf_acp_slot_st *pstSlot, dm_io bf_acp_
     pstSlot->i64ThinkingMs = (pstSlot->i64LastElapsedMs > 0) ? pstSlot->i64LastElapsedMs : 1;
   }
 
-  /* 保留或回填 token 明细与上下文窗口，不把已算出的值清零 */
+  /* 保留或回填 token 明细与上下文窗口，不把已算出的值清零；BF-689 轮末优先用累计计费差分 */
+  bf_acp__billing_apply_to_turn_ev(pstSlot, pstEv);
   if (0u == pstEv->u64InputTokens)
     pstEv->u64InputTokens = pstSlot->u64LastRawIn;
   if (0u == pstEv->u64OutputTokens)
@@ -857,7 +865,16 @@ void bf_acp__telemetry_on_turn_done(dm_io bf_acp_slot_st *pstSlot, dm_io bf_acp_
   }
   if (0u == pstEv->u64ReasoningTokens)
     pstEv->u64ReasoningTokens = pstSlot->u64LastRawReasoning;
-  if (0u == pstEv->u64ContextWindow)
+  if (0u == pstSlot->u64LastContextWindow)
+  {
+    pstSlot->u64NativeContextWindow = 0u;
+  }
+  if (pstSlot->u64NativeContextWindow > 0u)
+  {
+    pstEv->u64ContextWindow = pstSlot->u64NativeContextWindow;
+    pstSlot->u64LastContextWindow = pstSlot->u64NativeContextWindow;
+  }
+  else if (0u == pstEv->u64ContextWindow)
   {
     pstEv->u64ContextWindow = pstSlot->u64LastContextWindow;
   }
@@ -1153,33 +1170,38 @@ void bf_acp__telemetry_emit_chunk_push(dm_in const bf_acp_slot_st *pstSlot,
                                        dm_in const bf_acp_update_ev_st *pstEv,
                                        dm_in bool_t bIsThought)
 {
+  static uint64 s_u64TelDeltaSeq = 0u;
   char *pcPush = NULL;
   size_t uPLen = 0u;
   size_t uPCap = 0u;
-  char acHead[512];
+  char acHead[640];
   int64 i64StartMs = (NULL != pstSlot) ? pstSlot->i64TurnStartMs : 0;
+  int64 i64Elapsed = (NULL != pstEv && pstEv->i64ElapsedMs >= 0) ? pstEv->i64ElapsedMs : 0;
   uint32 u32BlkSeq = bf_acp__stream_state_last_seq(pstSlot);
-  const char *pcKind = (DM_TRUE == bIsThought) ? "thinking" : "delta";
-  const char *pcTag = (DM_TRUE == bIsThought) ? "acp.thought" : "acp.chunk";
+  const char *pcDk = (DM_TRUE == bIsThought) ? "thinking" : "text";
+  uint64 u64Seq = ++s_u64TelDeltaSeq;
 
   if (NULL == pstEv)
-  {
     return;
-  }
   (void)snprintf(
       acHead, sizeof(acHead),
-      "{\"kind\":\"%s\",\"turn_id\":%lld,\"bot_id\":%lld,\"conv_id\":%lld,\"msg_id\":%lld,"
-      "\"conv_seq\":%lld,\"block_seq\":%u,"
-      "\"started_at_ms\":%lld,\"elapsed_ms\":%lld,\"ttft_ms\":%lld,"
-      "\"output_tps\":%.2f,\"cache_hit_rate\":%.4f,"
-      "\"input_tokens\":%llu,\"output_tokens\":%llu,\"cached_input_tokens\":%llu,\"delta\":",
-      pcKind, (long long)pstEv->i64TurnID, (long long)pstEv->i64BotID, (long long)pstEv->i64ConvID,
-      (long long)pstEv->i64MsgID, (long long)pstEv->i64ConvSeq, (unsigned)u32BlkSeq,
-      (long long)i64StartMs, (long long)((pstEv->i64ElapsedMs >= 0) ? pstEv->i64ElapsedMs : 0),
+      "{\"event\":\"turn_delta\",\"delta_kind\":\"%s\",\"step_kind\":\"%s\",\"seq\":%llu,"
+      "\"turn_id\":%lld,\"bot_id\":%lld,\"conv_id\":%lld,\"msg_id\":%lld,\"conv_seq\":%lld,"
+      "\"block_idx\":%u,\"block_seq\":%u,\"started_at_ms\":%lld,\"elapsed_ms\":%lld,\"ms\":%lld,"
+      "\"server_now_ms\":%lld,\"telemetry\":{\"ttft_ms\":%lld,\"output_tps\":%.2f,"
+      "\"cache_hit_rate\":%.4f,\"elapsed_ms\":%lld,\"input_tokens\":%llu,\"output_tokens\":%llu,"
+      "\"cached_tokens\":%llu,\"prompt_tokens\":%llu,\"completion_tokens\":%llu,"
+      "\"total_tokens\":%llu},\"text\":",
+      pcDk, pcDk, (unsigned long long)u64Seq, (long long)pstEv->i64TurnID,
+      (long long)pstEv->i64BotID, (long long)pstEv->i64ConvID, (long long)pstEv->i64MsgID,
+      (long long)pstEv->i64ConvSeq, (unsigned)u32BlkSeq, (unsigned)u32BlkSeq, (long long)i64StartMs,
+      (long long)i64Elapsed, (long long)i64Elapsed, (long long)bf_now_utc_ms(),
       (long long)((pstEv->i64TtftMs >= 0) ? pstEv->i64TtftMs : 0),
       bf_acp__tel_nonneg(pstEv->dOutputTps), bf_acp__tel_clamp_rate(pstEv->dCacheHitRate),
+      (long long)i64Elapsed, (unsigned long long)pstEv->u64InputTokens,
+      (unsigned long long)pstEv->u64OutputTokens, (unsigned long long)pstEv->u64CacheReadTokens,
       (unsigned long long)pstEv->u64InputTokens, (unsigned long long)pstEv->u64OutputTokens,
-      (unsigned long long)pstEv->u64CacheReadTokens);
+      (unsigned long long)(pstEv->u64InputTokens + pstEv->u64OutputTokens));
   if ((DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, acHead)) &&
       (DM_OK == bf_acp__sb_append_json_str(&pcPush, &uPLen, &uPCap, pstEv->acText)))
   {
@@ -1215,7 +1237,7 @@ void bf_acp__telemetry_emit_chunk_push(dm_in const bf_acp_slot_st *pstSlot,
     }
     if ((DM_OK == iOk) && (DM_OK == bf_acp__sb_append_cstr(&pcPush, &uPLen, &uPCap, "}")))
     {
-      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, pcTag, pcPush, (uint32)uPLen);
+      (void)push_emit((uint16)BF_TOPIC_TURN_STREAM, "turn_delta", pcPush, (uint32)uPLen);
     }
   }
   dm_free_tag(pcPush);
@@ -1261,8 +1283,12 @@ void bf_acp__telemetry_format_usage_json(dm_in const bf_acp_slot_st *pstSlot,
   }
   if (NULL != pstSlot)
   {
+    bf_acp_billing_counters_st stBill;
+    bool_t bHasBill = bf_acp__billing_resolve_turn(pstSlot, &stBill);
     u64Used = pstSlot->u64LastUsedTokens;
-    u64Win = pstSlot->u64LastContextWindow;
+    u64Win = ((pstSlot->u64LastContextWindow > 0u) && (pstSlot->u64NativeContextWindow > 0u))
+                 ? pstSlot->u64NativeContextWindow
+                 : pstSlot->u64LastContextWindow;
     if ('\0' != pstSlot->acLastContextSource[0])
     {
       pcSrc = pstSlot->acLastContextSource;
@@ -1271,16 +1297,18 @@ void bf_acp__telemetry_format_usage_json(dm_in const bf_acp_slot_st *pstSlot,
     {
       pcVendor = pstSlot->acVendor;
     }
-    u64In = pstSlot->u64LastRawIn;
-    u64Out = pstSlot->u64LastRawOut;
-    u64CacheRead = pstSlot->u64LastRawCacheRead;
-    u64CacheCreate = pstSlot->u64LastRawCacheCreate;
+    u64In = stBill.u64In;
+    u64Out = stBill.u64Out;
+    u64CacheRead = stBill.u64CacheRead;
+    u64CacheCreate = stBill.u64CacheCreate;
     i64Ttft = pstSlot->i64LastTtftMs;
     i64Elapsed = pstSlot->i64LastElapsedMs;
     i64ActiveGen = bf_acp__tel_current_active_gen_ms(pstSlot, i64RefMono);
     i64ToolExec = bf_acp__tel_current_tool_exec_ms(pstSlot, i64RefMono);
     dTps = pstSlot->dLastOutputTps;
-    dCache = pstSlot->dLastCacheHitRate;
+    dCache = (DM_TRUE == bHasBill)
+                 ? bf_acp__tel_calc_cache_rate(pcVendor, u64In, u64CacheRead, u64CacheCreate)
+                 : pstSlot->dLastCacheHitRate;
   }
   if (NULL != pstEv)
   {
@@ -1325,4 +1353,6 @@ void bf_acp__telemetry_format_usage_json(dm_in const bf_acp_slot_st *pstSlot,
                  bf_acp__tel_clamp_rate(dCache), (long long)((i64Elapsed >= 0) ? i64Elapsed : 0),
                  (long long)((i64ActiveGen >= 0) ? i64ActiveGen : 0),
                  (long long)((i64ToolExec >= 0) ? i64ToolExec : 0));
+  bf_acp__billing_append_summary_json(pstSlot, u64Used, u64Win, u64In, u64Out, u64CacheRead,
+                                      u64CacheCreate, pcOut, uCap);
 }

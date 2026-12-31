@@ -126,7 +126,13 @@ static bf_send_route_en bf_chat__msg_send_decide_route(dm_in dm_db_st *pstDb,
     }
     if (i64ActiveTurnID <= 0)
     {
-      /* BF-648 Route #5: 远端在席忙且本机无 chat_turn 记录：排队等候不发起盲中断 */
+      if ((DM_TRUE == bIsHuman) && (BF_DELIVERY_INTERRUPT == pstJ->eDeliveryMode))
+      {
+        pstJ->bTriggerInterruptSend = DM_TRUE;
+        pstJ->i64InterruptTurnID = 0;
+        pstJ->i64InterruptBotID = pstBot->i64ID;
+        return BF_SEND_ROUTE_PREEMPT_HUMAN;
+      }
       return BF_SEND_ROUTE_QUEUE;
     }
     bSameConvActive = (i64ActiveConvID == pstJ->i64ConvID) ? DM_TRUE : DM_FALSE;
@@ -161,6 +167,15 @@ static bf_send_route_en bf_chat__msg_send_decide_route(dm_in dm_db_st *pstDb,
   if ((BF_DELIVERY_QUEUE == pstJ->eDeliveryMode) &&
       (DM_TRUE == bf_chat__snap_bot_retiring(&pstJ->stSnap, pstBot->i64ID)))
   {
+    return BF_SEND_ROUTE_QUEUE;
+  }
+  /* BF-1162: 非 dm_human 入站若目标 Bot 存在 dm_human QUEUED，严禁插队，改为入队并优先唤醒 dm_human
+   */
+  if ((0 != strcmp(pstJ->acResolvedKind, "dm_human")) &&
+      (DM_TRUE == bf_chat__db_find_dm_human_queued_conv(pstDb, pstBot->i64ID, NULL, NULL)))
+  {
+    pstJ->bAutoWakeQueue = DM_TRUE;
+    pstJ->i64WakeBotID = pstBot->i64ID;
     return BF_SEND_ROUTE_QUEUE;
   }
   if (i64QueuedCnt > 0)
@@ -474,6 +489,19 @@ static int bf_chat__db_apply_send_route(dm_in dm_db_st *pstDb, dm_io msg_send_jo
   {
     if ((uint32)i64QueuedCnt >= pstJ->stSnap.u32QueueMaxPerConv)
     {
+      if ((0 == strcmp(pstJ->acSenderType, "system")) &&
+          (DM_FALSE == pstJ->stOut.bExecDeviceOffline))
+      {
+        pstJ->bQueueDeferProbe = DM_FALSE;
+        pstJ->bAutoWakeQueue = DM_TRUE;
+        pstJ->i64WakeBotID = pstBot->i64ID;
+        pstJ->bInsertSilentUnread = DM_TRUE;
+        pstJ->i64SilentUnreadBotID = pstBot->i64ID;
+        *peStateOut = BF_QSTATE_SENT;
+        bf_chat__copy_str(pstJ->stOut.acActualDeliveryMode,
+                          sizeof(pstJ->stOut.acActualDeliveryMode), "coalesced_unread");
+        return DM_OK;
+      }
       bf_dfx_ctx_st stDfx = {.pcOp = "CHAT_QUEUE_FULL",
                              .i64ConvID = pstJ->i64ConvID,
                              .i64BotID = pstBot->i64ID,
@@ -493,7 +521,9 @@ static int bf_chat__db_apply_send_route(dm_in dm_db_st *pstDb, dm_io msg_send_jo
   {
     *peStateOut = BF_QSTATE_QUEUED;
     bf_chat__copy_str(pstJ->stOut.acActualDeliveryMode, sizeof(pstJ->stOut.acActualDeliveryMode),
-                      (DM_TRUE == pstJ->bPreemptResumeOldConv) ? "interrupted" : "steered");
+                      ((DM_TRUE == pstJ->bPreemptResumeOldConv) || (0 == pstJ->i64InterruptTurnID))
+                          ? "interrupted"
+                          : "steered");
   }
   else if (BF_SEND_ROUTE_UNREAD_SILENT == eRoute)
   {
@@ -761,26 +791,6 @@ static int bf_chat__db_prepare_imm_dispatch(dm_in dm_db_st *pstDb, dm_io msg_sen
   return iRc;
 }
 
-static int bf_chat__db_count_conv_queued(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
-                                         dm_out int64 *pi64CntOut)
-{
-  dm_stmt_st *pstStmt = NULL;
-  int iRc = dm_db_prep(
-      pstDb, "SELECT COUNT(1) FROM chat_msg WHERE conv_id=?1 AND queue_state='QUEUED';", &pstStmt);
-  *pi64CntOut = 0;
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  (void)dm_db_bind_int64(pstStmt, 1, i64ConvID);
-  if (DM_DB_ROW == dm_db_step(pstStmt))
-  {
-    *pi64CntOut = dm_db_col_int64(pstStmt, 0);
-  }
-  dm_db_finalize(pstStmt);
-  return DM_OK;
-}
-
 static int bf_chat__db_resolve_send_uids(dm_in dm_db_st *pstDb, dm_io msg_send_job_st *pstJ,
                                          dm_io int64 *pi64BotID)
 {
@@ -788,18 +798,14 @@ static int bf_chat__db_resolve_send_uids(dm_in dm_db_st *pstDb, dm_io msg_send_j
   {
     pstJ->i64ConvID = bf_chat_conv_find_id_by_uid_db(pstDb, pstJ->acConvUID);
     if (pstJ->i64ConvID <= 0)
-    {
       return DM_NOT_FOUND;
-    }
   }
   if ('\0' != pstJ->acBotUID[0])
   {
     pstJ->i64TargetBotID = bf_chat_bot_find_id_by_uid_db(pstDb, pstJ->acBotUID);
     *pi64BotID = pstJ->i64TargetBotID;
     if (pstJ->i64TargetBotID <= 0)
-    {
       return DM_NOT_FOUND;
-    }
   }
   if ('\0' != pstJ->acReplyToMsgUID[0])
   {
@@ -809,16 +815,12 @@ static int bf_chat__db_resolve_send_uids(dm_in dm_db_st *pstDb, dm_io msg_send_j
     {
       (void)dm_db_bind_text(pstRS, 1, pstJ->acReplyToMsgUID, -1);
       if (DM_DB_ROW == dm_db_step(pstRS))
-      {
         i64FoundID = dm_db_col_int64(pstRS, 0);
-      }
       dm_db_finalize(pstRS);
     }
     pstJ->i64ReplyToMsgID = i64FoundID;
     if (i64FoundID <= 0)
-    {
       return DM_NOT_FOUND;
-    }
   }
   return (pstJ->i64ConvID > 0) ? DM_OK : DM_NOT_FOUND;
 }
@@ -992,7 +994,10 @@ static int bf_chat__queue_promote_idle_db_job(dm_in dm_db_st *pstDb, dm_io void 
   memset(&stBot, 0, sizeof(stBot));
   if (!bf_chat__db_queue_promote_ready(pstDb, pstJ->i64ConvID, pstJ->stOut.i64MsgID,
                                        pstJ->stOut.i64ConvSeq, pstJ->i64ResolvedBotID,
-                                       &pstJ->stSnap, i64Now, &pstJ->stOut.eQueueState, &bAhead))
+                                       &pstJ->stSnap, i64Now, &pstJ->stOut.eQueueState, &bAhead) ||
+      ((0 != strcmp(pstJ->acResolvedKind, "dm_human")) &&
+       bf_chat__db_find_dm_human_queued_conv(pstDb, pstJ->i64ResolvedBotID, NULL, NULL) &&
+       (bAhead = DM_TRUE)))
   {
     pstJ->bPromoteSkipped = DM_TRUE;
     if (DM_TRUE == bAhead)
@@ -1043,22 +1048,17 @@ static void bf_chat__msg_send_finish_common(dm_in int iRc, dm_io msg_send_job_st
       bf_chat_reset_proj_pingpong(pstJ->i64ProjID, DM_TRUE);
     }
     bf_chat__notify_sync_change("msg", pstJ->stOut.acMsgUID, NULL);
-    bf_chat__emit_msg_created_push(&pstJ->stOut, pstJ->i64ConvID, pstJ->i64ReplyToMsgID,
-                                   pstJ->i64CreatedMs, pstJ->acSenderType, pstJ->acClientMsgID,
-                                   pstJ->pcBodyText, pstJ->pcAttachmentsJson, pcCard);
     if ((DM_TRUE == pstJ->bIsSteer) && (pstJ->stOut.i64TurnID > 0))
     {
-      int iSteerRc = DM_UNSUPPORTED;
-      if (NULL != g_stBfChatMgr.stHooks.pfOnSteer)
-      {
-        iSteerRc =
-            g_stBfChatMgr.stHooks.pfOnSteer(&pstJ->stImmDispatch, g_stBfChatMgr.stHooks.pvUser);
-      }
+      int iSteerRc =
+          (NULL != g_stBfChatMgr.stHooks.pfOnSteer)
+              ? g_stBfChatMgr.stHooks.pfOnSteer(&pstJ->stImmDispatch, g_stBfChatMgr.stHooks.pvUser)
+              : DM_UNSUPPORTED;
       if (DM_OK != iSteerRc)
       {
-        bf_chat__requeue_failed_steer(pstJ->i64ConvID, pstJ->stImmDispatch.i64BotID,
-                                      pstJ->stImmDispatch.ai64FedMsgIDs,
-                                      pstJ->stImmDispatch.u32FedCount);
+        bf_chat__requeue_failed_steer(
+            pstJ->i64ConvID, pstJ->stImmDispatch.i64BotID, pstJ->stOut.i64TurnID, iSteerRc,
+            pstJ->stImmDispatch.ai64FedMsgIDs, pstJ->stImmDispatch.u32FedCount);
         bf_chat__emit_msg_requeued_push(pstJ->i64ConvID, pstJ->stImmDispatch.i64BotID,
                                         pstJ->stImmDispatch.ai64FedMsgIDs,
                                         pstJ->stImmDispatch.u32FedCount);
@@ -1068,17 +1068,13 @@ static void bf_chat__msg_send_finish_common(dm_in int iRc, dm_io msg_send_job_st
                           sizeof(pstJ->stOut.acActualDeliveryMode), "queued");
       }
       else
-      {
         bf_chat__msg_send_notify_extra_steer(pstJ);
-      }
     }
     else if (pstJ->stOut.i64TurnID > 0)
     {
       if (DM_TRUE == pstJ->bIsFirstSessionTurn)
-      {
         bf_chat__prepend_bot_assets_preamble(pstJ->i64ProjID, pstJ->stImmDispatch.i64BotID,
                                              &pstJ->stImmDispatch.pcMergedPrompt);
-      }
       bf_chat__clear_bot_task_submitted(pstJ->stImmDispatch.i64BotID);
       bf_chat__clear_bot_conv_sent(pstJ->stImmDispatch.i64BotID);
       bf_chat__cache_set_active_turn(pstJ->stImmDispatch.i64BotID, pstJ->stOut.i64TurnID,
@@ -1087,36 +1083,38 @@ static void bf_chat__msg_send_finish_common(dm_in int iRc, dm_io msg_send_job_st
                                   pstJ->stOut.i64TurnID, pstJ->stImmDispatch.acTurnUID,
                                   pstJ->i64ConvID, pstJ->stImmDispatch.acExecDeviceID);
       if (NULL != g_stBfChatMgr.stHooks.pfOnDispatch)
-      {
         g_stBfChatMgr.stHooks.pfOnDispatch(&pstJ->stImmDispatch, g_stBfChatMgr.stHooks.pvUser);
-      }
     }
     if ((DM_TRUE == pstJ->bTriggerInterruptSend) && (pstJ->i64InterruptBotID > 0) &&
         (NULL != g_stBfChatMgr.stHooks.pfOnInterruptAndSend))
     {
       int iIntRc = DM_OK;
-      bf_chat_mailbox_mark_cancelling_preempt(pstJ->i64InterruptBotID, pstJ->i64InterruptTurnID,
-                                              pstJ->i64ConvID);
+      bf_chat_mailbox_arm_preempt_msg(pstJ->i64InterruptBotID, pstJ->i64InterruptTurnID,
+                                      pstJ->i64ConvID, pstJ->stOut.i64MsgID);
       iIntRc = g_stBfChatMgr.stHooks.pfOnInterruptAndSend(
           pstJ->i64InterruptTurnID, pstJ->i64InterruptBotID, pstJ->i64ConvID, pstJ->stOut.i64MsgID,
           pstJ->bPreemptResumeOldConv, g_stBfChatMgr.stHooks.pvUser);
-      if (DM_OK != iIntRc)
+      if (DM_OK == iIntRc)
+        pstJ->stOut.eQueueState = BF_QSTATE_DISPATCHED;
+      else
       {
-        bf_chat_mailbox_clear_preempt(pstJ->i64InterruptBotID, pstJ->i64ConvID);
+        bf_chat__handle_interrupt_send_fail(iIntRc, pstJ->i64InterruptTurnID,
+                                            pstJ->i64InterruptBotID, pstJ->i64ConvID);
+        pstJ->stOut.eQueueState = BF_QSTATE_QUEUED;
+        bf_chat__copy_str(pstJ->stOut.acActualDeliveryMode,
+                          sizeof(pstJ->stOut.acActualDeliveryMode), "queued");
       }
     }
+    bf_chat_timeline_emit_msg_created_push_ex(
+        &pstJ->stOut, pstJ->i64ConvID, pstJ->i64ReplyToMsgID, pstJ->i64CreatedMs,
+        pstJ->acSenderType, pstJ->acClientMsgID, pstJ->pcBodyText, pstJ->pcAttachmentsJson, pcCard);
+    if ((DM_FALSE == pstJ->bIsSteer) && (pstJ->stOut.i64TurnID > 0) &&
+        (pstJ->stImmDispatch.u32FedCount > 0u))
+      bf_chat__emit_msg_dispatched_push(&pstJ->stImmDispatch);
     if ((DM_TRUE == pstJ->bAutoWakeQueue) && (pstJ->i64WakeBotID > 0))
-    {
       (void)bf_chat_wake_dispatch_queued(pstJ->i64ConvID, pstJ->i64WakeBotID, NULL, NULL);
-    }
-    if (pstJ->u32ExtraBotCnt > 0u)
-    {
-      uint32 u32E = 0u;
-      for (u32E = 0u; u32E < pstJ->u32ExtraBotCnt; u32E++)
-      {
-        (void)bf_chat_wake_dispatch_queued(pstJ->i64ConvID, pstJ->ai64ExtraBots[u32E], NULL, NULL);
-      }
-    }
+    for (uint32 u32E = 0u; u32E < pstJ->u32ExtraBotCnt; u32E++)
+      (void)bf_chat_wake_dispatch_queued(pstJ->i64ConvID, pstJ->ai64ExtraBots[u32E], NULL, NULL);
   }
   if (NULL != pstJ->pfDone)
     pstJ->pfDone(iRc, &pstJ->stOut, pstJ->pvUser);

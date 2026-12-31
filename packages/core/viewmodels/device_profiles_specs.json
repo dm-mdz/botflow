@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "defaults": {
+    "forceThreePane": false,
+    "wideMinWidthPx": 600,
+    "compactMaxWidthPx": 599,
+    "portraitForcesPhoneShell": true,
+    "compactForcesPhoneShell": false,
+    "foldedForcesPhoneShell": true,
+    "defaultRailSide": "left",
+    "allowRailSideOverride": true,
+    "safeAreaPolicy": "viewport_and_env",
+    "cutoutEdge": "top"
+  },
+  "profiles": {
+    "desktop": {
+      "label": "Desktop (Windows / macOS / Linux)",
+      "forceThreePane": true,
+      "wideMinWidthPx": 0,
+      "compactMaxWidthPx": 0,
+      "portraitForcesPhoneShell": false,
+      "compactForcesPhoneShell": false,
+      "foldedForcesPhoneShell": false,
+      "defaultRailSide": "left",
+      "allowRailSideOverride": true,
+      "safeAreaPolicy": "none",
+      "cutoutEdge": "none"
+    },
+    "ipad": {
+      "label": "iPadOS Tablet",
+      "wideMinWidthPx": 600,
+      "compactMaxWidthPx": 599,
+      "portraitForcesPhoneShell": true,
+      "compactForcesPhoneShell": false,
+      "foldedForcesPhoneShell": true,
+      "defaultRailSide": "left",
+      "allowRailSideOverride": true,
+      "safeAreaPolicy": "viewport_and_env",
+      "cutoutEdge": "top"
+    },
+    "iphone": {
+      "label": "iOS Phone",
+      "wideMinWidthPx": 600,
+      "compactMaxWidthPx": 599,
+      "portraitForcesPhoneShell": true,
+      "compactForcesPhoneShell": false,
+      "foldedForcesPhoneShell": true,
+      "defaultRailSide": "left",
+      "allowRailSideOverride": true,
+      "safeAreaPolicy": "viewport_and_env",
+      "cutoutEdge": "dynamic_island"
+    },
+    "iphone-duo": {
+      "label": "iOS Foldable (iPhone Duo)",
+      "wideMinWidthPx": 600,
+      "compactMaxWidthPx": 599,
+      "portraitForcesPhoneShell": true,
+      "compactForcesPhoneShell": false,
+      "foldedForcesPhoneShell": true,
+      "defaultRailSide": "left",
+      "allowRailSideOverride": true,
+      "safeAreaPolicy": "viewport_and_env",
+      "cutoutEdge": "top_right_cutout"
+    },
+    "android-fold": {
+      "label": "Android Phone / Tablet / Foldable",
+      "wideMinWidthPx": 600,
+      "compactMaxWidthPx": 599,
+      "portraitForcesPhoneShell": true,
+      "compactForcesPhoneShell": false,
+      "foldedForcesPhoneShell": true,
+      "defaultRailSide": "left",
+      "allowRailSideOverride": true,
+      "safeAreaPolicy": "viewport_and_env",
+      "cutoutEdge": "top"
+    },
+    "harmonyos": {
+      "label": "HarmonyOS NEXT Phone / Tablet / Foldable",
+      "wideMinWidthPx": 600,
+      "compactMaxWidthPx": 599,
+      "portraitForcesPhoneShell": true,
+      "compactForcesPhoneShell": false,
+      "foldedForcesPhoneShell": true,
+      "defaultRailSide": "left",
+      "allowRailSideOverride": true,
+      "safeAreaPolicy": "viewport_and_env",
+      "cutoutEdge": "top"
+    }
+  }
+}

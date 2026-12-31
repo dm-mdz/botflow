@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "name": "cua-driver",
+  "version": "0.76.2",
+  "min_compat_version": "0.73.0",
+  "license": "MIT",
+  "license_file": "third/cua-driver/LICENSE-MIT.txt",
+  "upstream_repo": "https://github.com/trycua/cua",
+  "targets": {
+    "darwin-arm64": {
+      "version": "0.76.2",
+      "binary_name": "cua-driver",
+      "embed_path": "BotFlow.app/Contents/Helpers/cua-driver",
+      "arch": "macho-arm64",
+      "min_bytes": 2000000,
+      "size_bytes": 26072640,
+      "sha256": "2df155e77e1d6b4d4b14f75be240574460e3289b33df60eb04c3d54f7c9854cb",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-v0.76.2/cua-driver-darwin-arm64",
+      "local_cache_candidates": [
+        "/Applications/CuaDriverLocal.app/Contents/MacOS/cua-driver-local",
+        "~/.local/bin/cua-driver"
+      ]
+    },
+    "win32-x64": {
+      "version": "0.73.7",
+      "binary_name": "cua-driver.exe",
+      "embed_path": "resources/bin/cua-driver.exe",
+      "arch": "pe-x86-64",
+      "min_bytes": 2000000,
+      "size_bytes": 33989968,
+      "sha256": "343d6e7667e2851e3c914c43bbdc9589220c9369e686665595c49f868e185042",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-v0.73.7/cua-driver-win32-x64.exe",
+      "local_cache_candidates": [
+        "~/.local/bin/cua-driver.exe"
+      ]
+    },
+    "linux-x64": {
+      "version": "0.73.7",
+      "binary_name": "cua-driver",
+      "embed_path": "resources/bin/cua-driver",
+      "arch": "elf-x86-64",
+      "min_bytes": 2000000,
+      "size_bytes": 38317088,
+      "sha256": "e27a60e854946d242adb176f249929ba142d81dfbfeb434aee0248927b50cd25",
+      "url": "https://github.com/trycua/cua/releases/download/cua-driver-v0.73.7/cua-driver-linux-x64",
+      "local_cache_candidates": [
+        "~/.local/bin/cua-driver"
+      ]
+    }
+  }
+}

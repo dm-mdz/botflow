@@ -13,7 +13,6 @@
 #include <dm/json.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/workspace/bf_biz_workspace.h"
@@ -508,7 +507,7 @@ static void test_tc01_migration_and_v7_preload(const char *pcDir)
   ASSERT_EQ_INT(bf_biz_chat_init(&stHooks), DM_OK);
   dm_set_init_phase(DM_FALSE);
 
-  ASSERT_EQ_INT(query_scalar("SELECT ver FROM dm_schema_version WHERE mod='biz_chat';"), 13);
+  ASSERT_EQ_INT(query_scalar("SELECT ver FROM dm_schema_version WHERE mod='biz_chat';"), 15);
   ASSERT_EQ_INT(query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='index' "
                              "AND name IN ('idx_chat_bot_parent_retired', "
                              "'idx_chat_bot_active_ephemeral');"),

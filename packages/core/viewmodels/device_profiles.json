@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "wide_min_width_px": 600,
+  "compact_height_max_px": 500,
+  "profiles": [
+    {
+      "id": "desktop",
+      "shell": "wide",
+      "min_width_px": 960,
+      "compact_height": false,
+      "rail_default_side": "left"
+    },
+    {
+      "id": "tablet_landscape",
+      "shell": "wide",
+      "min_width_px": 768,
+      "compact_height": false,
+      "rail_default_side": "left"
+    },
+    {
+      "id": "tablet_portrait",
+      "shell": "wide",
+      "min_width_px": 600,
+      "compact_height": false,
+      "rail_default_side": "left"
+    },
+    {
+      "id": "phone_landscape_wide",
+      "shell": "wide",
+      "min_width_px": 600,
+      "compact_height": true,
+      "rail_default_side": "left"
+    },
+    {
+      "id": "phone_portrait_compact",
+      "shell": "compact",
+      "max_width_px": 599,
+      "compact_height": false,
+      "rail_default_side": "bottom"
+    },
+    {
+      "id": "foldable_outer_compact",
+      "shell": "compact",
+      "max_width_px": 599,
+      "compact_height": false,
+      "rail_default_side": "bottom"
+    },
+    {
+      "id": "foldable_inner_wide",
+      "shell": "wide",
+      "min_width_px": 600,
+      "compact_height": false,
+      "rail_default_side": "left"
+    }
+  ]
+}

@@ -14,8 +14,6 @@
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/tool/bf_biz_tool.h"
 
-#include <dm/screen.h>
-
 #include <string.h>
 
 typedef struct bf__cua_exec_rpc_ctx
@@ -35,7 +33,8 @@ static void bf__rpc_on_cua_exec_done(dm_in int iRc, dm_in int64 i64AuditID, dm_i
   }
   if (DM_OK != iRc)
   {
-    bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, iRc, NULL);
+    const char *pcMsg = (BF_TOOL_E_HUMAN_PREEMPTED_EXIT == iRc) ? "HUMAN_PREEMPTED_EXIT" : NULL;
+    bf__rpc_emit_err(pstC->pfDone, pstC->pvUser, iRc, pcMsg);
     dm_free_tag(pstC);
     return;
   }
@@ -108,8 +107,40 @@ static const char *bf__cua_normalize_action(dm_in const dm_json_val_t *pstRoot,
   return pcRaw;
 }
 
+static uint32 bf__cua_parse_retry_base_sec(dm_in const dm_json_val_t *pstRoot,
+                                           dm_out bool_t *pbInvalidOut)
+{
+  *pbInvalidOut = DM_FALSE;
+  if (DM_TRUE == bf__cua_json_has_num(pstRoot, "/retry_base_sec"))
+  {
+    int64 i64Sec = dm_json_int(pstRoot, "/retry_base_sec", 0);
+    if (i64Sec <= 0)
+    {
+      *pbInvalidOut = DM_TRUE;
+      return 0u;
+    }
+    return (i64Sec > 30) ? 30u : (uint32)i64Sec;
+  }
+  if (DM_TRUE == bf__cua_json_has_num(pstRoot, "/retry_base_ms"))
+  {
+    int64 i64Ms = dm_json_int(pstRoot, "/retry_base_ms", 0);
+    if (i64Ms <= 0)
+    {
+      *pbInvalidOut = DM_TRUE;
+      return 0u;
+    }
+    if (i64Ms >= 30000)
+    {
+      return 30u;
+    }
+    return (uint32)((i64Ms + 999) / 1000);
+  }
+  return 0u;
+}
+
 static void bf__cua_parse_action_req(dm_in const dm_json_val_t *pstRoot,
-                                     dm_out bf_tool_cua_action_req_st *pstReq)
+                                     dm_out bf_tool_cua_action_req_st *pstReq,
+                                     dm_out bool_t *pbRetryInvalidOut)
 {
   const char *pcSpace = NULL;
   bool_t bHasNormKey = DM_FALSE;
@@ -124,6 +155,8 @@ static void bf__cua_parse_action_req(dm_in const dm_json_val_t *pstRoot,
   pstReq->pcRemoteDeviceID =
       dm_json_str(pstRoot, "/remote_device_id", dm_json_str(pstRoot, "/target_device_id", ""));
   pstReq->pcChannelKind = dm_json_str(pstRoot, "/channel_kind", "local");
+  pstReq->pcControlMode = dm_json_str(pstRoot, "/control_mode", "foreground");
+  pstReq->u32RetryBaseSecOpt = bf__cua_parse_retry_base_sec(pstRoot, pbRetryInvalidOut);
   pstReq->i64HumanIdleMs = dm_json_int(pstRoot, "/human_idle_ms", -1);
 
   pcSpace = dm_json_str(pstRoot, "/coord_space", dm_json_str(pstRoot, "/params/coord_space", ""));
@@ -165,6 +198,38 @@ static void bf__cua_parse_action_req(dm_in const dm_json_val_t *pstRoot,
   pstReq->pcText = dm_json_str(pstRoot, "/text", dm_json_str(pstRoot, "/params/text", ""));
 }
 
+static int bf__rpc_handle_cua_configure_backoff(dm_in uint32 u32RetryBaseSec,
+                                                dm_in bool_t bRetryInvalid,
+                                                dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  bf_cua_lease_st stLease;
+  bf_jbuf_st stB;
+  int iRc = DM_OK;
+
+  if ((DM_TRUE == bRetryInvalid) || (0u == u32RetryBaseSec))
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "retry_base_sec or retry_base_ms must be >= 1");
+    return DM_INVALID;
+  }
+  bf_biz_tool_cua_set_retry_base_sec(u32RetryBaseSec);
+  memset(&stLease, 0, sizeof(stLease));
+  iRc = bf_biz_tool_cua_lease_status(bf_now_utc_ms(), &stLease);
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, iRc, "cua tool not initialized");
+    return iRc;
+  }
+  bf__jbuf_init(&stB, 160u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "action", "configure_backoff");
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "retry_base_sec", (uint64)stLease.u32RetryBaseSec);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "retry_base_ms", (uint64)stLease.u32RetryBaseSec * 1000u);
+  bf__jbuf_append(&stB, "}");
+  bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+  return DM_OK;
+}
+
 int bf__rpc_handle_cua_action(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
                               dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
 {
@@ -173,6 +238,7 @@ int bf__rpc_handle_cua_action(dm_in uint32 u32Role, dm_in const dm_json_val_t *p
   bf__cua_exec_rpc_ctx_st *pstCuaCtx = NULL;
   dm_db_stats_st stBefore;
   dm_db_stats_st stAfter;
+  bool_t bRetryInvalid = DM_FALSE;
   int iExecRc = DM_OK;
 
   if (0u != (u32Role & DM_ROLE_MOBILE))
@@ -210,7 +276,18 @@ int bf__rpc_handle_cua_action(dm_in uint32 u32Role, dm_in const dm_json_val_t *p
     return iStreamRc;
   }
 
-  bf__cua_parse_action_req(pstRoot, &stCuaReq);
+  bf__cua_parse_action_req(pstRoot, &stCuaReq, &bRetryInvalid);
+
+  if ((NULL != stCuaReq.pcAction) && (0 == strcmp(stCuaReq.pcAction, "configure_backoff")))
+  {
+    return bf__rpc_handle_cua_configure_backoff(stCuaReq.u32RetryBaseSecOpt, bRetryInvalid, pfDone,
+                                                pvUser);
+  }
+  if (DM_TRUE == bRetryInvalid)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "invalid retry_base_sec/retry_base_ms");
+    return DM_INVALID;
+  }
 
   /* BF-523 L4 策略门控：human_takeover 必须校验 allow_desktop_takeover == true，不反向侵入 L3 */
   if ((NULL != stCuaReq.pcChannelKind) && (0 == strcmp(stCuaReq.pcChannelKind, "human_takeover")))
@@ -226,6 +303,11 @@ int bf__rpc_handle_cua_action(dm_in uint32 u32Role, dm_in const dm_json_val_t *p
       bf__rpc_emit_err(pfDone, pvUser, DM_PERM, "allow_desktop_takeover policy is disabled");
       return DM_PERM;
     }
+    (void)bf_biz_tool_cua_on_human_input(bf_now_utc_ms(), "human_takeover");
+  }
+  if (stCuaReq.u32RetryBaseSecOpt > 0u)
+  {
+    bf_biz_tool_cua_set_retry_base_sec(stCuaReq.u32RetryBaseSecOpt);
   }
 
   pstCuaCtx = (bf__cua_exec_rpc_ctx_st *)dm_calloc_tag(1u, sizeof(*pstCuaCtx), BF_RPC_MEM_TAG);

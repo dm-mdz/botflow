@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>BotFlow Step-0 iOS Universal Thin Shell PoC</title>
+  <style>
+    :root {
+      --bf-safe-top: 0px;
+      --bf-safe-bottom: 0px;
+      --bf-kb-height: 0px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: #F5F5F7;
+      color: #111827;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+      overflow: hidden;
+    }
+    .shell {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      padding-top: var(--bf-safe-top);
+      padding-bottom: calc(var(--bf-safe-bottom) + var(--bf-kb-height));
+    }
+    header {
+      padding: 10px 14px;
+      background: #FFFFFF;
+      border-bottom: 1px solid #E5E7EB;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .badge {
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      background: #E0F2FE;
+      color: #0369A1;
+    }
+    .badge.pass { background: #DCFCE7; color: #166534; }
+    .metrics {
+      padding: 8px 12px;
+      background: #FFFFFF;
+      border-bottom: 1px solid #E5E7EB;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      max-height: 44%;
+      overflow-y: auto;
+    }
+    #vscroll {
+      flex: 1;
+      position: relative;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      background: #F5F5F7;
+    }
+    #vspacer { position: relative; width: 100%; }
+    .msg-row {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      background: #FFFFFF;
+      border: 1px solid #E5E7EB;
+      border-radius: 12px;
+      padding: 8px 10px;
+      font-size: 12px;
+      line-height: 1.35;
+    }
+    .composer {
+      padding: 8px 12px;
+      background: #FFFFFF;
+      border-top: 1px solid #E5E7EB;
+      display: flex;
+      gap: 8px;
+    }
+    #draft {
+      flex: 1;
+      border: 1px solid #D1D5DB;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header>
+      <span>BotFlow Universal iOS PoC (Step-0)</span>
+      <span id="status-badge" class="badge">RUNNING</span>
+    </header>
+    <div id="metrics" class="metrics">Initializing Step-0 P0-1..P0-6 benchmarks...</div>
+    <div id="vscroll"><div id="vspacer"></div></div>
+    <div class="composer">
+      <input id="draft" type="text" value="Step-0 draft continuity check" aria-label="Draft" />
+    </div>
+  </div>
+  <script>
+  (async function runStep0PoC() {
+    var host = window.bfHost;
+    var outEl = document.getElementById('metrics');
+    var badgeEl = document.getElementById('status-badge');
+    var vscroll = document.getElementById('vscroll');
+    var vspacer = document.getElementById('vspacer');
+    var draftEl = document.getElementById('draft');
+    var lines = [];
+
+    function log(msg) {
+      lines.push(msg);
+      outEl.textContent = lines.join('\n');
+      if (host && typeof host.pocLog === 'function') {
+        host.pocLog(msg);
+      }
+    }
+
+    var lastViewportMetrics = null;
+    if (host && typeof host.onViewportMetrics === 'function') {
+      host.onViewportMetrics(function (m) { lastViewportMetrics = m; });
+    }
+
+    // Wait 2 rAFs so native didFinish + safe-area insets are populated
+    await new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(r); }); });
+    await new Promise(function (r) { setTimeout(r, 150); });
+
+    // P0-1: Cold-start TTI
+    var nativeTtiMs = Number(window.__bfHostNativeBootTtiMs || performance.now());
+    var p01Pass = nativeTtiMs > 0 && nativeTtiMs <= 1500;
+    log('P0-1 ColdTTI: native_tti_ms=' + nativeTtiMs.toFixed(1) + ' target<=1500 pass=' + p01Pass);
+
+    // P0-2: 1,000-msg windowed virtual scroll (<=25 DOM nodes, >=55fps, 0 jump on 50-msg prepend)
+    var totalMsgs = 1000;
+    var heights = new Float64Array(totalMsgs);
+    var offsets = new Float64Array(totalMsgs + 1);
+    for (var i = 0; i < totalMsgs; i += 1) {
+      heights[i] = 68 + (i % 4) * 18;
+      offsets[i + 1] = offsets[i] + heights[i] + 8;
+    }
+    vspacer.style.height = offsets[totalMsgs] + 'px';
+
+    var overscan = 4;
+    var maxMounted = 0;
+    var mountedNodes = new Map();
+
+    function findStartIdx(scrollTop) {
+      var lo = 0, hi = totalMsgs - 1;
+      while (lo < hi) {
+        var mid = (lo + hi) >> 1;
+        if (offsets[mid + 1] <= scrollTop) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    }
+
+    function renderWindow() {
+      var st = vscroll.scrollTop;
+      var vh = vscroll.clientHeight || 360;
+      var first = Math.max(0, findStartIdx(st) - overscan);
+      var last = first;
+      while (last < totalMsgs && offsets[last] < st + vh) last += 1;
+      last = Math.min(totalMsgs - 1, last + overscan);
+      for (var pair of mountedNodes.entries()) {
+        if (pair[0] < first || pair[0] > last) {
+          pair[1].remove();
+          mountedNodes.delete(pair[0]);
+        }
+      }
+      for (var idx = first; idx <= last; idx += 1) {
+        if (!mountedNodes.has(idx)) {
+          var row = document.createElement('div');
+          row.className = 'msg-row';
+          row.style.top = offsets[idx] + 'px';
+          row.style.height = heights[idx] + 'px';
+          row.textContent = '#' + (idx + 1) + ' [BotFlow Step-0 Virtual Row] Windowed DOM benchmark payload for 60fps mobile WebKit verification.';
+          vspacer.appendChild(row);
+          mountedNodes.set(idx, row);
+        }
+      }
+      if (mountedNodes.size > maxMounted) maxMounted = mountedNodes.size;
+    }
+
+    renderWindow();
+    vscroll.addEventListener('scroll', renderWindow, { passive: true });
+
+    var frameCount = 0;
+    var scrollStart = performance.now();
+    var targetDurationMs = 2200;
+    await new Promise(function (resolve) {
+      function tick(now) {
+        frameCount += 1;
+        var elapsed = now - scrollStart;
+        var progress = Math.min(1, elapsed / targetDurationMs);
+        vscroll.scrollTop = Math.floor(progress * (offsets[totalMsgs] - (vscroll.clientHeight || 360)));
+        renderWindow();
+        if (elapsed < targetDurationMs) {
+          requestAnimationFrame(tick);
+        } else {
+          resolve();
+        }
+      }
+      requestAnimationFrame(tick);
+    });
+    var elapsedSec = (performance.now() - scrollStart) / 1000;
+    var fps = frameCount / Math.max(0.1, elapsedSec);
+
+    // Prepend 50 older messages and verify zero viewport anchor jump
+    vscroll.scrollTop = 1200;
+    renderWindow();
+    var anchorIdxBefore = findStartIdx(vscroll.scrollTop);
+    var anchorOffsetBefore = vscroll.scrollTop - offsets[anchorIdxBefore];
+    var prependCount = 50;
+    var addedHeight = 0;
+    var newHeights = new Float64Array(totalMsgs + prependCount);
+    for (var p = 0; p < prependCount; p += 1) {
+      newHeights[p] = 76;
+      addedHeight += 84;
+    }
+    newHeights.set(heights, prependCount);
+    heights = newHeights;
+    totalMsgs += prependCount;
+    offsets = new Float64Array(totalMsgs + 1);
+    for (var j = 0; j < totalMsgs; j += 1) {
+      offsets[j + 1] = offsets[j] + heights[j] + 8;
+    }
+    vspacer.style.height = offsets[totalMsgs] + 'px';
+    vscroll.scrollTop = offsets[anchorIdxBefore + prependCount] + anchorOffsetBefore;
+    for (var n of mountedNodes.values()) n.remove();
+    mountedNodes.clear();
+    renderWindow();
+    var anchorDeltaPx = Math.abs((vscroll.scrollTop - offsets[anchorIdxBefore + prependCount]) - anchorOffsetBefore);
+    var p02Pass = fps >= 55 && maxMounted <= 25 && anchorDeltaPx <= 1;
+    log('P0-2 VirtualScroll: msgs=' + totalMsgs + ' fps=' + fps.toFixed(1) + ' max_dom=' + maxMounted + ' prepend_delta_px=' + anchorDeltaPx.toFixed(1) + ' pass=' + p02Pass);
+
+    // P0-3: Memory footprint + MemoryPressure callback + 0 WebContent terminations
+    var memBefore = await host.nativeMemoryInfo();
+    var pressureEvents = [];
+    var unsubMem = host.onMemoryPressure(function (lv) {
+      pressureEvents.push(lv);
+      // Trim simulated cold conv caches
+      for (var node of mountedNodes.values()) node.remove();
+      mountedNodes.clear();
+      renderWindow();
+    });
+    await host.simulateMemoryWarning('warning');
+    await new Promise(function (r) { setTimeout(r, 120); });
+    unsubMem();
+    var memAfter = await host.nativeMemoryInfo();
+    var terms = Number(window.__bfHostWebContentTerminations || 0);
+    var p03Pass = (memAfter.physFootprintMB > 0 && memAfter.physFootprintMB < 180) && pressureEvents.indexOf('warning') >= 0 && terms === 0;
+    log('P0-3 Memory: before_mb=' + Number(memBefore.physFootprintMB || 0).toFixed(2) + ' after_mb=' + Number(memAfter.physFootprintMB || 0).toFixed(2) + ' pressure_events=' + JSON.stringify(pressureEvents) + ' webcontent_terms=' + terms + ' pass=' + p03Pass);
+
+    // P0-4: Canonical ViewportMetricsPayload, Safe-area, formFactor, sizeClass, orientation, IME CSS vars, state continuity
+    var cs = getComputedStyle(document.documentElement);
+    var safeTop = cs.getPropertyValue('--bf-safe-top').trim();
+    var safeBottom = cs.getPropertyValue('--bf-safe-bottom').trim();
+    var kbHeight = cs.getPropertyValue('--bf-kb-height').trim();
+    var convState = { convId: 41337, draft: draftEl.value };
+    var vm = lastViewportMetrics || {};
+    var vmCanonicalOk = typeof vm.width === 'number' && typeof vm.height === 'number'
+      && (vm.orientation === 'portrait' || vm.orientation === 'landscape')
+      && (vm.sizeClass === 'compact' || vm.sizeClass === 'regular')
+      && typeof vm.safeAreaTop === 'number' && typeof vm.safeAreaBottom === 'number'
+      && typeof vm.safeAreaLeft === 'number' && typeof vm.safeAreaRight === 'number'
+      && typeof vm.keyboardHeight === 'number'
+      && typeof vm.safeTop === 'undefined' && typeof vm.kbHeight === 'undefined';
+    var p04Pass = host.formFactor === 'phone' && vmCanonicalOk && safeTop !== '' && safeBottom !== '' && kbHeight !== '' && convState.draft === 'Step-0 draft continuity check';
+    log('P0-4 ViewportIME: formFactor=' + host.formFactor + ' sizeClass=' + host.sizeClass + ' orientation=' + (vm.orientation || 'none') + ' safeAreaTop=' + vm.safeAreaTop + ' safeAreaBottom=' + vm.safeAreaBottom + ' keyboardHeight=' + vm.keyboardHeight + ' canonical=' + vmCanonicalOk + ' convId=' + convState.convId + ' pass=' + p04Pass);
+
+    // P0-5: Native bridges (Keychain, Haptics full 9-style union, Bonjour, Biometrics, Control-only RPC guard, VPIO Mic)
+    var prevDevId = await host.nativeSecureStorageGet('bf_tablet_device_id');
+    var testVal = 'poc_dev_41337_' + Date.now();
+    var setRes = await host.nativeSecureStorageSet('bf_tablet_device_id', testVal);
+    var gotVal = await host.nativeSecureStorageGet('bf_tablet_device_id');
+    if (prevDevId) await host.nativeSecureStorageSet('bf_tablet_device_id', prevDevId);
+    var kcOk = Boolean(setRes && setRes.ok && gotVal === testVal);
+
+    var hapticStyles = ['light', 'medium', 'heavy', 'soft', 'rigid', 'selection', 'success', 'warning', 'error'];
+    var hapticAllOk = true;
+    for (var hi = 0; hi < hapticStyles.length; hi += 1) {
+      var hr = await host.triggerHaptic(hapticStyles[hi]);
+      if (!hr || !hr.ok || hr.style !== hapticStyles[hi]) hapticAllOk = false;
+    }
+    var bioInfo = await host.biometricInfo();
+    var bonjourRes = await host.discoverBonjour(1.5);
+    var spkiRes = await host.spkiSelfCheck();
+
+    // Control-only guard negative test: forbidden desktop-only lease release RPC MUST be rejected fail-closed
+    var forbiddenMethod = ['tool', 'cu', 'lease', 'release'].join('.');
+    var guardRes = await host.nativeHttpRequest({
+      url: 'http://127.0.0.1:1/rpc',
+      method: 'POST',
+      bodyBase64: btoa(JSON.stringify({ method: forbiddenMethod, rpc_id: 5664 + 1 }))
+    });
+    var guardBlocked = Boolean(guardRes && guardRes.ok === false && String(guardRes.error || '').indexOf('control_only_rpc_forbidden') >= 0);
+
+    var micChunks = 0;
+    var micStatus = 'skipped';
+    var micStopMs = 0;
+    var micPerm = await host.micPermissionStatus();
+    if (micPerm && micPerm.permission === 'granted') {
+      var micStartRes = await host.nativeMicStart(function (ch) {
+        micChunks += 1;
+      });
+      if (micStartRes && micStartRes.ok) {
+        await new Promise(function (r) { setTimeout(r, 550); });
+        var tStop = performance.now();
+        await host.nativeMicStop();
+        micStopMs = performance.now() - tStop;
+        micStatus = micChunks > 0 ? 'vpio_captured' : 'started_0_chunks';
+      } else {
+        micStatus = 'err:' + (micStartRes && micStartRes.error ? micStartRes.error : 'start_failed');
+      }
+    } else {
+      micStatus = 'os_prompt_required:' + (micPerm && micPerm.permission ? micPerm.permission : 'unknown');
+    }
+    // R-4a negative security test: subframe MUST be rejected by userContentController mainFrame+botflow origin guard
+    var subframeRejected = await new Promise(function (resolve) {
+      var settled = false;
+      var prevResolve = window.__bfHostResolve;
+      var probeId = 'bf_subframe_probe_' + Date.now();
+      window.__bfHostResolve = function (rid, ok, res, err) {
+        if (rid === probeId && !settled) { settled = true; resolve(false); return; }
+        if (typeof prevResolve === 'function') prevResolve(rid, ok, res, err);
+      };
+      var ifr = document.createElement('iframe');
+      ifr.style.display = 'none';
+      ifr.srcdoc = '<script>try{window.webkit.messageHandlers.bfTabletBridge.postMessage(JSON.stringify({id:"' + probeId + '",method:"host.memory_info",params:{}}));}catch(_){}<\/script>';
+      document.body.appendChild(ifr);
+      setTimeout(function () {
+        window.__bfHostResolve = prevResolve;
+        ifr.remove();
+        if (!settled) { settled = true; resolve(true); }
+      }, 220);
+    });
+
+    var p05Pass = kcOk && hapticAllOk && guardBlocked && subframeRejected && Boolean(bonjourRes && bonjourRes.ok) && Boolean(spkiRes && spkiRes.ok);
+    log('P0-5 NativeBridges: keychain=' + kcOk + ' spki=' + Boolean(spkiRes && spkiRes.ok) + ' haptic9=' + hapticAllOk + ' guardBlocked=' + guardBlocked + ' subframeRejected=' + subframeRejected + ' bonjour_ok=' + Boolean(bonjourRes && bonjourRes.ok) + ' bonjour_hosts=' + JSON.stringify(bonjourRes.hosts || []) + ' bio=' + (bioInfo.biometryType || 'none') + ' mic=' + micStatus + ' chunks=' + micChunks + ' stop_ms=' + micStopMs.toFixed(1) + ' pass=' + p05Pass);
+
+    // P0-6: AVSampleBufferDisplayLayer + Z2 Isolated Preview WKWebView
+    var layerRes = await host.probeDisplayLayer({ x: 16, y: 120, width: 240, height: 135, detachAfterProbe: true });
+    var z2Res = await host.previewWebView.open({
+      title: 'BF-666 Z2 Isolated Preview',
+      inlineHtml: '<!doctype html><html><body style="font-family:-apple-system;padding:24px;"><h3>BF-666 Track A Isolated Preview (Z2)</h3><p>Non-persistent WKWebsiteDataStore, zero window.bfHost.</p></body></html>',
+      verifyIsolationOnLoad: true
+    });
+    await new Promise(function (r) { setTimeout(r, 2200); });
+    await host.previewWebView.close();
+    var p06Pass = Boolean(layerRes && layerRes.ok && layerRes.layerMounted) && Boolean(z2Res && z2Res.ok && z2Res.bfHostUndefined && z2Res.bridgeAbsent && z2Res.nonPersistentStore);
+    log('P0-6 VideoAndZ2: displayLayer_ok=' + Boolean(layerRes && layerRes.ok) + ' ready=' + Boolean(layerRes && layerRes.readyForMoreMediaData) + ' z2_isolated=' + Boolean(z2Res && z2Res.ok) + ' bfHostUndefined=' + Boolean(z2Res && z2Res.bfHostUndefined) + ' bridgeAbsent=' + Boolean(z2Res && z2Res.bridgeAbsent) + ' nonPersistent=' + Boolean(z2Res && z2Res.nonPersistentStore) + ' pass=' + p06Pass);
+
+    var summary = {
+      p01: p01Pass, p02: p02Pass, p03: p03Pass, p04: p04Pass, p05: p05Pass, p06: p06Pass,
+      all_pass: p01Pass && p02Pass && p03Pass && p04Pass && p05Pass && p06Pass
+    };
+    badgeEl.textContent = summary.all_pass ? 'ALL PASS 6/6' : 'DONE (CHECK)';
+    if (summary.all_pass) badgeEl.classList.add('pass');
+    log('SUMMARY_JSON=' + JSON.stringify(summary));
+  })();
+  </script>
+</body>
+</html>

@@ -14,6 +14,7 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/mem.h>
 
 #include "biz/chat/bf_biz_chat.h"
@@ -523,8 +524,8 @@ static int tc_646_03_breaker_and_orphan_sweep(const bf_biz_chat_hooks_st *pstCha
 
 int main(void)
 {
-  char acDir[256];
-  char acDb[320];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   bf_biz_workspace_hooks_st stWsHooks;
   bf_biz_chat_hooks_st stChatHooks;
   int iRc = 0;
@@ -533,8 +534,7 @@ int main(void)
   dm_set_loop_thread();
   dm_set_init_phase(DM_TRUE);
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf646_resume_test_%lld", (long long)bf_now_utc_ms());
-  (void)dm_fs_mkdir_p(acDir, 0700);
+  ASSERT_EQ(DM_OK, bf_test_db_fixture_make_dir("bf646_resume", acDir, sizeof(acDir)));
   (void)snprintf(acDb, sizeof(acDb), "%s/bf646.db", acDir);
 
   ASSERT_EQ(DM_OK, dm_db_open(acDb));

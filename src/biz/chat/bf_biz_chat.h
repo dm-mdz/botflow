@@ -8,6 +8,8 @@
 #ifndef BF_BIZ_CHAT_H
 #define BF_BIZ_CHAT_H
 
+#include "common/bf_jbuf.h"
+
 #include <dm/db.h>
 #include <dm/errno.h>
 #include <dm/type.h>
@@ -204,6 +206,8 @@ typedef struct bf_bot_bind_patch
   bool_t bEnabled;
 } bf_bot_bind_patch_st;
 
+#define BF_CHAT_MCP_BINDINGS_CAP 4096u
+
 typedef struct bf_chat_role
 {
   int64 i64ID;
@@ -212,6 +216,8 @@ typedef struct bf_chat_role
   char acName[BF_CHAT_NAME_CAP];
   char acRolePrompt[BF_CHAT_ROLE_PROMPT_CAP];
   bool_t bKeepExistingPrompt;
+  char acMcpBindingsJson[BF_CHAT_MCP_BINDINGS_CAP];
+  bool_t bHasMcpBindings;
   int64 i64CreatedMs;
   int64 i64UpdatedMs;
 } bf_chat_role_st;
@@ -265,6 +271,7 @@ typedef struct bf_chat_bot
   int64 i64RetiredMs;                   /* >0 = 已收缩归档时间戳（UTC ms），0 = 活跃 */
   char acOrgRole[BF_CHAT_ORG_ROLE_CAP]; /* "worker" | "foreman"（一级由 manager_bot_id 标识） */
   uint32 u32VaultFillMask;              /* BF-715: 0=none, 1=term, 2=browser, 3=all */
+  char acMcpBindingsJson[BF_CHAT_MCP_BINDINGS_CAP]; /* T4-ISS-07: declarative role->MCP JSON */
 } bf_chat_bot_st;
 
 #define BF_VAULT_FILL_NONE 0u
@@ -524,6 +531,7 @@ typedef struct bf_chat_session_ref
   char acNativeSessID[128];
   char acCwdNorm[BF_CHAT_PATH_CAP];
   bool_t bSkipPerms;
+  int64 i64LastSeenConvSeq;
   int64 i64CreatedMs;
   int64 i64UpdatedMs;
 } bf_chat_session_ref_st;
@@ -716,6 +724,8 @@ typedef int (*bf_chat_interrupt_send_fn)(dm_in int64 i64TurnID, dm_in int64 i64B
 typedef uint32 (*bf_chat_worker_retire_stop_fn)(dm_in int64 i64BotID, dm_io void *pvUser);
 typedef int64 (*bf_chat_worker_force_cancel_fn)(dm_in int64 i64BotID, dm_io void *pvUser);
 typedef bool_t (*bf_chat_exec_dev_allowed_fn)(dm_in const char *pcDeviceID, dm_io void *pvUser);
+typedef void (*bf_chat_role_mcp_changed_fn)(dm_in int64 i64ProjID, dm_in int64 i64BotIDOpt,
+                                            dm_in int64 i64RoleIDOpt, dm_in const char *pcReason);
 
 typedef struct bf_biz_chat_hooks
 {
@@ -731,6 +741,7 @@ typedef struct bf_biz_chat_hooks
   bf_chat_on_dispatch_fn pfOnDispatch;
   bf_chat_pause_bot_fn pfOnPauseBot;
   bf_chat_list_live_turns_fn pfListLiveTurns;
+  bf_chat_list_live_turns_fn pfListRemoteLiveTurns;
   bf_chat_on_session_reset_fn pfOnSessionReset;
   bf_chat_on_handoff_reset_fn pfOnHandoffReset;
   bf_chat_can_steer_fn pfCanSteer;
@@ -740,6 +751,7 @@ typedef struct bf_biz_chat_hooks
   bf_chat_worker_retire_stop_fn pfOnWorkerRetireStop;
   bf_chat_worker_force_cancel_fn pfOnWorkerForceCancelTurn;
   bf_chat_exec_dev_allowed_fn pfIsExecDeviceAllowed;
+  bf_chat_role_mcp_changed_fn pfOnRoleMcpChanged;
   void *pvUser;
 } bf_biz_chat_hooks_st;
 
@@ -1090,6 +1102,9 @@ int bf_chat_session_new(dm_in int64 i64BotID, dm_in int64 i64ConvID, dm_in bool_
 int bf_chat_session_find(dm_in int64 i64BotID, dm_in int64 i64ConvID, dm_in const char *pcDeviceID,
                          dm_in const char *pcVendor, dm_in bf_chat_sess_find_cb pfDone,
                          dm_io void *pvUser);
+int bf_chat_session_update_seen_seq(dm_in int64 i64BotID, dm_in const char *pcDeviceID,
+                                    dm_in const char *pcVendor, dm_in int64 i64LastSeenConvSeq,
+                                    dm_in bf_chat_rc_cb pfDone, dm_io void *pvUser);
 int bf_chat_build_recovery_context(dm_in int64 i64ConvID, dm_in int64 i64BotID,
                                    dm_in uint32 u32MaxMsgs, dm_in size_t uMaxBytes,
                                    dm_in bf_chat_recovery_ctx_cb pfDone, dm_io void *pvUser);
@@ -1127,6 +1142,23 @@ int bf_chat_turn_flush_segment_v2(dm_in int64 i64TurnID, dm_in int64 i64ConvID,
 int bf_chat_dispatch_queued(dm_in int64 i64ConvID, dm_in int64 i64BotID,
                             dm_in const char *pcTriggerBy, dm_in bf_chat_dispatch_cb pfDone,
                             dm_io void *pvUser);
+int bf_chat_requeue_busy_dispatch(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                  dm_in int64 i64ActiveTurnID, dm_in const char *pcActiveTurnUID,
+                                  dm_in int64 i64ActiveConvID, dm_in const char *pcActiveDev);
+typedef struct bf_chat_requeue_busy_in
+{
+  int64 i64TurnID;
+  int64 i64ConvID;
+  int64 i64BotID;
+  int64 i64ActiveTurnID;
+  int64 i64ActiveConvID;
+  char acActiveTurnUID[128];
+  char acActiveBotUID[BF_CHAT_UID_CAP];
+  char acActiveExecDev[BF_CHAT_DEV_CAP];
+} bf_chat_requeue_busy_in_st;
+int bf_chat_requeue_busy_turn_by_id(dm_in const bf_chat_requeue_busy_in_st *pstIn,
+                                    dm_in bf_chat_rc_cb pfDone, dm_io void *pvUser);
+void bf_chat_requeue_busy_reset(dm_in int64 i64BotID, dm_in int64 i64ConvID);
 int bf_chat_msg_history(dm_in int64 i64ConvID, dm_in int64 i64BeforeSeq, dm_in uint32 u32Limit,
                         dm_in bf_chat_msg_list_cb pfDone, dm_io void *pvUser);
 int bf_chat_msg_history_ex(dm_in int64 i64ConvID, dm_in int64 i64BeforeSeq, dm_in uint32 u32Limit,
@@ -1430,7 +1462,183 @@ typedef void (*bf_chat_on_bot_settled_idle_fn)(dm_in int64 i64BotID, dm_in int64
 void bf_chat_set_settled_idle_hook(dm_in bf_chat_on_bot_settled_idle_fn pfFn, dm_io void *pvUser);
 void bf_chat_set_handoff_idle_hook(dm_in bf_chat_on_bot_settled_idle_fn pfFn, dm_io void *pvUser);
 bool_t bf_chat_is_bot_handoff_busy(dm_in int64 i64BotID);
+bool_t bf_chat_bot_has_active_turn(dm_in int64 i64BotID);
 void bf_chat_mailbox_clear_preempt(dm_in int64 i64BotID, dm_in int64 i64ExpectedConvID);
+void bf_chat_mailbox_arm_preempt_msg(dm_in int64 i64BotID, dm_in int64 i64TurnID,
+                                     dm_in int64 i64ConvID, dm_in int64 i64MsgID);
+bool_t bf_chat_mailbox_is_preempt_armed_msg(dm_in int64 i64ConvID, dm_in int64 i64MsgID);
+const char *bf_chat_project_effective_qstate(dm_in bf_queue_state_en eDbState,
+                                             dm_in int64 i64ConvID, dm_in int64 i64MsgID,
+                                             dm_in const char *pcMsgStatusOpt,
+                                             dm_in bool_t bExecOffline,
+                                             dm_out bool_t *pbCanWithdrawOut,
+                                             dm_out bool_t *pbCanPromoteOut);
+
+/* BF-869: 16-Enum Step Classifier (FE Q8 ActivityCategory) & Notice Classifier */
+typedef struct bf_chat_step_class
+{
+  char acCategory[24];
+  char acMcpServer[48];
+  char acImagePath[512];
+} bf_chat_step_class_st;
+
+const char *bf_chat_classify_step_kind(dm_in const char *pcBlockKind, dm_in const char *pcToolName,
+                                       dm_out bf_chat_step_class_st *pstOutOpt);
+
+#define BF_CHAT_BATCH_REVIEW_ITEMS_MAX 16u
+
+typedef struct bf_chat_batch_review_item
+{
+  int64 i64TaskID;
+  int64 i64BotID;
+  char acTitle[128];
+  char acStatus[32];
+  char acDetail[256];
+} bf_chat_batch_review_item_st;
+
+typedef struct bf_chat_batch_review_meta
+{
+  bool_t bPresent;
+  int64 i64BatchID;
+  uint32 u32DoneCount;
+  uint32 u32TotalCount;
+  char acStatusNote[64];
+  bool_t bTruncated;
+  uint32 u32ItemCount;
+  bf_chat_batch_review_item_st astItems[BF_CHAT_BATCH_REVIEW_ITEMS_MAX];
+} bf_chat_batch_review_meta_st;
+
+typedef struct bf_chat_notice_class
+{
+  char acNoticeKind[24];
+  bool_t bIsCritical;
+  char acCollapsedSummary[256];
+  bf_chat_batch_review_meta_st stBatchReview;
+} bf_chat_notice_class_st;
+
+const char *bf_chat_classify_notice_kind(dm_in const char *pcSenderType,
+                                         dm_in const char *pcMsgKind, dm_in const char *pcBodyText,
+                                         dm_in const char *pcCardJson,
+                                         dm_out bf_chat_notice_class_st *pstOutOpt);
+
+void bf_chat_timeline_append_notice_fields(dm_io bf_jbuf_st *pstB,
+                                           dm_in const bf_chat_notice_class_st *pstCls);
+int bf_chat_timeline_append_blocks_json(dm_io bf_jbuf_st *pstB, dm_in const char *pcBlocksJson);
+void bf_chat_timeline_emit_msg_created_push_ex(
+    dm_in const bf_chat_msg_send_out_st *pstOut, dm_in int64 i64ConvID, dm_in int64 i64ReplyToMsgID,
+    dm_in int64 i64CreatedMs, dm_in const char *pcSenderType, dm_in const char *pcClientMsgID,
+    dm_in const char *pcBodyText, dm_in const char *pcAttachmentsJson,
+    dm_in const char *pcCardJsonOpt);
+int bf_chat_history_serialize_json(dm_in const bf_chat_msg_st *pastMsgs, dm_in uint32 u32Count,
+                                   dm_in bool_t bHasMore,
+                                   dm_in const bf_chat_conv_telemetry_st *pstTelOpt,
+                                   dm_io bf_jbuf_st *pstOut);
+
+/* BF-869: 5938 chat.bot_timeline.list */
+#define BF_CHAT_TL_KIND_DM_HUMAN (1u << 0)
+#define BF_CHAT_TL_KIND_DM_BOT (1u << 1)
+#define BF_CHAT_TL_KIND_GROUP (1u << 2)
+
+typedef struct bf_chat_bot_timeline_in
+{
+  int64 i64ProjID;
+  int64 i64BotID;
+  uint32 u32KindMask; /* 0 = all */
+  int64 i64BeforeTsMs;
+  int64 i64BeforeMsgID;
+  uint32 u32Limit; /* 1..100, default 50 */
+} bf_chat_bot_timeline_in_st;
+
+typedef void (*bf_chat_raw_json_cb)(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                                    dm_io void *pvUser);
+int bf_chat_bot_timeline_list_json(dm_in const bf_chat_bot_timeline_in_st *pstIn,
+                                   dm_in bf_chat_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_chat_bot_timeline_list_from_json(dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                        dm_in bf_chat_raw_json_cb pfDone, dm_io void *pvUser);
+
+/* BF-870: 5939 bootstrap_snapshot, 5940 bot.dynamic.list, 5941 bot.library.list, 5911 media */
+typedef struct bf_chat_bootstrap_in
+{
+  int64 i64ProjID;
+  bool_t bIncludeArchived;
+} bf_chat_bootstrap_in_st;
+
+typedef struct bf_chat_dynamic_in
+{
+  int64 i64ProjID;
+  int64 i64BotID;
+  int64 i64BeforeTsMs;
+  int64 i64BeforeID;
+  uint32 u32Limit;
+} bf_chat_dynamic_in_st;
+
+typedef struct bf_chat_library_in
+{
+  int64 i64ProjID;
+  int64 i64BotID;
+  char acCategory[16];
+  int64 i64BeforeID;
+  uint32 u32Limit;
+} bf_chat_library_in_st;
+
+int bf_chat_bootstrap_snapshot_json(dm_in const bf_chat_bootstrap_in_st *pstIn,
+                                    dm_in bf_chat_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_chat_bot_dynamic_list_json(dm_in const bf_chat_dynamic_in_st *pstIn,
+                                  dm_in bf_chat_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_chat_bot_library_list_json(dm_in const bf_chat_library_in_st *pstIn,
+                                  dm_in bf_chat_raw_json_cb pfDone, dm_io void *pvUser);
+int bf_chat_append_enriched_attachments_json(dm_io bf_jbuf_st *pstOut,
+                                             dm_in const char *pcAttachmentsJson,
+                                             dm_in const char *pcLocalDeviceIDOpt);
+
+/* T4-ISS-06 / BF-1084: Authoritative C11 Task-Board Dual-Utilization & Throughput SSOT */
+#define BF_UTIL_EXCL_ROLES_MAX 32u
+#define BF_UTIL_EXCL_ROLE_CAP 64u
+#define BF_UTIL_EXCL_BOTS_MAX 64u
+
+typedef struct bf_proj_throughput_win
+{
+  uint32 u32Accepted;
+  uint32 u32TopLevel;
+  uint32 u32Subtask;
+  uint32 u32FirstPassPct; /* 0..100 rounded */
+  double dRatePerHour;
+  int64 i64AvgLeadMs;
+} bf_proj_throughput_win_st;
+
+typedef struct bf_proj_throughput
+{
+  bf_proj_throughput_win_st stW1h;
+  bf_proj_throughput_win_st stToday;
+  bf_proj_throughput_win_st stW24h;
+  bf_proj_throughput_win_st stW7d;
+  int64 i64ComputedAtMs;
+} bf_proj_throughput_st;
+
+typedef struct bf_proj_utilization
+{
+  uint32 u32EffectiveBusy;
+  uint32 u32EffectiveTotal;
+  uint32 u32EffectivePct;
+  uint32 u32TotalBusy;
+  uint32 u32TotalBots;
+  uint32 u32TotalPct;
+  char aacExcludedRoles[BF_UTIL_EXCL_ROLES_MAX][BF_UTIL_EXCL_ROLE_CAP];
+  uint32 u32ExcludedRoleCount;
+  int64 ai64ExcludedBotIDs[BF_UTIL_EXCL_BOTS_MAX];
+  uint32 u32ExcludedBotCount;
+  int64 i64UpdatedAtMs;
+  bf_proj_throughput_st stThroughput;
+} bf_proj_utilization_st;
+
+int bf_chat_proj_utilization_compute_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID,
+                                        dm_out bf_proj_utilization_st *pstOut);
+int bf_chat_append_utilization_json(dm_in const bf_proj_utilization_st *pstUtil,
+                                    dm_io bf_jbuf_st *pstOut);
+void bf_chat_proj_utilization_on_bot_state_edge(dm_in int64 i64BotID);
+int bf_chat_proj_utilization_emit_async(dm_in int64 i64ProjID, dm_in bool_t bForceEmit,
+                                        dm_in bf_chat_raw_json_cb pfDoneOpt, dm_io void *pvUserOpt);
+void bf_chat_util_reset_state(void);
 
 /* BF-675: 原子插队单条 QUEUED 消息（5937 chat.msg.promote）与精准单条派发 */
 typedef struct bf_chat_promote_out

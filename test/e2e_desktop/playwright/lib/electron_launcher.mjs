@@ -164,8 +164,8 @@ export async function launchDesktopElectron({ repoRoot, coreBin }) {
 export async function launchIpadElectron({ repoRoot, core }) {
   const pw = await loadPlaywright();
   const electronExe = resolveElectronExe(repoRoot);
-  const uiIndexPath = path.join(repoRoot, 'clients', 'desktop', 'ui', 'dist', 'index.html');
-  const shimPath = path.join(repoRoot, 'clients', 'tablet_shell', 'bridge', 'bf_tablet_host_shim.js');
+  const uiIndexPath = path.join(repoRoot, 'packages', 'ui', 'dist', 'index.html');
+  const shimPath = path.join(repoRoot, 'clients', 'mobile_shells', 'bridge', 'bf_mobile_host_shim.js');
   if (!fs.existsSync(uiIndexPath)) throw new BlockedError(`BLOCKED: missing ${uiIndexPath}`);
   if (!fs.existsSync(shimPath)) throw new BlockedError(`BLOCKED: missing ${shimPath}`);
 

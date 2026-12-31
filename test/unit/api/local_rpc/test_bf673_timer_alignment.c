@@ -31,6 +31,7 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/frame.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
@@ -585,7 +586,8 @@ static int test_tc_bf673_05_5929_remote_clock_rebase(void)
     memset(&stTrH, 0, sizeof(stTrH));
     T673_CHECK(DM_OK == bf_svc_sync_transport_start(0u, &stTrH));
   }
-  T673_CHECK(DM_OK == sync_peer_register("peer_linux-host-01", NULL, DM_TRUE, t673__mock_peer_tx, NULL));
+  T673_CHECK(DM_OK ==
+             sync_peer_register("peer_linux-host-01", NULL, DM_TRUE, t673__mock_peer_tx, NULL));
   sync_peer_set_authed("peer_linux-host-01", DM_TRUE);
 
   memset(&stPres, 0, sizeof(stPres));
@@ -708,8 +710,9 @@ static int test_tc_bf673_05_5929_remote_clock_rebase(void)
 
 int main(void)
 {
-  const char *pcDir = "/tmp/bf_test_bf673_timer_align";
-  char acDbPath[256];
+  char acDir[256];
+  const char *pcDir = acDir;
+  char acDbPath[320];
   bf_svc_push_hooks_st stPushHooks;
   bf_svc_sync_opt_st stSyncOpt;
   size_t uLeak = 0u;
@@ -720,8 +723,7 @@ int main(void)
   (void)dm_log_init(NULL, "test_bf673", DM_LOG_LEVEL_WARN, 0, 0);
   dm_log_set_console(0);
 
-  (void)dm_fs_rm_rf(pcDir);
-  T673_CHECK(DM_OK == dm_fs_mkdir_p(pcDir, 0700));
+  T673_CHECK(DM_OK == bf_test_db_fixture_make_dir("bf673_timer", acDir, sizeof(acDir)));
   (void)snprintf(acDbPath, sizeof(acDbPath), "%s/bf673.db", pcDir);
 
   dm_set_init_phase(DM_TRUE);

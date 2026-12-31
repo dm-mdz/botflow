@@ -9,7 +9,8 @@
 
 #include <dm/errno.h>
 #include <dm/type.h>
-#include "../catalog/bf_catalog_gen.h"
+#include "bf_catalog_gen.h"
+#include "common/bf_sync_ref_resolver.h"
 
 #ifdef __cplusplus
 extern "C"
@@ -74,11 +75,13 @@ typedef struct bf_svc_usage_hooks
 int bf_svc_usage_init(dm_in const bf_svc_usage_hooks_st *pstHooks);
 void bf_svc_usage_fini(void);
 int bf_svc_usage_register_hooks(dm_in const bf_svc_usage_hooks_st *pstHooks);
+void bf_svc_usage_set_ref_resolver(dm_in const bf_sync_ref_resolver_vtbl_st *pstVtbl);
 
 const bf_cat_model_st *catalog_model_find(dm_in const char *pcVendor, dm_in const char *pcModelID);
 double catalog_pricing(dm_in const char *pcVendor, dm_in const char *pcModel,
                        dm_in const bf_usage_tokens_st *pstTok);
 int catalog_probe_local_clis(dm_in bf_cat_probe_done_cb pfDone, dm_io void *pvUser);
+void catalog_probe_drain_shutdown(void);
 int usage_record_turn(dm_in const bf_usage_turn_in_st *pstIn);
 int budget_check_gate(dm_in int64 i64ProjID, dm_out bf_budget_level_et *peLevel);
 

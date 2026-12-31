@@ -74,8 +74,8 @@ def _make_gate4_fixture(tmp: Path, with_c11_bin: Path | None, with_ts: bool, wit
     mini = tmp / "repo"
     (mini / "schema" / "golden").mkdir(parents=True)
     (mini / "tools" / "verify").mkdir(parents=True)
-    (mini / "clients" / "desktop" / "ui" / "src" / "__tests__").mkdir(parents=True)
-    (mini / "clients" / "portable" / "test").mkdir(parents=True)
+    (mini / "packages" / "ui" / "src" / "__tests__").mkdir(parents=True)
+    (mini / "test" / "contracts" / "dart_presence_golden" / "test").mkdir(parents=True)
     (mini / "build" / "test").mkdir(parents=True)
 
     shutil.copy2(GOLDEN_VEC, mini / "schema" / "golden" / "presence_status_vectors.json")
@@ -89,11 +89,11 @@ def _make_gate4_fixture(tmp: Path, with_c11_bin: Path | None, with_ts: bool, wit
         shutil.copy2(with_c11_bin, dst_c11)
         dst_c11.chmod(0o755)
     if with_ts:
-        (mini / "clients" / "desktop" / "ui" / "src" / "__tests__" / "golden_presence_contract.test.ts").write_text(
+        (mini / "packages" / "ui" / "src" / "__tests__" / "golden_presence_contract.test.ts").write_text(
             "// fixture golden TS contract\n", encoding="utf-8"
         )
     if with_dart:
-        (mini / "clients" / "portable" / "test" / "golden_presence_contract_test.dart").write_text(
+        (mini / "test" / "contracts" / "dart_presence_golden" / "test" / "golden_presence_contract_test.dart").write_text(
             "// fixture golden Dart contract\n", encoding="utf-8"
         )
 

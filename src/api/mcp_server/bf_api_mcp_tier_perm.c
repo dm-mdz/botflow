@@ -10,9 +10,11 @@
 
 #include "bf_api_mcp_priv.h"
 #include "bf_mem_tags.h"
+#include "api/local_rpc/bf_rpc_gen.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/task/bf_biz_task.h"
 #include "svc/sec/bf_svc_sec_ext.h"
+#include "svc/sync/bf_svc_sync.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -89,33 +91,39 @@ bool_t bf_mcp__check_text_limit(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in co
   return DM_FALSE;
 }
 
-static bool_t bf_mcp__role_prompt_has_ci(dm_in const char *pcHay, dm_in const char *pcNeedle)
+static bool_t bf_mcp__bot_has_managed_devices(dm_in int64 i64BotID)
 {
-  size_t uNLen = 0u;
-  size_t uI = 0u;
+  bf_bot_managed_dev_view_st astViews[BF_CLUSTER_NODE_MAX];
+  char acExecDev[BF_CLUSTER_DEV_ID_CAP];
+  uint32 u32Cnt = 0u;
+  uint32 u32I = 0u;
 
-  if ((NULL == pcHay) || (NULL == pcNeedle) || ('\0' == pcNeedle[0]))
-    return DM_FALSE;
-  uNLen = strlen(pcNeedle);
-  for (; '\0' != *pcHay; pcHay++)
+  if (i64BotID <= 0)
   {
-    for (uI = 0u; uI < uNLen; uI++)
+    return DM_FALSE;
+  }
+  memset(astViews, 0, sizeof(astViews));
+  acExecDev[0] = '\0';
+  if (DM_OK != bf_cluster_bot_managed_devices_list(i64BotID, acExecDev, sizeof(acExecDev), astViews,
+                                                   (uint32)ARRAY_SIZE(astViews), &u32Cnt))
+  {
+    return DM_FALSE;
+  }
+  for (u32I = 0u; (u32I < u32Cnt) && (u32I < (uint32)ARRAY_SIZE(astViews)); u32I++)
+  {
+    if (DM_TRUE == astViews[u32I].bManagedEnabled)
     {
-      if ('\0' == pcHay[uI])
-        return DM_FALSE;
-      if (tolower((unsigned char)pcHay[uI]) != tolower((unsigned char)pcNeedle[uI]))
-        break;
-    }
-    if (uI == uNLen)
       return DM_TRUE;
+    }
   }
   return DM_FALSE;
 }
 
 static uint32 bf_mcp__compute_tools_mask(dm_in bf_mcp_tier_et eTier, dm_in const char *pcRolePrompt,
-                                         dm_in uint32 u32VaultFillMask)
+                                         dm_in const char *pcPermMode,
+                                         dm_in uint32 u32VaultFillMask, dm_in int64 i64BotID)
 {
-  uint32 u32Mask = BF_MCP_RM_CORE;
+  uint32 u32Mask = BF_MCP_RM_CORE | BF_MCP_RM_VAULT_RUN;
   const char *pcTag = NULL;
 
   if (eTier >= BF_MCP_TIER_FOREMAN)
@@ -125,9 +133,15 @@ static uint32 bf_mcp__compute_tools_mask(dm_in bf_mcp_tier_et eTier, dm_in const
   if (0u != (u32VaultFillMask & BF_VAULT_FILL_TERM))
     u32Mask |= BF_MCP_RM_VAULT_TERM;
   if (0u != (u32VaultFillMask & BF_VAULT_FILL_BROWSER))
-    u32Mask |= BF_MCP_RM_VAULT_BROWSER;
+    u32Mask |= BF_MCP_RM_VAULT_BROWSER | BF_MCP_RM_BROWSER;
+  if ((NULL != pcPermMode) && (0 == strcmp(pcPermMode, "turbo")))
+    u32Mask |= BF_MCP_RM_BROWSER;
+  if (DM_TRUE == bf_mcp__bot_has_managed_devices(i64BotID))
+    u32Mask |= BF_MCP_RM_TOOL_EXEC;
   if ((NULL == pcRolePrompt) || ('\0' == pcRolePrompt[0]))
     return u32Mask;
+  if (NULL != strstr(pcRolePrompt, "<mcp_no_vault_run>"))
+    u32Mask &= ~BF_MCP_RM_VAULT_RUN;
 
   pcTag = strstr(pcRolePrompt, "<mcp_profile:");
   if (NULL != pcTag)
@@ -140,17 +154,17 @@ static uint32 bf_mcp__compute_tools_mask(dm_in bf_mcp_tier_et eTier, dm_in const
       size_t uLen = (size_t)(pcEnd - pcVal);
       memcpy(acBuf, pcVal, uLen);
       acBuf[uLen] = '\0';
-      if (DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "all"))
+      if (DM_TRUE == bf_contains_ci(acBuf, "all"))
       {
-        u32Mask |= BF_MCP_RM_QA_UI | BF_MCP_RM_TERM;
+        u32Mask |= BF_MCP_RM_QA_UI | BF_MCP_RM_BROWSER | BF_MCP_RM_TERM;
         if (eTier >= BF_MCP_TIER_DIRECTOR)
           u32Mask |= BF_MCP_RM_ADMIN;
       }
-      else if ((DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "qa")) ||
-               (DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "test")) ||
-               (DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "ui-test")))
+      else if ((DM_TRUE == bf_contains_ci(acBuf, "qa")) ||
+               (DM_TRUE == bf_contains_ci(acBuf, "test")) ||
+               (DM_TRUE == bf_contains_ci(acBuf, "ui-test")))
       {
-        u32Mask |= BF_MCP_RM_QA_UI;
+        u32Mask |= BF_MCP_RM_QA_UI | BF_MCP_RM_BROWSER;
       }
     }
   }
@@ -166,14 +180,14 @@ static uint32 bf_mcp__compute_tools_mask(dm_in bf_mcp_tier_et eTier, dm_in const
       size_t uLen = (size_t)(pcEnd - pcVal);
       memcpy(acBuf, pcVal, uLen);
       acBuf[uLen] = '\0';
-      if ((eTier >= BF_MCP_TIER_DIRECTOR) &&
-          (DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "admin")))
+      if ((eTier >= BF_MCP_TIER_DIRECTOR) && (DM_TRUE == bf_contains_ci(acBuf, "admin")))
         u32Mask |= BF_MCP_RM_ADMIN;
-      if (DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "term"))
+      if (DM_TRUE == bf_contains_ci(acBuf, "term"))
         u32Mask |= BF_MCP_RM_TERM;
-      if ((DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "qa")) ||
-          (DM_TRUE == bf_mcp__role_prompt_has_ci(acBuf, "ui")))
-        u32Mask |= BF_MCP_RM_QA_UI;
+      if (DM_TRUE == bf_contains_ci(acBuf, "browser"))
+        u32Mask |= BF_MCP_RM_BROWSER;
+      if ((DM_TRUE == bf_contains_ci(acBuf, "qa")) || (DM_TRUE == bf_contains_ci(acBuf, "ui")))
+        u32Mask |= BF_MCP_RM_QA_UI | BF_MCP_RM_BROWSER;
     }
   }
   return u32Mask;
@@ -238,26 +252,6 @@ bool_t bf_mcp__reject_vault_perm_arg(dm_in const bf_mcp_call_ctx_st *pstCtx,
   return DM_TRUE;
 }
 
-bool_t bf_mcp__require_vault_fill(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in uint32 u32ReqBits,
-                                  dm_in bool_t bAnyBit, dm_in const char *pcToolName)
-{
-  uint32 u32Mask = (NULL != pstCtx) ? (pstCtx->u32VaultFillMask & BF_VAULT_FILL_ALL) : 0u;
-  bool_t bOk = (DM_TRUE == bAnyBit) ? ((0u != (u32Mask & u32ReqBits)) ? DM_TRUE : DM_FALSE)
-                                    : (((u32Mask & u32ReqBits) == u32ReqBits) ? DM_TRUE : DM_FALSE);
-  char acNote[64];
-
-  if (DM_TRUE == bOk)
-    return DM_TRUE;
-  (void)snprintf(acNote, sizeof(acNote), "mask=%u required=%u", (unsigned)u32Mask,
-                 (unsigned)u32ReqBits);
-  bf_mcp__audit_vault_fill(pstCtx->i64ProjID, pstCtx->i64BotID, "vault_fill_denied", pcToolName,
-                           acNote);
-  bf_mcp__reply_rpc_err(
-      pstCtx->u64ConnID, 403, pstCtx->acRpcIDRaw, BF_MCP_E_FORBIDDEN,
-      "vault fill permission not granted for this bot; enable in Vault/Bot Settings");
-  return DM_FALSE;
-}
-
 typedef struct bf_mcp_tier_pend
 {
   bf_mcp_call_ctx_st stCtx;
@@ -305,6 +299,8 @@ static void bf_mcp__on_caller_tier_loaded(dm_in int iRc, dm_in const bf_chat_bot
   pstP->stCtx.u32VaultFillMask = ((DM_OK == iRc) && (NULL != pstBot))
                                      ? (pstBot->u32VaultFillMask & BF_VAULT_FILL_ALL)
                                      : bf_chat_bot_get_vault_mask_cached(pstP->stCtx.i64BotID);
+  if ((DM_OK == iRc) && (NULL != pstBot) && ('\0' != pstBot->acName[0]))
+    bf_str_copy(pstP->stCtx.acBotName, sizeof(pstP->stCtx.acBotName), pstBot->acName);
   pstP->stCtx.pcMethod = "tools/call";
   pstP->stCtx.pcToolName = pstP->acToolName;
   pstP->stCtx.pcRawBody = pstP->pcRawBody;
@@ -351,12 +347,15 @@ static void bf_mcp__on_list_tier_loaded(dm_in int iRc, dm_in const bf_chat_bot_s
     eTier =
         bf_mcp__eval_non_director_tier(pstP->stCtx.i64ProjID, pstP->stCtx.i64BotID, iRc, pstBot);
   uint32 u32VaultMask = bf_chat_bot_get_vault_mask_cached(pstP->stCtx.i64BotID);
+  const char *pcPermMode = NULL;
   if ((DM_OK == iRc) && (NULL != pstBot))
   {
     pcRolePrompt = pstBot->acRolePrompt;
+    pcPermMode = pstBot->acPermMode;
     u32VaultMask = pstBot->u32VaultFillMask & BF_VAULT_FILL_ALL;
   }
-  u32AllowMask = bf_mcp__compute_tools_mask(eTier, pcRolePrompt, u32VaultMask);
+  u32AllowMask = bf_mcp__compute_tools_mask(eTier, pcRolePrompt, pcPermMode, u32VaultMask,
+                                            pstP->stCtx.i64BotID);
   bf_mcp__registry_reply_tools_list(&pstP->stCtx, u32AllowMask);
   dm_free_tag(pstP);
 }
@@ -371,7 +370,7 @@ void bf_mcp__resolve_tier_and_list_tools(dm_in const bf_mcp_call_ctx_st *pstCtx)
   if (pstCtx->i64BotID <= 0)
   {
     bf_mcp_tier_et eTier = bf_mcp_caller_tier(pstCtx);
-    bf_mcp__registry_reply_tools_list(pstCtx, bf_mcp__compute_tools_mask(eTier, NULL, 0u));
+    bf_mcp__registry_reply_tools_list(pstCtx, bf_mcp__compute_tools_mask(eTier, NULL, NULL, 0u, 0));
     return;
   }
   pstP = (bf_mcp_list_pend_st *)dm_calloc_tag(1u, sizeof(*pstP), BF_MEM_TAG_HTTP);
@@ -394,8 +393,8 @@ void bf_mcp__resolve_tier_and_list_tools(dm_in const bf_mcp_call_ctx_st *pstCtx)
             : bf_mcp__eval_non_director_tier(pstCtx->i64ProjID, pstCtx->i64BotID, iRc, NULL);
     uint32 u32VaultMask = bf_chat_bot_get_vault_mask_cached(pstCtx->i64BotID);
     dm_free_tag(pstP);
-    bf_mcp__registry_reply_tools_list(pstCtx,
-                                      bf_mcp__compute_tools_mask(eTier, NULL, u32VaultMask));
+    bf_mcp__registry_reply_tools_list(
+        pstCtx, bf_mcp__compute_tools_mask(eTier, NULL, NULL, u32VaultMask, pstCtx->i64BotID));
   }
 }
 
@@ -721,24 +720,220 @@ void bf_mcp__tool_sched_upsert(dm_in const bf_mcp_call_ctx_st *pstCtx,
   }
 }
 
+#define BF_MCP_SCHED_FWD_TMO_MS 12000u
+
+typedef struct bf_mcp_sched_del_ctx
+{
+  dm_conn_id_t u64ConnID;
+  int64 i64ProjID;
+  int64 i64ReqID;
+  int64 i64LocalID;
+  bf_mcp_tier_et eCallerTier;
+  bool_t bFoundLocal;
+  char acRpcIDRaw[BF_MCP_ID_STR_CAP];
+  char acSchedUID[BF_TASK_UID_CAP];
+  char acProjUID[BF_TASK_UID_CAP];
+} bf_mcp_sched_del_ctx_st;
+
+static void bf_mcp__on_sched_del_local_clean(dm_in int iRc, dm_io void *pvUser)
+{
+  bf_mcp_sched_del_ctx_st *pstD = (bf_mcp_sched_del_ctx_st *)pvUser;
+
+  if (NULL == pstD)
+    return;
+  if ((DM_OK == iRc) || (BF_TASK_E_NOT_FOUND == iRc))
+    bf_mcp__reply_tool_ok(pstD->u64ConnID, pstD->acRpcIDRaw, "{\"ok\":true}");
+  else
+    bf_mcp__reply_rpc_err(pstD->u64ConnID, bf_mcp__http_status_for_err(iRc), pstD->acRpcIDRaw, iRc,
+                          bf_errno_name(iRc));
+  dm_free_tag(pstD);
+}
+
+static void bf_mcp__sched_del_local_run(dm_io bf_mcp_sched_del_ctx_st *pstD)
+{
+  bf_mcp_sched_reply_ctx_st *pstA = NULL;
+  int64 i64ScopedProjID = (BF_MCP_TIER_DIRECTOR == pstD->eCallerTier) ? 0 : pstD->i64ProjID;
+  int64 i64ID = (pstD->i64LocalID > 0) ? pstD->i64LocalID : pstD->i64ReqID;
+  const char *pcUID = ('\0' != pstD->acSchedUID[0]) ? pstD->acSchedUID : NULL;
+  int iRc = DM_OK;
+
+  if (DM_FALSE == pstD->bFoundLocal)
+  {
+    bf_mcp__reply_rpc_err(pstD->u64ConnID, 404, pstD->acRpcIDRaw, BF_TASK_E_NOT_FOUND,
+                          bf_errno_name(BF_TASK_E_NOT_FOUND));
+    dm_free_tag(pstD);
+    return;
+  }
+  pstA = bf_mcp__sched_reply_new(pstD->u64ConnID, pstD->acRpcIDRaw);
+  if (NULL == pstA)
+  {
+    dm_free_tag(pstD);
+    return;
+  }
+  iRc = bf_task_schedule_delete_ex(i64ID, pcUID, i64ScopedProjID, NULL, bf_mcp__on_sched_del_done,
+                                   pstA);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstA);
+    bf_mcp__reply_rpc_err(pstD->u64ConnID, bf_mcp__http_status_for_err(iRc), pstD->acRpcIDRaw, iRc,
+                          bf_errno_name(iRc));
+  }
+  dm_free_tag(pstD);
+}
+
+static void bf_mcp__on_sched_del_fwd_resp(dm_in int iRc, dm_in const char *pcResp,
+                                          dm_in size_t uLen, dm_io void *pvUser)
+{
+  bf_mcp_sched_del_ctx_st *pstD = (bf_mcp_sched_del_ctx_st *)pvUser;
+
+  (void)pcResp;
+  (void)uLen;
+  if (NULL == pstD)
+    return;
+  if (DM_OK == iRc)
+  {
+    const char *pcUID = ('\0' != pstD->acSchedUID[0]) ? pstD->acSchedUID : NULL;
+    if ((pstD->i64LocalID > 0) || (NULL != pcUID))
+    {
+      if (DM_OK == bf_task_schedule_delete_ex(pstD->i64LocalID, pcUID, 0, NULL,
+                                              bf_mcp__on_sched_del_local_clean, pstD))
+        return;
+    }
+    bf_mcp__reply_tool_ok(pstD->u64ConnID, pstD->acRpcIDRaw, "{\"ok\":true}");
+    dm_free_tag(pstD);
+    return;
+  }
+  if ((DM_TIMEOUT == iRc) || (BF_CLUSTER_E_DEVICE_OFFLINE == iRc))
+  {
+    bf_mcp__sched_del_local_run(pstD);
+    return;
+  }
+  bf_mcp__reply_rpc_err(pstD->u64ConnID, bf_mcp__http_status_for_err(iRc), pstD->acRpcIDRaw, iRc,
+                        bf_errno_name(iRc));
+  dm_free_tag(pstD);
+}
+
+static void bf_mcp__sched_del_fwd_primary(dm_io bf_mcp_sched_del_ctx_st *pstD)
+{
+  char *pcBuf = NULL;
+  size_t uLen = 0u;
+  size_t uCap = 0u;
+  int iRc = DM_OK;
+
+  if ('\0' != pstD->acSchedUID[0])
+  {
+    iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, "{\"sched_uid\":");
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pstD->acSchedUID);
+  }
+  else
+  {
+    char acHead[64];
+    (void)snprintf(acHead, sizeof(acHead), "{\"id\":%lld", (long long)pstD->i64ReqID);
+    iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, acHead);
+  }
+  if ((DM_OK == iRc) && ('\0' != pstD->acProjUID[0]))
+  {
+    iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"proj_uid\":");
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pstD->acProjUID);
+  }
+  if (DM_OK == iRc)
+    iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, "}");
+  if ((DM_OK != iRc) || (NULL == pcBuf))
+  {
+    dm_free_tag(pcBuf);
+    bf_mcp__reply_rpc_err(pstD->u64ConnID, 500, pstD->acRpcIDRaw, DM_ALLOC, "out of memory");
+    dm_free_tag(pstD);
+    return;
+  }
+  iRc = bf_svc_sync_rpc_call_primary(BF_RPC_TASK_SCHEDULE_DELETE, 0u, pcBuf, uLen,
+                                     BF_MCP_SCHED_FWD_TMO_MS, bf_mcp__on_sched_del_fwd_resp, pstD);
+  dm_free_tag(pcBuf);
+  if (DM_OK != iRc)
+    bf_mcp__sched_del_local_run(pstD);
+}
+
+static void bf_mcp__on_sched_del_lookup(dm_in int iRc, dm_in int64 i64FoundID,
+                                        dm_in const char *pcFoundUID, dm_in int64 i64FoundProjID,
+                                        dm_in const char *pcFoundProjUID, dm_io void *pvUser)
+{
+  bf_mcp_sched_del_ctx_st *pstD = (bf_mcp_sched_del_ctx_st *)pvUser;
+  char acPrimaryDev[BF_CLUSTER_DEV_ID_CAP];
+
+  if (NULL == pstD)
+    return;
+  if ((DM_OK != iRc) && (BF_TASK_E_NOT_FOUND != iRc))
+  {
+    bf_mcp__reply_rpc_err(pstD->u64ConnID, bf_mcp__http_status_for_err(iRc), pstD->acRpcIDRaw, iRc,
+                          bf_errno_name(iRc));
+    dm_free_tag(pstD);
+    return;
+  }
+  if (DM_OK == iRc)
+  {
+    if (i64FoundProjID != pstD->i64ProjID)
+    {
+      bf_mcp__reply_rpc_err(pstD->u64ConnID, 403, pstD->acRpcIDRaw, BF_MCP_E_FORBIDDEN,
+                            "cannot delete schedule from another project");
+      dm_free_tag(pstD);
+      return;
+    }
+    pstD->bFoundLocal = DM_TRUE;
+    pstD->i64LocalID = i64FoundID;
+    if (('\0' == pstD->acSchedUID[0]) && (NULL != pcFoundUID) && ('\0' != pcFoundUID[0]))
+      bf_str_copy(pstD->acSchedUID, sizeof(pstD->acSchedUID), pcFoundUID);
+  }
+  if ((NULL != pcFoundProjUID) && ('\0' != pcFoundProjUID[0]))
+    bf_str_copy(pstD->acProjUID, sizeof(pstD->acProjUID), pcFoundProjUID);
+  if ((DM_TRUE == bf_svc_sync_rpc_resolve_primary(acPrimaryDev, sizeof(acPrimaryDev))) &&
+      (DM_TRUE == bf_svc_sync_has_authed_peer(acPrimaryDev)))
+  {
+    bf_mcp__sched_del_fwd_primary(pstD);
+    return;
+  }
+  bf_mcp__sched_del_local_run(pstD);
+}
+
 void bf_mcp__tool_sched_delete(dm_in const bf_mcp_call_ctx_st *pstCtx,
                                dm_in const dm_json_val_t *pstRoot)
 {
   int64 i64ID = dm_json_int(pstRoot, "/params/arguments/id",
                             dm_json_int(pstRoot, "/params/arguments/schedule_id", 0));
-  bf_mcp_sched_op_chk_st *pstC = NULL;
+  const char *pcSchedUID = dm_json_str(pstRoot, "/params/arguments/sched_uid", NULL);
+  bool_t bHasUID = ((NULL != pcSchedUID) && ('\0' != pcSchedUID[0])) ? DM_TRUE : DM_FALSE;
+  bf_mcp_sched_del_ctx_st *pstD = NULL;
+  int iRc = DM_OK;
 
   if (DM_TRUE !=
       bf_mcp__require_tier(pstCtx, BF_MCP_TIER_FOREMAN,
                            "botflow_task_schedule_delete requires foreman or director bot"))
     return;
-  if (i64ID <= 0)
+  if ((i64ID <= 0) && (DM_FALSE == bHasUID))
   {
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
-                          "missing schedule id");
+                          "missing schedule id or sched_uid");
     return;
   }
-  pstC = bf_mcp__sched_chk_new(pstCtx, i64ID, DM_TRUE);
-  if (NULL != pstC)
-    bf_mcp__sched_submit_proj_chk(pstC);
+  pstD = (bf_mcp_sched_del_ctx_st *)dm_calloc_tag(1u, sizeof(*pstD), BF_MEM_TAG_HTTP);
+  if (NULL == pstD)
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 500, pstCtx->acRpcIDRaw, DM_ALLOC, "out of memory");
+    return;
+  }
+  pstD->u64ConnID = pstCtx->u64ConnID;
+  pstD->i64ProjID = pstCtx->i64ProjID;
+  pstD->i64ReqID = i64ID;
+  pstD->eCallerTier = bf_mcp_caller_tier(pstCtx);
+  bf_str_copy(pstD->acRpcIDRaw, sizeof(pstD->acRpcIDRaw), pstCtx->acRpcIDRaw);
+  if (DM_TRUE == bHasUID)
+    bf_str_copy(pstD->acSchedUID, sizeof(pstD->acSchedUID), pcSchedUID);
+  iRc = bf_task_sched_lookup_uid_async(i64ID, (DM_TRUE == bHasUID) ? pcSchedUID : NULL,
+                                       pstCtx->i64ProjID, bf_mcp__on_sched_del_lookup, pstD);
+  if (DM_OK != iRc)
+  {
+    bf_mcp__reply_rpc_err(pstD->u64ConnID, bf_mcp__http_status_for_err(iRc), pstD->acRpcIDRaw, iRc,
+                          bf_errno_name(iRc));
+    dm_free_tag(pstD);
+  }
 }

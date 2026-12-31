@@ -95,42 +95,17 @@ static bool_t bf_mcp__hist_kind_valid(dm_in const char *pcKind)
              : DM_FALSE;
 }
 
-static bool_t bf_mcp__hist_contains_ci(dm_in const char *pcHay, dm_in const char *pcNeedle)
+static void bf_mcp__hist_ctx_free(dm_io void *pvCtx, dm_io void *pvProjs)
 {
-  size_t uH = 0u;
-  size_t uN = 0u;
-  size_t uI = 0u;
-
-  if ((NULL == pcNeedle) || ('\0' == pcNeedle[0]))
+  if (NULL == pvCtx)
   {
-    return DM_TRUE;
+    return;
   }
-  if ((NULL == pcHay) || ('\0' == pcHay[0]))
+  if (NULL != pvProjs)
   {
-    return DM_FALSE;
+    dm_free_tag(pvProjs);
   }
-  uH = strlen(pcHay);
-  uN = strlen(pcNeedle);
-  if (uN > uH)
-  {
-    return DM_FALSE;
-  }
-  for (uI = 0u; (uI + uN) <= uH; uI++)
-  {
-    size_t uK = 0u;
-    for (uK = 0u; uK < uN; uK++)
-    {
-      if (bf_ascii_lower(pcHay[uI + uK]) != bf_ascii_lower(pcNeedle[uK]))
-      {
-        break;
-      }
-    }
-    if (uK == uN)
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
+  dm_free_tag(pvCtx);
 }
 
 static const char *bf_mcp__hist_find_proj_name(dm_in const bf_mcp_proj_name_ent_st *pastProjs,
@@ -405,19 +380,6 @@ static void bf_mcp__hist_append_attachments(dm_io int *piRc, dm_io char **ppcBuf
 
 /* ======================== 1. botflow_chat_history_discover ======================== */
 
-static void bf_mcp__hist_discover_free(dm_io bf_mcp_hist_discover_ctx_st *pstC)
-{
-  if (NULL == pstC)
-  {
-    return;
-  }
-  if (NULL != pstC->pastProjs)
-  {
-    dm_free_tag(pstC->pastProjs);
-  }
-  dm_free_tag(pstC);
-}
-
 static void bf_mcp__hist_append_members(dm_io int *piRc, dm_io char **ppcBuf, dm_io size_t *puLen,
                                         dm_io size_t *puCap,
                                         dm_in const bf_chat_ro_member_st *pastMem,
@@ -488,7 +450,7 @@ static void bf_mcp__on_hist_discover_done(dm_in int iRc,
     int iErr = (DM_OK != iRc) ? iRc : DM_FAILD;
     bf_mcp__reply_rpc_err(pstC->u64ConnID, bf_mcp__http_status_for_err(iErr), pstC->acRpcIDRaw,
                           iErr, bf_errno_name(iErr));
-    bf_mcp__hist_discover_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
     return;
   }
   (void)snprintf(acHead, sizeof(acHead),
@@ -553,7 +515,7 @@ static void bf_mcp__on_hist_discover_done(dm_in int iRc,
   else
     bf_mcp__reply_rpc_err(pstC->u64ConnID, 500, pstC->acRpcIDRaw, DM_ALLOC, "out of memory");
   dm_free_tag(pcBuf);
-  bf_mcp__hist_discover_free(pstC);
+  bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
 }
 
 static void bf_mcp__on_hist_discover_projs(dm_in int iRc,
@@ -584,7 +546,8 @@ static void bf_mcp__on_hist_discover_projs(dm_in int iRc,
         bf_str_copy(pstC->pastProjs[u32I].acName, sizeof(pstC->pastProjs[u32I].acName),
                     pstRes->pstItems[u32I].acName);
         if (('\0' != pstC->acQuery[0]) && (u32QCnt < BF_CHAT_RO_QUERY_PROJ_CAP) &&
-            (DM_TRUE == bf_mcp__hist_contains_ci(pstC->pastProjs[u32I].acName, pstC->acQuery)))
+            (('\0' == pstC->acQuery[0]) ||
+             (DM_TRUE == bf_contains_ci(pstC->pastProjs[u32I].acName, pstC->acQuery))))
         {
           ai64QueryProjs[u32QCnt++] = pstC->pastProjs[u32I].i64ProjID;
         }
@@ -609,7 +572,7 @@ static void bf_mcp__on_hist_discover_projs(dm_in int iRc,
   {
     bf_mcp__reply_rpc_err(pstC->u64ConnID, bf_mcp__http_status_for_err(iCallRc), pstC->acRpcIDRaw,
                           iCallRc, bf_errno_name(iCallRc));
-    bf_mcp__hist_discover_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
   }
 }
 
@@ -665,24 +628,11 @@ static void bf_mcp__tool_history_discover(dm_in const bf_mcp_call_ctx_st *pstCtx
   {
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
                           iRc, bf_errno_name(iRc));
-    bf_mcp__hist_discover_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
   }
 }
 
 /* ======================== 2. botflow_chat_history_read ======================== */
-
-static void bf_mcp__hist_read_free(dm_io bf_mcp_hist_read_ctx_st *pstC)
-{
-  if (NULL == pstC)
-  {
-    return;
-  }
-  if (NULL != pstC->pastProjs)
-  {
-    dm_free_tag(pstC->pastProjs);
-  }
-  dm_free_tag(pstC);
-}
 
 static bool_t bf_mcp__hist_parse_cursor(dm_in const char *pcCursor, dm_out bool_t *pbForwardOut,
                                         dm_out int64 *pi64SeqOut)
@@ -934,13 +884,13 @@ static void bf_mcp__on_hist_read_done(dm_in int iRc, dm_in const bf_chat_ro_read
                             : bf_errno_name(iErr);
     bf_mcp__reply_rpc_err(pstC->u64ConnID, bf_mcp__http_status_for_err(iErr), pstC->acRpcIDRaw,
                           iErr, pcMsg);
-    bf_mcp__hist_read_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
     return;
   }
   if (DM_TRUE == pstRes->bAmbiguous)
   {
     bf_mcp__hist_reply_ambiguous(pstC, pstRes);
-    bf_mcp__hist_read_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
     return;
   }
 
@@ -1012,7 +962,7 @@ static void bf_mcp__on_hist_read_done(dm_in int iRc, dm_in const bf_chat_ro_read
   else
     bf_mcp__reply_rpc_err(pstC->u64ConnID, 500, pstC->acRpcIDRaw, DM_ALLOC, "out of memory");
   dm_free_tag(pcBuf);
-  bf_mcp__hist_read_free(pstC);
+  bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
 }
 
 static void bf_mcp__on_hist_read_projs(dm_in int iRc, dm_in const bf_ws_proj_list_res_st *pstRes,
@@ -1057,7 +1007,7 @@ static void bf_mcp__on_hist_read_projs(dm_in int iRc, dm_in const bf_ws_proj_lis
   {
     bf_mcp__reply_rpc_err(pstC->u64ConnID, bf_mcp__http_status_for_err(iCallRc), pstC->acRpcIDRaw,
                           iCallRc, bf_errno_name(iCallRc));
-    bf_mcp__hist_read_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
   }
 }
 
@@ -1166,7 +1116,7 @@ static void bf_mcp__tool_history_read(dm_in const bf_mcp_call_ctx_st *pstCtx,
   bf_str_copy(pstC->acRpcIDRaw, sizeof(pstC->acRpcIDRaw), pstCtx->acRpcIDRaw);
   if (DM_FALSE == bf_mcp__hist_read_parse_args(pstCtx, pstRoot, pstC))
   {
-    bf_mcp__hist_read_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
     return;
   }
   iRc = bf_ws_proj_list(DM_TRUE, NULL, bf_mcp__on_hist_read_projs, pstC);
@@ -1174,7 +1124,7 @@ static void bf_mcp__tool_history_read(dm_in const bf_mcp_call_ctx_st *pstCtx,
   {
     bf_mcp__reply_rpc_err(pstCtx->u64ConnID, bf_mcp__http_status_for_err(iRc), pstCtx->acRpcIDRaw,
                           iRc, bf_errno_name(iRc));
-    bf_mcp__hist_read_free(pstC);
+    bf_mcp__hist_ctx_free(pstC, pstC->pastProjs);
   }
 }
 

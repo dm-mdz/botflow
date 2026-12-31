@@ -19,7 +19,6 @@
 #include <dm/json.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_gen.h"

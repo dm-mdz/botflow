@@ -1,2 +1,4 @@
 bf_add_unit_test(test_api_cli test_api_cli.c)
 target_link_libraries(test_api_cli PRIVATE dm_plug_full_static)
+bf_add_unit_test(test_bf755_cli_browser_cdp test_bf755_cli_browser_cdp.c)
+target_link_libraries(test_bf755_cli_browser_cdp PRIVATE dm_plug_full_static)

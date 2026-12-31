@@ -1,0 +1,18 @@
+upstream_repo=qmq_work/DM
+upstream_branch=trunk
+upstream_tag=v3.5.6-rc.1
+base_version=3.5.5
+commit_sha=a0c2fd39046443008d1abcd283960089e3093237
+public_tree_sha=267786738665936495d17ebcf4da3e31b5d98f5d
+core_dm_tree_sha=096cd73edf6fd0b76426ba3ad8c3ea627f215504
+ext_tree_sha=ab6590169760724377b2dba61553501e683c7af2
+ext_proto_http_tree_sha=3226d7fde99c093af3385000dd880e390d3dc7a7
+ext_proc_ext_tree_sha=e5ce0db33298fad3e62d67668f6398bb70851ae6
+plug_tree_sha=3fcdc63f71f4c48b4c9425329b1500b115f72ea5
+libuv_submodule_sha=e43e3d8a464ddb5ce2ac24f4db780db747691a7b
+mbedtls_submodule_sha=82e69999f91126589a28b70dd75b69fbcabe2711
+synced_paths=public/CMakeLists.txt,public/core/dm,public/core/mbedtls_user_config.h,public/core/mbedtls_win_lock.c,public/core/threading_alt.h,public/plug,public/ext
+sha256_manifest=697bc4be31f2856e8c15e580f5c3ec25c67433a6c6724fd3d05ce4f5a7bd0bef
+qa_review_ref=R1228-194933-POWERPC,R1228-194933-POWERPC-2,R1228-195458-POWERPC
+locked_policy=READ_ONLY_IN_DOWNSTREAM
+local_patch=DM v3.5.6-rc.1 + BF-1171 patch | public/ext/proc_ext/src/plat/posix/proc_plat.c:395-421 | reason=macOS proc_listchildpids() returns PID count not bytes (Director #86883 APPROVED_PUBLIC_PROC_EXT)

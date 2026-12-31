@@ -187,6 +187,7 @@ int bf_cluster_allowlist_revoke(dm_in const char *pcDeviceID)
     return DM_NOT_FOUND;
   }
   pstSlot->stEnt.iRevoked = BF_ALLOW_ST_REVOKED;
+  pstSlot->u32ActiveConns = 0u;
   dm_crypto_zero(pstSlot->stEnt.acSessionTokenHash, sizeof(pstSlot->stEnt.acSessionTokenHash));
   pstSlot->stEnt.i64UpdatedMs = bf__cluster_now_wall_ms();
   stCopy = pstSlot->stEnt;
@@ -345,12 +346,17 @@ int bf_cluster_session_token_issue(dm_in const char *pcDeviceIDOpt,
   return DM_OK;
 }
 
-bool_t bf_cluster_session_token_verify(dm_in const char *pcToken)
+bool_t bf_cluster_session_token_verify_dev(dm_in const char *pcToken, dm_out char *pcDevIdOutOpt,
+                                           dm_in size_t uDevIdCap)
 {
   char acCandHex[DM_SHA256_HEX_SIZE];
   uint32 u32I = 0u;
   bool_t bMatched = DM_FALSE;
 
+  if ((NULL != pcDevIdOutOpt) && (uDevIdCap > 0u))
+  {
+    pcDevIdOutOpt[0] = '\0';
+  }
   if ((DM_TRUE != g_stCluster.bInited) || (DM_TRUE != g_stCluster.bAllowLockInit) ||
       (NULL == pcToken) || ('\0' == pcToken[0]))
   {
@@ -369,11 +375,181 @@ bool_t bf_cluster_session_token_verify(dm_in const char *pcToken)
     if (DM_TRUE == dm_crypto_const_eq(pstE->acSessionTokenHash, acCandHex, BF__CL_TOK_HEX_LEN))
     {
       bMatched = DM_TRUE;
+      if ((NULL != pcDevIdOutOpt) && (uDevIdCap > 0u))
+      {
+        bf_str_copy(pcDevIdOutOpt, uDevIdCap, pstE->acDeviceID);
+      }
     }
   }
   dm_mutex_unlock(&g_stCluster.stAllowLock);
   dm_crypto_zero(acCandHex, sizeof(acCandHex));
   return bMatched;
+}
+
+bool_t bf_cluster_session_token_verify(dm_in const char *pcToken)
+{
+  return bf_cluster_session_token_verify_dev(pcToken, NULL, 0u);
+}
+
+void bf_cluster_mobile_session_set(dm_in const char *pcDeviceID, dm_in bool_t bConnected)
+{
+  bf__cluster_allow_slot_st *pstSlot = NULL;
+  int64 i64Now = 0;
+
+  if ((DM_TRUE != g_stCluster.bInited) || (DM_TRUE != g_stCluster.bAllowLockInit) ||
+      (NULL == pcDeviceID) || ('\0' == pcDeviceID[0]))
+  {
+    return;
+  }
+  i64Now = bf__cluster_now_wall_ms();
+  dm_mutex_lock(&g_stCluster.stAllowLock);
+  pstSlot = bf__cluster_find_allow(pcDeviceID);
+  if (NULL != pstSlot)
+  {
+    if (DM_TRUE == bConnected)
+    {
+      pstSlot->u32ActiveConns++;
+    }
+    else if (pstSlot->u32ActiveConns > 0u)
+    {
+      pstSlot->u32ActiveConns--;
+    }
+    pstSlot->i64LastActiveMs = i64Now;
+  }
+  dm_mutex_unlock(&g_stCluster.stAllowLock);
+}
+
+static bool_t cl_tok__str_has_ci(dm_in const char *pcHay, dm_in const char *pcNeedle)
+{
+  size_t uH = 0u;
+  size_t uN = 0u;
+  size_t uI = 0u;
+
+  if ((NULL == pcHay) || (NULL == pcNeedle) || ('\0' == pcNeedle[0]))
+  {
+    return DM_FALSE;
+  }
+  uH = strlen(pcHay);
+  uN = strlen(pcNeedle);
+  if (uN > uH)
+  {
+    return DM_FALSE;
+  }
+  for (uI = 0u; uI <= (uH - uN); uI++)
+  {
+    size_t uJ = 0u;
+    bool_t bMatch = DM_TRUE;
+    for (uJ = 0u; uJ < uN; uJ++)
+    {
+      char cA = pcHay[uI + uJ];
+      char cB = pcNeedle[uJ];
+      if ((cA >= 'A') && (cA <= 'Z'))
+      {
+        cA = (char)(cA + ('a' - 'A'));
+      }
+      if ((cB >= 'A') && (cB <= 'Z'))
+      {
+        cB = (char)(cB + ('a' - 'A'));
+      }
+      if (cA != cB)
+      {
+        bMatch = DM_FALSE;
+        break;
+      }
+    }
+    if (DM_TRUE == bMatch)
+    {
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
+}
+
+static void cl_tok__infer_os_ff(dm_in const char *pcDevID, dm_in const char *pcName,
+                                dm_out char *pcOsOut, dm_in size_t uOsCap, dm_out char *pcFfOut,
+                                dm_in size_t uFfCap)
+{
+  const char *pcOs = "mobile";
+  const char *pcFf = "phone";
+
+  if ((DM_TRUE == cl_tok__str_has_ci(pcDevID, "ipad")) ||
+      (DM_TRUE == cl_tok__str_has_ci(pcName, "ipad")))
+  {
+    pcOs = "ios";
+    pcFf = "tablet";
+  }
+  else if ((DM_TRUE == cl_tok__str_has_ci(pcDevID, "iphone")) ||
+           (DM_TRUE == cl_tok__str_has_ci(pcName, "iphone")) ||
+           (DM_TRUE == cl_tok__str_has_ci(pcDevID, "ios")))
+  {
+    pcOs = "ios";
+    pcFf = "phone";
+  }
+  else if ((DM_TRUE == cl_tok__str_has_ci(pcDevID, "android")) ||
+           (DM_TRUE == cl_tok__str_has_ci(pcName, "android")))
+  {
+    pcOs = "android";
+    pcFf = (DM_TRUE == cl_tok__str_has_ci(pcName, "pad") ||
+            DM_TRUE == cl_tok__str_has_ci(pcDevID, "tablet"))
+               ? "tablet"
+               : "phone";
+  }
+  else if ((DM_TRUE == cl_tok__str_has_ci(pcDevID, "harmony")) ||
+           (DM_TRUE == cl_tok__str_has_ci(pcDevID, "ohos")))
+  {
+    pcOs = "harmonyos";
+    pcFf = "phone";
+  }
+  bf_str_copy(pcOsOut, uOsCap, pcOs);
+  bf_str_copy(pcFfOut, uFfCap, pcFf);
+}
+
+void bf__cluster_append_allow_controls_view(dm_out bf_bot_managed_dev_view_st *pastOut,
+                                            dm_in uint32 u32MaxOut, dm_io uint32 *pu32Cnt,
+                                            dm_io uint32 *pu32Filled)
+{
+  uint32 u32I = 0u;
+
+  if ((DM_TRUE != g_stCluster.bInited) || (DM_TRUE != g_stCluster.bAllowLockInit) ||
+      (NULL == pu32Cnt) || (NULL == pu32Filled))
+  {
+    return;
+  }
+  dm_mutex_lock(&g_stCluster.stAllowLock);
+  for (u32I = 0u; u32I < BF_CLUSTER_ALLOW_MAX; u32I++)
+  {
+    const bf__cluster_allow_slot_st *pstSlot = &g_stCluster.astAllow[u32I];
+    const bf_cluster_allow_ent_st *pstE = &pstSlot->stEnt;
+    if ((DM_TRUE != pstSlot->bUsed) || (BF_ALLOW_ST_ACTIVE != pstE->iRevoked) ||
+        (BF_ROLE_TIER_CONTROL_ONLY != pstE->u32RoleTier) || ('\0' == pstE->acDeviceID[0]))
+    {
+      continue;
+    }
+    if (NULL != bf__cluster_find_node(pstE->acDeviceID))
+    {
+      continue;
+    }
+    if ((NULL != pastOut) && (*pu32Cnt < u32MaxOut))
+    {
+      bf_bot_managed_dev_view_st *pstV = &pastOut[*pu32Cnt];
+      memset(pstV, 0, sizeof(*pstV));
+      bf_str_copy(pstV->acDeviceID, sizeof(pstV->acDeviceID), pstE->acDeviceID);
+      bf_str_copy(pstV->acName, sizeof(pstV->acName),
+                  ('\0' != pstE->acDeviceName[0]) ? pstE->acDeviceName : pstE->acDeviceID);
+      cl_tok__infer_os_ff(pstE->acDeviceID, pstE->acDeviceName, pstV->acOs, sizeof(pstV->acOs),
+                          pstV->acFormFactor, sizeof(pstV->acFormFactor));
+      pstV->u32RoleTier = BF_ROLE_TIER_CONTROL_ONLY;
+      pstV->bOnline = (pstSlot->u32ActiveConns > 0u) ? DM_TRUE : DM_FALSE;
+      pstV->bCanRunBot = DM_FALSE;
+      pstV->bVendorReady = DM_FALSE;
+      pstV->bIsLocal = DM_FALSE;
+      pstV->bIsPrimary = DM_FALSE;
+      pstV->eBotCap = BF_BOT_DEV_CONTROL_ONLY;
+      (*pu32Filled)++;
+    }
+    (*pu32Cnt)++;
+  }
+  dm_mutex_unlock(&g_stCluster.stAllowLock);
 }
 
 int bf_cluster_session_token_revoke_by_token(dm_in const char *pcToken)
@@ -402,6 +578,7 @@ int bf_cluster_session_token_revoke_by_token(dm_in const char *pcToken)
     if (DM_TRUE == dm_crypto_const_eq(pstE->acSessionTokenHash, acCandHex, BF__CL_TOK_HEX_LEN))
     {
       pstE->iRevoked = BF_ALLOW_ST_REVOKED;
+      g_stCluster.astAllow[u32I].u32ActiveConns = 0u;
       dm_crypto_zero(pstE->acSessionTokenHash, sizeof(pstE->acSessionTokenHash));
       pstE->i64UpdatedMs = bf__cluster_now_wall_ms();
       stCopy = *pstE;
@@ -441,6 +618,7 @@ void bf__cluster_token_revoke_all(void)
       continue;
     }
     pstE->iRevoked = BF_ALLOW_ST_REVOKED;
+    g_stCluster.astAllow[u32I].u32ActiveConns = 0u;
     dm_crypto_zero(pstE->acSessionTokenHash, sizeof(pstE->acSessionTokenHash));
     pstE->i64UpdatedMs = i64Now;
     astRevoked[u32Cnt++] = *pstE;

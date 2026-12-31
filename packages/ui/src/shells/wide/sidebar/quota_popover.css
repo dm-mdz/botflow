@@ -1,0 +1,141 @@
+/* Wide QuotaPopover shell chrome ONLY; shared .bf-qp-* / .bf-qb-* rules live in components/common/quota_panel_shared.css */
+.bf-pop {
+  position: fixed;
+  left: calc(54px + var(--space-1, 4px) + max(env(safe-area-inset-left, 0px), var(--bf-safe-left, 0px)));
+  bottom: calc(54px + max(env(safe-area-inset-bottom, 0px), var(--bf-safe-bottom, 0px)));
+  width: 268px;
+  max-width: calc(100vw - 16px);
+  box-sizing: border-box;
+  z-index: var(--z-popover);
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-strong);
+  border-radius: 12px;
+  box-shadow: var(--shadow-float);
+  padding: 10px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+.bf-pop-head,
+.bf-pop-right,
+.bf-pop-foot {
+  display: flex;
+  align-items: center;
+}
+.bf-pop-head,
+.bf-pop-foot {
+  justify-content: space-between;
+}
+.bf-pop-head {
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.bf-pop-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.bf-pop-right {
+  gap: 6px;
+}
+.bf-pop-syncing {
+  font-size: 0.66rem;
+  font-weight: 500;
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+.bf-pop-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.bf-pop-ref:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+.bf-pop-ref:disabled {
+  cursor: wait;
+}
+.bf-pop-ref.is-refreshing {
+  background: var(--color-accent-subtle);
+  color: var(--color-accent);
+}
+.bf-pop-ref-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: center;
+}
+.bf-pop-ref-ico.is-spinning {
+  animation: bf-qp-spin 0.72s linear infinite;
+}
+.bf-qp-refresh-feedback {
+  margin-top: 6px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-subtle);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-secondary);
+  font-size: 0.7rem;
+  line-height: 1.38;
+}
+.bf-qp-refresh-feedback.is-warn {
+  background: var(--color-warning-subtle);
+  border-color: var(--color-warning);
+  color: var(--color-warning);
+}
+.bf-qp-refresh-feedback.is-ok {
+  color: var(--color-text-primary);
+}
+.bf-pop-empty {
+  padding: 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.73rem;
+  color: var(--color-text-muted);
+}
+.bf-pop-empty p {
+  margin: 0;
+  line-height: 1.45;
+}
+.bf-cfg-btn {
+  align-self: flex-start;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-primary);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.bf-pop-foot {
+  border-top: 1px solid var(--color-border-subtle);
+  padding-top: 6px;
+  margin-top: 2px;
+  gap: 8px;
+}
+.bf-link-btn {
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.bf-link-btn:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-accent);
+}

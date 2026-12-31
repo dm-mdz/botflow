@@ -9,6 +9,8 @@
 
 #include "api/agent_acp/bf_api_acp.h"
 #include "api/agent_acp/bf_api_acp_priv.h"
+#include "api/local_rpc/bf_api_local_rpc.h"
+#include "api/local_rpc/bf_rpc_gen.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/chat/bf_biz_chat_priv.h"
 #include "biz/workspace/bf_biz_workspace.h"
@@ -21,8 +23,8 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -915,10 +917,128 @@ static int test_bf690_tc06_dispatch_evicts_speculative_async_turn0(dm_io dfx_cap
   return 0;
 }
 
+typedef struct rpc5910_wait
+{
+  int iPending;
+  int iRc;
+  char acJson[2048];
+} rpc5910_wait_st;
+
+static void on_rpc5910_done(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                            dm_io void *pvUser)
+{
+  rpc5910_wait_st *pstW = (rpc5910_wait_st *)pvUser;
+  pstW->iRc = iRc;
+  pstW->acJson[0] = '\0';
+  if ((NULL != pcJson) && (uLen > 0u))
+  {
+    size_t uCp = (uLen < (sizeof(pstW->acJson) - 1u)) ? uLen : (sizeof(pstW->acJson) - 1u);
+    memcpy(pstW->acJson, pcJson, uCp);
+    pstW->acJson[uCp] = '\0';
+  }
+  pstW->iPending = 0;
+}
+
+static int call_5910_mobile(dm_in const char *pcReqJson, dm_out rpc5910_wait_st *pstW)
+{
+  memset(pstW, 0, sizeof(*pstW));
+  pstW->iPending = 1;
+  if (DM_OK != bf_api_local_rpc_dispatch_async(DM_ROLE_MOBILE, 0u, BF_RPC_CHAT_MSG_SEND, pcReqJson,
+                                               strlen(pcReqJson), on_rpc5910_done, pstW))
+  {
+    return DM_INVALID;
+  }
+  pump_until(&pstW->iPending, 2000u);
+  return pstW->iRc;
+}
+
+/* V-T4-BE-11: T4-ISS-08 Mobile 5910 interrupt parity on local-busy & remote-busy cross-conv bot */
+static int test_v_t4_be_11_mobile_interrupt_parity(dm_in const char *pcDir)
+{
+  bf_api_local_rpc_opt_st stRpcOpt;
+  bf_chat_msg_send_out_st stBotOut;
+  bf_push_presence_set_st stStart = {.i64BotID = 10, .eState = BF_BOT_ST_STARTING};
+  bf_push_presence_set_st stBusy = {.i64BotID = 10, .eState = BF_BOT_ST_STREAMING};
+  bf_push_presence_set_st stIdle = {.i64BotID = 10, .eState = BF_BOT_ST_IDLE};
+  rpc5910_wait_st stW;
+
+  memset(&stRpcOpt, 0, sizeof(stRpcOpt));
+  stRpcOpt.pcDataDir = pcDir;
+  stRpcOpt.pcLocalDeviceID = "dev-local";
+  ASSERT_EQ(bf_api_local_rpc_init(&stRpcOpt), DM_OK);
+
+  /* Case A: Local-busy cross-conv (bot 10 running conv=101; Mobile sends to conv=100) */
+  bf_chat_mailbox_reset();
+  ASSERT_EQ(exec_sql_sync("DELETE FROM chat_turn WHERE bot_id=10; DELETE FROM chat_msg WHERE "
+                          "conv_id IN (100,101);"),
+            DM_OK);
+  memset(&g_stCap, 0, sizeof(g_stCap));
+  ASSERT_EQ(send_msg_sync(101, "bot", 11, "local busy conv101", &stBotOut), DM_OK);
+  ASSERT_TRUE(stBotOut.i64TurnID > 0);
+
+  ASSERT_EQ(call_5910_mobile("{\"conv_id\":100,\"sender_type\":\"human\",\"body_text\":\"auto Q\","
+                             "\"delivery_mode\":\"auto\"}",
+                             &stW),
+            DM_OK);
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"effective_queue_state\":\"QUEUED\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"actual_delivery_mode\":\"queued\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"can_withdraw\":true"));
+
+  memset(&g_stCap, 0, sizeof(g_stCap));
+  ASSERT_EQ(call_5910_mobile(
+                "{\"conv_id\":100,\"sender_type\":\"human\",\"body_text\":\"local interrupt\","
+                "\"delivery_mode\":\"interrupt\"}",
+                &stW),
+            DM_OK);
+  ASSERT_EQ(g_stCap.u32InterruptCnt, 1u);
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"effective_queue_state\":\"DISPATCHED\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"actual_delivery_mode\":\"interrupted\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"can_withdraw\":false"));
+
+  ASSERT_EQ(finish_turn_sync(stBotOut.i64TurnID, 101, 10, "aborted"), DM_OK);
+  bf_chat_mailbox_reset();
+
+  /* Case B: Remote-busy cross-conv (mailbox remote BUSY, 0 local chat_turn -> i64ActiveTurnID<=0)
+   */
+  ASSERT_EQ(exec_sql_sync("DELETE FROM chat_turn WHERE bot_id=10; DELETE FROM chat_msg WHERE "
+                          "conv_id IN (100,101);"),
+            DM_OK);
+  ASSERT_EQ(push_presence_set(&stStart), DM_OK);
+  ASSERT_EQ(push_presence_set(&stBusy), DM_OK);
+  bf_chat_mailbox_mark_active(10, "bot-10", 0, "trn-remote", 101, "dev-remote");
+  ASSERT_EQ(
+      call_5910_mobile("{\"conv_id\":100,\"sender_type\":\"human\",\"body_text\":\"remote auto Q\","
+                       "\"delivery_mode\":\"auto\"}",
+                       &stW),
+      DM_OK);
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"effective_queue_state\":\"QUEUED\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"actual_delivery_mode\":\"queued\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"can_withdraw\":true"));
+
+  memset(&g_stCap, 0, sizeof(g_stCap));
+  ASSERT_EQ(call_5910_mobile(
+                "{\"conv_id\":100,\"sender_type\":\"human\",\"body_text\":\"remote interrupt\","
+                "\"delivery_mode\":\"interrupt\"}",
+                &stW),
+            DM_OK);
+  ASSERT_EQ(g_stCap.u32InterruptCnt, 1u);
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"effective_queue_state\":\"DISPATCHED\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"actual_delivery_mode\":\"interrupted\""));
+  ASSERT_TRUE(NULL != strstr(stW.acJson, "\"can_withdraw\":false"));
+
+  ASSERT_EQ(push_presence_set(&stIdle), DM_OK);
+  bf_chat_mailbox_reset();
+  bf_api_local_rpc_fini();
+  pump_ms(20u);
+  printf(
+      "  [PASS] V-T4-BE-11 Mobile 5910 interrupt parity (local-busy & remote-busy cross-conv)\n");
+  return 0;
+}
+
 int main(void)
 {
-  char acDir[256];
-  char acDb[320];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   char acOrigPath[1536];
   char acSeed[2048];
   bf_biz_workspace_hooks_st stWs;
@@ -932,9 +1052,7 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf676_test_%d", (int)getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf676", acDir, sizeof(acDir)), DM_OK);
   ASSERT_EQ(install_mock_codex_cli(acDir, acOrigPath, sizeof(acOrigPath)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/chat.db", acDir);
 
@@ -996,6 +1114,7 @@ int main(void)
   ASSERT_EQ(test_bf676_tc04_cross_conv_dm_human_priority(), 0);
   ASSERT_EQ(test_bf690_tc05_cancel_settled_no_zombie_async_busy(&stDfx), 0);
   ASSERT_EQ(test_bf690_tc06_dispatch_evicts_speculative_async_turn0(&stDfx), 0);
+  ASSERT_EQ(test_v_t4_be_11_mobile_interrupt_parity(acDir), 0);
 
   bf_dfx_log_set_sink(NULL, NULL);
   bf_api_acp_fini();
@@ -1017,6 +1136,6 @@ int main(void)
   if (0u != uLeaked)
     dm_mem_dump();
   ASSERT_EQ(uLeaked, 0u);
-  printf("ALL BF-676/BF-690 L1 TESTS PASSED (6/6 TCs, leaked=0B)\n");
+  printf("ALL BF-676/BF-690/T4-ISS-08 L1 TESTS PASSED (7/7 TCs, leaked=0B)\n");
   return 0;
 }

@@ -2,6 +2,7 @@
 #define DM_LOG_MOD "biz.chat.turn"
 #include "bf_biz_chat_priv.h"
 #include "bf_biz_chat_stream_msg.h"
+#include "biz/cluster/bf_biz_cluster.h"
 #include "svc/push/bf_svc_push.h"
 #include <dm/json.h>
 #include "common/bf_dfx_log.h"
@@ -34,11 +35,14 @@ typedef struct turn_finish_job
   int64 i64SysNoticeMsgID;
   int64 i64PostQueuedConvID;
   int64 i64PostUnreadConvID;
+  bool_t bHasErrRetry;
+  bf_chat_wake_err_retry_req_st stErrRetry;
   int64 i64DeletedStreamMsgID;
   char acCardJson[512];
   char acReplyUid[BF_CHAT_UID_CAP];
   char acTurnUid[128];
   bool_t bPreserveActive;
+  bool_t bAlreadyTerminal;
   bf_chat_id_cb pfDone;
   void *pvUser;
 } turn_finish_job_st;
@@ -170,6 +174,46 @@ static int bf_chat__turn_finish_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
   }
   bf_chat__parse_fed_range(acFedJson, &i64FirstID, &i64LastID, &u32FedCnt);
 
+  /* BF-845 Matrix:152: 持久化 SQLite 终态守卫（先原子条件更新，已终态直接短路防重复收口/续派） */
+  pstJ->i64FinishedAtMs = i64Now;
+  if (DM_OK == iRc)
+  {
+    char acErrMsg[512];
+    size_t uErrLen = 0u;
+    memset(acErrMsg, 0, sizeof(acErrMsg));
+    if ((0 == strcmp(pstJ->acStatus, "error")) && (NULL != pstJ->pcReplyText) &&
+        ('\0' != pstJ->pcReplyText[0]))
+    {
+      uErrLen = bf_chat__utf8_safe_len(pstJ->pcReplyText, strlen(pstJ->pcReplyText),
+                                       sizeof(acErrMsg) - 1u);
+      memcpy(acErrMsg, pstJ->pcReplyText, uErrLen);
+      acErrMsg[uErrLen] = '\0';
+    }
+    iRc = dm_db_prep(
+        pstDb,
+        "UPDATE chat_turn SET status=?1, usage_json=?2, finished_ms=?3, "
+        "error_msg=CASE WHEN ?1='error' THEN ?4 ELSE error_msg END "
+        "WHERE id=?5 AND status NOT IN ('done','error','aborted','cancelled','interrupted');",
+        &pstStmt);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_text(pstStmt, 1, pstJ->acStatus, -1);
+      (void)dm_db_bind_text(pstStmt, 2, pstJ->pcUsageJson, -1);
+      (void)dm_db_bind_int64(pstStmt, 3, i64Now);
+      (void)dm_db_bind_text(pstStmt, 4, acErrMsg, -1);
+      (void)dm_db_bind_int64(pstStmt, 5, pstJ->i64TurnID);
+      iRc = dm_db_step(pstStmt);
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+    if ((DM_OK == iRc) && (0 == dm_db_changes(pstDb)))
+    {
+      pstJ->bAlreadyTerminal = DM_TRUE;
+      iRc = dm_db_commit(pstDb);
+      return iRc;
+    }
+  }
+
   if ((DM_OK == iRc) &&
       (DM_TRUE ==
        bf_chat__stream_has_payload(pstJ->pcReplyText, pstJ->pcThinkingText, pstJ->pcBlocksJson)))
@@ -182,22 +226,16 @@ static int bf_chat__turn_finish_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
     bf_chat__db_delete_turn_streaming_msg(pstDb, pstJ->i64TurnID, &pstJ->i64DeletedStreamMsgID);
   }
 
-  pstJ->i64FinishedAtMs = i64Now;
-  if (DM_OK == iRc)
+  if ((DM_OK == iRc) && (pstJ->i64ReplyMsgID > 0))
   {
-    iRc = dm_db_prep(pstDb,
-                     "UPDATE chat_turn SET status=?1, reply_msg_id=?2, usage_json=?3, "
-                     "finished_ms=?4 WHERE id=?5;",
-                     &pstStmt);
+    iRc = dm_db_prep(pstDb, "UPDATE chat_turn SET reply_msg_id=?1 WHERE id=?2;", &pstStmt);
     if (DM_OK == iRc)
     {
-      (void)dm_db_bind_text(pstStmt, 1, pstJ->acStatus, -1);
-      (void)dm_db_bind_int64(pstStmt, 2, pstJ->i64ReplyMsgID);
-      (void)dm_db_bind_text(pstStmt, 3, pstJ->pcUsageJson, -1);
-      (void)dm_db_bind_int64(pstStmt, 4, i64Now);
-      (void)dm_db_bind_int64(pstStmt, 5, pstJ->i64TurnID);
+      (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64ReplyMsgID);
+      (void)dm_db_bind_int64(pstStmt, 2, pstJ->i64TurnID);
       iRc = dm_db_step(pstStmt);
       dm_db_finalize(pstStmt);
+      pstStmt = NULL;
     }
   }
 
@@ -210,7 +248,24 @@ static int bf_chat__turn_finish_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
         &pstJ->u32WakeCnt, &pstJ->i64SysNoticeMsgID);
   }
   else if ((DM_OK == iRc) && (DM_FALSE == pstJ->bPreserveActive) &&
-           (0 != strcmp(pstJ->acStatus, "done")) && (pstJ->i64BotID > 0))
+           (0 == strcmp(pstJ->acStatus, "error")) && (pstJ->i64BotID > 0))
+  {
+    int64 i64HConv = 0;
+    if ((DM_TRUE ==
+         bf_chat__db_find_dm_human_queued_conv(pstDb, pstJ->i64BotID, &i64HConv, NULL)) &&
+        (i64HConv != pstJ->i64ConvID))
+    {
+      pstJ->i64PostQueuedConvID = i64HConv;
+    }
+    else if (DM_TRUE == bf_chat__is_transient_turn_error(pstJ->pcReplyText))
+    {
+      pstJ->bHasErrRetry = bf_chat__wake_err_find_pending_db(pstDb, pstJ->i64BotID, pstJ->i64ConvID,
+                                                             i64Now, &pstJ->stErrRetry);
+    }
+  }
+  else if ((DM_OK == iRc) && (DM_FALSE == pstJ->bPreserveActive) &&
+           (0 != strcmp(pstJ->acStatus, "done")) && (0 != strcmp(pstJ->acStatus, "error")) &&
+           (pstJ->i64BotID > 0))
   {
     (void)bf_chat__db_find_bot_queued_conv_for_bot(pstDb, pstJ->i64BotID, &pstJ->stSnap,
                                                    pstJ->i64ConvID, DM_FALSE,
@@ -241,6 +296,7 @@ static void bf_chat__turn_finish_emit_msg_push(dm_in const turn_finish_job_st *p
   stMeta.i64ReplySeq = pstJ->i64ReplySeq;
   stMeta.i64BotID = pstJ->i64BotID;
   stMeta.i64ReplyToMsgID = pstJ->i64ReplyToMsgID;
+  stMeta.i64ReplacedMsgID = pstJ->i64DeletedStreamMsgID;
   stMeta.i64TurnID = pstJ->i64TurnID;
   stMeta.pcTurnUid = pstJ->acTurnUid;
   stMeta.i64CreatedMs = pstJ->i64ReplyCreatedMs;
@@ -288,10 +344,83 @@ static void bf_chat__turn_finish_emit_metric(dm_in const turn_finish_job_st *pst
   (void)bf_chat_on_usage(&stFinEv, NULL);
 }
 
+typedef struct turn_finish_idle_cont
+{
+  int64 i64ConvID;
+  int64 i64BotID;
+  char acStatus[16];
+  int64 i64PostQueuedConvID;
+  int64 i64PostUnreadConvID;
+  bool_t bHasErrRetry;
+  bf_chat_wake_err_retry_req_st stErrRetry;
+  bf_chat_wake_target_st astWakes[BF_CHAT_TURN_WAKE_MAX];
+  uint32 u32WakeCnt;
+} turn_finish_idle_cont_st;
+
+static void bf_chat__turn_finish_post_idle_dispatch(dm_in const turn_finish_idle_cont_st *pstC,
+                                                    dm_in bool_t bSwitchedAndWoke)
+{
+  uint32 u32W = 0u;
+  bool_t bIsError = (0 == strcmp(pstC->acStatus, "error")) ? DM_TRUE : DM_FALSE;
+
+  if ((DM_FALSE == bSwitchedAndWoke) && (pstC->i64BotID > 0) &&
+      (0 == bf_chat_mailbox_preempt_conv(pstC->i64BotID)))
+  {
+    if (DM_TRUE == bIsError)
+    {
+      if (pstC->i64PostQueuedConvID > 0)
+      {
+        (void)bf_chat_dispatch_queued(pstC->i64PostQueuedConvID, pstC->i64BotID,
+                                      "error_dm_human_drain", NULL, NULL);
+      }
+      else if (DM_TRUE == pstC->bHasErrRetry)
+      {
+        bf_chat__wake_err_retry_arm(&pstC->stErrRetry);
+      }
+    }
+    else if (0 == strcmp(pstC->acStatus, "done"))
+    {
+      bf_chat__wake_err_retry_reset_bot(pstC->i64BotID);
+      (void)bf_chat_dispatch_queued(pstC->i64ConvID, pstC->i64BotID, "turn_finish", NULL, NULL);
+    }
+    else if (pstC->i64PostQueuedConvID > 0)
+    {
+      (void)bf_chat_dispatch_queued(pstC->i64PostQueuedConvID, pstC->i64BotID,
+                                    "turn_non_done_drain", NULL, NULL);
+    }
+    else if (pstC->i64PostUnreadConvID > 0)
+    {
+      (void)bf_chat_wake_dispatch_queued(pstC->i64PostUnreadConvID, pstC->i64BotID, NULL, NULL);
+    }
+  }
+  for (u32W = 0u; u32W < pstC->u32WakeCnt; u32W++)
+  {
+    (void)bf_chat_wake_dispatch_queued(pstC->astWakes[u32W].i64ConvID,
+                                       pstC->astWakes[u32W].i64BotID, NULL, NULL);
+  }
+}
+
+static void bf_chat__turn_finish_after_idle_cb(dm_in int iRc, dm_in bool_t bSwitchedAndWoke,
+                                               dm_io void *pvUser)
+{
+  turn_finish_idle_cont_st *pstC = (turn_finish_idle_cont_st *)pvUser;
+
+  (void)iRc;
+  if (NULL == pstC)
+  {
+    return;
+  }
+  if (DM_TRUE == g_stBfChatMgr.bInited)
+  {
+    bf_chat__turn_finish_post_idle_dispatch(pstC, bSwitchedAndWoke);
+  }
+  dm_free_tag(pstC);
+}
+
 static void bf_chat__turn_finish_post_idle(dm_in const turn_finish_job_st *pstJ, dm_in int64 i64Now)
 {
   bf_push_presence_set_st stIdle;
-  uint32 u32W = 0u;
+  turn_finish_idle_cont_st *pstCont = NULL;
 
   memset(&stIdle, 0, sizeof(stIdle));
   stIdle.i64BotID = pstJ->i64BotID;
@@ -311,8 +440,9 @@ static void bf_chat__turn_finish_post_idle(dm_in const turn_finish_job_st *pstJ,
   {
     bf_push_presence_st stCurPres;
     const char *pcErrSummary = NULL;
+    memset(&stCurPres, 0, sizeof(stCurPres));
     bf_chat__timeline_extract_err(pstJ->acStatus, pstJ->pcReplyText, NULL, &pcErrSummary);
-    if ((DM_OK == push_presence_get(pstJ->i64BotID, &stCurPres)) &&
+    if ((DM_OK != push_presence_get(pstJ->i64BotID, &stCurPres)) ||
         (BF_BOT_ST_IDLE != stCurPres.eState))
     {
       stIdle.eState = BF_BOT_ST_ERROR;
@@ -323,31 +453,63 @@ static void bf_chat__turn_finish_post_idle(dm_in const turn_finish_job_st *pstJ,
       (void)push_presence_set(&stIdle);
     }
   }
-  if ((pstJ->i64BotID > 0) && (0 == bf_chat_mailbox_preempt_conv(pstJ->i64BotID)))
+  pstCont = (turn_finish_idle_cont_st *)dm_calloc_tag(1u, sizeof(*pstCont), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstCont)
   {
-    if (0 == strcmp(pstJ->acStatus, "done"))
-    {
-      (void)bf_chat_dispatch_queued(pstJ->i64ConvID, pstJ->i64BotID, "turn_finish", NULL, NULL);
-    }
-    else if (pstJ->i64PostQueuedConvID > 0)
-    {
-      (void)bf_chat_dispatch_queued(pstJ->i64PostQueuedConvID, pstJ->i64BotID,
-                                    "turn_non_done_drain", NULL, NULL);
-    }
-    else if (pstJ->i64PostUnreadConvID > 0)
-    {
-      (void)bf_chat_wake_dispatch_queued(pstJ->i64PostUnreadConvID, pstJ->i64BotID, NULL, NULL);
-    }
+    turn_finish_idle_cont_st stFall;
+    memset(&stFall, 0, sizeof(stFall));
+    stFall.i64ConvID = pstJ->i64ConvID;
+    stFall.i64BotID = pstJ->i64BotID;
+    bf_chat__copy_str(stFall.acStatus, sizeof(stFall.acStatus), pstJ->acStatus);
+    stFall.i64PostQueuedConvID = pstJ->i64PostQueuedConvID;
+    stFall.i64PostUnreadConvID = pstJ->i64PostUnreadConvID;
+    stFall.bHasErrRetry = pstJ->bHasErrRetry;
+    stFall.stErrRetry = pstJ->stErrRetry;
+    stFall.u32WakeCnt = pstJ->u32WakeCnt;
+    if (pstJ->u32WakeCnt > 0u)
+      memcpy(stFall.astWakes, pstJ->astWakes, sizeof(stFall.astWakes[0]) * pstJ->u32WakeCnt);
+    bf_chat__turn_finish_post_idle_dispatch(&stFall, DM_FALSE);
+    return;
   }
-  for (u32W = 0u; u32W < pstJ->u32WakeCnt; u32W++)
-    (void)bf_chat_wake_dispatch_queued(pstJ->astWakes[u32W].i64ConvID,
-                                       pstJ->astWakes[u32W].i64BotID, NULL, NULL);
+  pstCont->i64ConvID = pstJ->i64ConvID;
+  pstCont->i64BotID = pstJ->i64BotID;
+  bf_chat__copy_str(pstCont->acStatus, sizeof(pstCont->acStatus), pstJ->acStatus);
+  pstCont->i64PostQueuedConvID = pstJ->i64PostQueuedConvID;
+  pstCont->i64PostUnreadConvID = pstJ->i64PostUnreadConvID;
+  pstCont->bHasErrRetry = pstJ->bHasErrRetry;
+  pstCont->stErrRetry = pstJ->stErrRetry;
+  pstCont->u32WakeCnt = pstJ->u32WakeCnt;
+  if (pstJ->u32WakeCnt > 0u)
+  {
+    memcpy(pstCont->astWakes, pstJ->astWakes, sizeof(pstCont->astWakes[0]) * pstJ->u32WakeCnt);
+  }
+  if (pstJ->i64BotID > 0)
+  {
+    bool_t bAllowAutoDispatch = (0 != strcmp(pstJ->acStatus, "error")) ? DM_TRUE : DM_FALSE;
+    if (DM_OK != bf_cluster_on_bot_turn_idle_async(pstJ->i64BotID, bAllowAutoDispatch,
+                                                   bf_chat__turn_finish_after_idle_cb, pstCont))
+    {
+      bf_chat__turn_finish_post_idle_dispatch(pstCont, DM_FALSE);
+      dm_free_tag(pstCont);
+    }
+    return;
+  }
+  bf_chat__turn_finish_post_idle_dispatch(pstCont, DM_FALSE);
+  dm_free_tag(pstCont);
 }
 
 static void bf_chat__turn_finish_done(dm_in int iRc, dm_io void *pvUser)
 {
   turn_finish_job_st *pstJ = (turn_finish_job_st *)pvUser;
-  if (DM_OK == iRc)
+  if ((DM_OK == iRc) && (DM_TRUE == pstJ->bAlreadyTerminal))
+  {
+    BF_DFX_INFO((&(bf_dfx_ctx_st){.pcOp = "TURN_FINISH_ALREADY_TERMINAL",
+                                  .i64ConvID = pstJ->i64ConvID,
+                                  .i64BotID = pstJ->i64BotID,
+                                  .i64TurnID = pstJ->i64TurnID}),
+                "ignored_status=%s", pstJ->acStatus);
+  }
+  else if (DM_OK == iRc)
   {
     int64 i64Now = bf_now_utc_ms();
     int64 i64Elapsed = ((pstJ->i64StartedMs > 0) && (i64Now >= pstJ->i64StartedMs))
@@ -384,8 +546,9 @@ static void bf_chat__turn_finish_done(dm_in int iRc, dm_io void *pvUser)
                                        stU.i64OutElapsed);
       bf_chat__timeline_emit_turn_finish_stream(
           pstJ->i64ConvID, pstJ->i64BotID, pstJ->i64TurnID, pstJ->acTurnUid, pstJ->i64ReplyMsgID,
-          pstJ->i64ReplySeq, (pstJ->i64FinishedAtMs > 0) ? pstJ->i64FinishedAtMs : i64Now,
-          pstJ->i64ThinkingMs, pstJ->acStatus, pstJ->pcReplyText, &stU);
+          pstJ->i64ReplySeq, pstJ->i64DeletedStreamMsgID,
+          (pstJ->i64FinishedAtMs > 0) ? pstJ->i64FinishedAtMs : i64Now, pstJ->i64ThinkingMs,
+          pstJ->acStatus, pstJ->pcReplyText, &stU);
       if (0 == strcmp(pstJ->acStatus, "done"))
       {
         bf_chat__handoff_on_turn_finished(pstJ->i64BotID, pstJ->i64ConvID,
@@ -450,6 +613,73 @@ static bool_t bf_chat__is_local_turn_dev(dm_in const char *pcExecDev, dm_in cons
              : DM_FALSE;
 }
 
+static bool_t bf_chat__is_cross_dev_turn_stale(dm_in const char *pcTurnExec,
+                                               dm_in const char *pcBotExec,
+                                               dm_in const char *pcLocalDev)
+{
+  bool_t bTurnLocal = DM_FALSE;
+  bool_t bBotLocal = DM_FALSE;
+
+  if ((NULL == pcTurnExec) || ('\0' == pcTurnExec[0]))
+  {
+    return DM_FALSE;
+  }
+  if ((NULL == pcBotExec) || ('\0' == pcBotExec[0]))
+  {
+    return ((NULL != pcLocalDev) && ('\0' != pcLocalDev[0]) &&
+            (DM_FALSE == bf_chat__is_local_turn_dev(pcTurnExec, pcLocalDev)))
+               ? DM_TRUE
+               : DM_FALSE;
+  }
+  if ((NULL == pcLocalDev) || ('\0' == pcLocalDev[0]))
+  {
+    return ((0 != strcmp(pcTurnExec, "local")) && (0 != strcmp(pcBotExec, "local")) &&
+            (0 != strcmp(pcTurnExec, pcBotExec)))
+               ? DM_TRUE
+               : DM_FALSE;
+  }
+  bTurnLocal = bf_chat__is_local_turn_dev(pcTurnExec, pcLocalDev);
+  bBotLocal = bf_chat__is_local_turn_dev(pcBotExec, pcLocalDev);
+  if (bTurnLocal != bBotLocal)
+  {
+    return DM_TRUE;
+  }
+  return ((DM_FALSE == bTurnLocal) && (0 != strcmp(pcTurnExec, pcBotExec))) ? DM_TRUE : DM_FALSE;
+}
+
+void bf_chat__db_settle_reaped_turn_stream(dm_in dm_db_st *pstDb, dm_in int64 i64TurnID,
+                                           dm_in const char *pcStatus, dm_in int64 i64NowMs)
+{
+  dm_stmt_st *pstS = NULL;
+
+  if ((NULL == pstDb) || (i64TurnID <= 0) || (NULL == pcStatus) || ('\0' == pcStatus[0]))
+  {
+    return;
+  }
+  if (DM_OK == dm_db_prep(pstDb,
+                          "DELETE FROM chat_msg WHERE turn_id=?1 AND status='streaming' "
+                          "AND body_text='' AND thinking_text='' "
+                          "AND (blocks_json='' OR blocks_json='[]');",
+                          &pstS))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64TurnID);
+    (void)dm_db_step(pstS);
+    dm_db_finalize(pstS);
+    pstS = NULL;
+  }
+  if (DM_OK == dm_db_prep(pstDb,
+                          "UPDATE chat_msg SET status=?1, finished_at_ms=?2, updated_ms=?2 "
+                          "WHERE turn_id=?3 AND status='streaming';",
+                          &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pcStatus, -1);
+    (void)dm_db_bind_int64(pstS, 2, i64NowMs);
+    (void)dm_db_bind_int64(pstS, 3, i64TurnID);
+    (void)dm_db_step(pstS);
+    dm_db_finalize(pstS);
+  }
+}
+
 static void bf_chat__exec_legacy_dev_init(dm_in dm_db_st *pstDb, dm_in const char *pcSql,
                                           dm_in const char *pcDev)
 {
@@ -495,11 +725,14 @@ void bf_chat__recover_zombies_init(dm_in dm_db_st *pstDb, dm_in const char *pcLo
         "UPDATE chat_turn SET exec_device_id=?1 WHERE exec_device_id IN ('dev_local','local');",
         pcDev);
   }
-  /* BF-570 Step 1: cancelling 人工停止绝不复活，直接落盘 aborted */
+  /* BF-570 Step 1: cancelling 人工停止绝不复活，直接落盘 aborted（含已迁入本机的跨机残留） */
   if (DM_OK == dm_db_prep(pstDb,
                           "UPDATE chat_turn SET status='aborted', finished_ms=?1, "
                           "error_msg='cancelled before core restart' WHERE status='cancelling' "
-                          "AND (exec_device_id=?2 OR exec_device_id='' OR exec_device_id='local');",
+                          "AND (exec_device_id=?2 OR exec_device_id='' OR exec_device_id='local' "
+                          "     OR bot_id IN (SELECT id FROM chat_bot "
+                          "                   WHERE exec_device_id=?2 OR exec_device_id='' "
+                          "                      OR exec_device_id='local'));",
                           &pstStmt))
   {
     (void)dm_db_bind_int64(pstStmt, 1, i64Now);
@@ -512,12 +745,18 @@ void bf_chat__recover_zombies_init(dm_in dm_db_st *pstDb, dm_in const char *pcLo
   bf_chat__resume_collect_candidates_db(pstDb, pcDev, i64Now);
   /* BF-623 S-1 Step 2.5: 抢救未终结的 status='streaming' 消息收敛为 interrupted 或删除空壳 */
   bf_chat__db_recover_streaming_on_boot(pstDb, pcDev, i64Now);
-  /* BF-570 Step 3: 剩余活跃本机轮次落盘 interrupted */
+  /* BF-570 / BF-41502 Step 3: 剩余活跃本机及已迁入本机的跨机僵死轮次落盘 interrupted */
   if (DM_OK != dm_db_prep(pstDb,
                           "UPDATE chat_turn SET status='interrupted', finished_ms=?1, "
-                          "error_msg='core restarted before turn finished' "
+                          "error_msg=CASE "
+                          "  WHEN exec_device_id IN (?2,'','local') "
+                          "    THEN 'core restarted before turn finished' "
+                          "  ELSE 'stale cross-device turn recovered' END "
                           "WHERE status IN ('queued','starting','running','streaming') "
-                          "AND (exec_device_id=?2 OR exec_device_id='' OR exec_device_id='local');",
+                          "AND (exec_device_id=?2 OR exec_device_id='' OR exec_device_id='local' "
+                          "     OR bot_id IN (SELECT id FROM chat_bot "
+                          "                   WHERE exec_device_id=?2 OR exec_device_id='' "
+                          "                      OR exec_device_id='local'));",
                           &pstStmt))
     return;
   (void)dm_db_bind_int64(pstStmt, 1, i64Now);
@@ -530,15 +769,37 @@ void bf_chat__recover_zombies_init(dm_in dm_db_st *pstDb, dm_in const char *pcLo
                 pcDev);
 }
 
+static bool_t bf_chat__turn_in_remote_live_snap(dm_in const bf_chat_rt_snap_st *pstSnap,
+                                                dm_in int64 i64TurnID)
+{
+  uint32 u32I = 0u;
+
+  if ((NULL == pstSnap) || (i64TurnID <= 0) || (DM_FALSE == pstSnap->bHasRemoteLiveSnap))
+  {
+    return DM_FALSE;
+  }
+  for (u32I = 0u; u32I < pstSnap->u32RemoteLiveTurnCount; u32I++)
+  {
+    if (pstSnap->ai64RemoteLiveTurnIDs[u32I] == i64TurnID)
+    {
+      return DM_TRUE;
+    }
+  }
+  return DM_FALSE;
+}
+
 int bf_chat__db_has_active_turn_reap(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
                                      dm_in const bf_chat_rt_snap_st *pstSnap, dm_in int64 i64NowMs,
                                      dm_out int64 *pi64ActiveTurnID)
 {
   dm_stmt_st *pstStmt = NULL;
   int64 ai64Reap[16];
+  uint8 au8ReapKind[16]; /* 0=local_orphan, 1=cross_device_stale, 2=remote_orphan */
   uint32 u32ReapCnt = 0u;
   uint32 u32I = 0u;
   int64 i64LiveID = 0;
+  int64 i64EffNow = (i64NowMs > 0) ? i64NowMs : bf_now_utc_ms();
+  const char *pcLocalDev = (NULL != pstSnap) ? pstSnap->acLocalDeviceID : NULL;
   int iRc = DM_OK;
 
   if (NULL != pi64ActiveTurnID)
@@ -550,10 +811,12 @@ int bf_chat__db_has_active_turn_reap(dm_in dm_db_st *pstDb, dm_in int64 i64BotID
     return DM_OK;
   }
   iRc = dm_db_prep(pstDb,
-                   "SELECT id, exec_device_id, started_ms FROM chat_turn "
-                   "WHERE bot_id=?1 "
-                   "  AND status IN ('queued','starting','running','streaming','cancelling') "
-                   "ORDER BY id DESC;",
+                   "SELECT t.id, COALESCE(t.exec_device_id,''), t.started_ms, "
+                   "       COALESCE(b.exec_device_id,'') "
+                   "FROM chat_turn t LEFT JOIN chat_bot b ON b.id = t.bot_id "
+                   "WHERE t.bot_id=?1 "
+                   "  AND t.status IN ('queued','starting','running','streaming','cancelling') "
+                   "ORDER BY t.id DESC;",
                    &pstStmt);
   if (DM_OK != iRc)
   {
@@ -565,17 +828,47 @@ int bf_chat__db_has_active_turn_reap(dm_in dm_db_st *pstDb, dm_in int64 i64BotID
     int64 i64Tid = dm_db_col_int64(pstStmt, 0);
     const char *pcExec = dm_db_col_text(pstStmt, 1);
     int64 i64Started = dm_db_col_int64(pstStmt, 2);
-    bool_t bLocal =
-        bf_chat__is_local_turn_dev(pcExec, (NULL != pstSnap) ? pstSnap->acLocalDeviceID : NULL);
+    const char *pcBotExec = dm_db_col_text(pstStmt, 3);
+    bool_t bInLive = bf_chat__turn_in_live_snap(pstSnap, i64Tid);
+    bool_t bInRemoteLive = bf_chat__turn_in_remote_live_snap(pstSnap, i64Tid);
+    bool_t bLocal = bf_chat__is_local_turn_dev(pcExec, pcLocalDev);
+    bool_t bCrossDevStale = bf_chat__is_cross_dev_turn_stale(pcExec, pcBotExec, pcLocalDev);
     bool_t bOldEnough = ((i64NowMs <= 0) || (i64Started <= 0) || ((i64NowMs - i64Started) >= 3000))
                             ? DM_TRUE
                             : DM_FALSE;
-    if ((DM_TRUE == bLocal) && (NULL != pstSnap) && (DM_TRUE == pstSnap->bHasLiveTurnSnap) &&
-        (DM_TRUE == bOldEnough) && (DM_FALSE == bf_chat__turn_in_live_snap(pstSnap, i64Tid)))
+    bool_t bRemoteOldEnough =
+        ((i64Started <= 0) || ((i64EffNow >= i64Started) && ((i64EffNow - i64Started) >= 5000)))
+            ? DM_TRUE
+            : DM_FALSE;
+    bool_t bShouldReap = DM_FALSE;
+    uint8 u8Kind = 0u;
+
+    if ((DM_TRUE == bCrossDevStale) && (DM_FALSE == bInLive))
+    {
+      bShouldReap = DM_TRUE;
+      u8Kind = 1u;
+    }
+    else if ((DM_TRUE == bLocal) && (NULL != pstSnap) && (DM_TRUE == pstSnap->bHasLiveTurnSnap) &&
+             (DM_TRUE == bOldEnough) && (DM_FALSE == bInLive))
+    {
+      bShouldReap = DM_TRUE;
+      u8Kind = 0u;
+    }
+    else if ((DM_FALSE == bLocal) && (DM_FALSE == bCrossDevStale) && (NULL != pstSnap) &&
+             (DM_TRUE == pstSnap->bHasRemoteLiveSnap) &&
+             (DM_FALSE == pstSnap->bRemoteLiveSnapTruncated) && (DM_FALSE == bInRemoteLive) &&
+             (DM_TRUE == bRemoteOldEnough))
+    {
+      bShouldReap = DM_TRUE;
+      u8Kind = 2u;
+    }
+    if (DM_TRUE == bShouldReap)
     {
       if (u32ReapCnt < (uint32)ARRAY_SIZE(ai64Reap))
       {
-        ai64Reap[u32ReapCnt++] = i64Tid;
+        ai64Reap[u32ReapCnt] = i64Tid;
+        au8ReapKind[u32ReapCnt] = u8Kind;
+        u32ReapCnt++;
       }
     }
     else if (0 == i64LiveID)
@@ -588,22 +881,30 @@ int bf_chat__db_has_active_turn_reap(dm_in dm_db_st *pstDb, dm_in int64 i64BotID
 
   for (u32I = 0u; u32I < u32ReapCnt; u32I++)
   {
+    const char *pcErrMsg = (1u == au8ReapKind[u32I])
+                               ? "stale cross-device turn recovered"
+                               : ((2u == au8ReapKind[u32I]) ? "orphan remote turn recovered"
+                                                            : "orphan local turn recovered");
+    const char *pcReason = (1u == au8ReapKind[u32I])
+                               ? "cross_device_stale"
+                               : ((2u == au8ReapKind[u32I]) ? "remote_orphan" : "local_orphan");
     if (DM_OK == dm_db_prep(pstDb,
                             "UPDATE chat_turn "
-                            "SET status='interrupted', finished_ms=?1, "
-                            "    error_msg='orphan local turn recovered' "
-                            "WHERE id=?2;",
+                            "SET status='interrupted', finished_ms=?1, error_msg=?2 "
+                            "WHERE id=?3;",
                             &pstStmt))
     {
-      (void)dm_db_bind_int64(pstStmt, 1, (i64NowMs > 0) ? i64NowMs : bf_now_utc_ms());
-      (void)dm_db_bind_int64(pstStmt, 2, ai64Reap[u32I]);
+      (void)dm_db_bind_int64(pstStmt, 1, i64EffNow);
+      (void)dm_db_bind_text(pstStmt, 2, pcErrMsg, -1);
+      (void)dm_db_bind_int64(pstStmt, 3, ai64Reap[u32I]);
       (void)dm_db_step(pstStmt);
       dm_db_finalize(pstStmt);
       pstStmt = NULL;
+      bf_chat__db_settle_reaped_turn_stream(pstDb, ai64Reap[u32I], "interrupted", i64EffNow);
       BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "ORPHAN_TURN_REAP",
                                     .i64BotID = i64BotID,
                                     .i64TurnID = ai64Reap[u32I]}),
-                  NULL);
+                  "reason=%s", pcReason);
     }
   }
   if (NULL != pi64ActiveTurnID)
@@ -831,6 +1132,10 @@ static int bf_chat__turn_cancel_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
       dm_db_finalize(pstStmt);
     }
   }
+  if ((DM_OK == iRc) && (pstJ->i64TurnID > 0))
+  {
+    bf_chat__db_settle_reaped_turn_stream(pstDb, pstJ->i64TurnID, "aborted", i64Now);
+  }
   if ((DM_OK == iRc) && (pstJ->i64BotID > 0))
   {
     (void)bf_chat__db_find_bot_queued_conv_for_bot(pstDb, pstJ->i64BotID, &pstJ->stSnap,
@@ -859,13 +1164,17 @@ static void bf_chat__turn_cancel_done(dm_in int iRc, dm_io void *pvUser)
                            : 0;
 
     if (pstJ->i64BotID > 0)
+    {
       bf_chat__cache_set_active_turn(pstJ->i64BotID, 0, 0);
+      bf_chat_mailbox_mark_idle(pstJ->i64BotID, pstJ->i64TurnID);
+    }
     bf_chat__timeline_emit_turn_cancel_stream(pstJ->i64ConvID, pstJ->i64BotID, pstJ->i64TurnID,
                                               pstJ->acTurnUid, pstJ->i64ReplyMsgID, i64Elapsed);
     if (pstJ->i64BotID > 0)
     {
       bf_push_presence_set_st stIdle = {.i64BotID = pstJ->i64BotID, .eState = BF_BOT_ST_IDLE};
       (void)push_presence_set(&stIdle);
+      (void)bf_cluster_on_bot_turn_idle(pstJ->i64BotID, NULL);
       if ((0 == bf_chat_mailbox_preempt_conv(pstJ->i64BotID)) && (pstJ->i64PostQueuedConvID > 0))
       {
         (void)bf_chat_dispatch_queued(pstJ->i64PostQueuedConvID, pstJ->i64BotID,

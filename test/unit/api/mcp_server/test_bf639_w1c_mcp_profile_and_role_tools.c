@@ -2,7 +2,7 @@
  ******************************************************************************
  * @file    test_bf639_w1c_mcp_profile_and_role_tools.c
  * @brief   BF-639 W1-C Unit Test #1 (P0-11A / P0-11B / P0-11C):
- *          - P0-11A: strict code whitelist (botflow/dao only), qa profile,
+ *          - P0-11A: strict code whitelist (botflow only + declarative role allowlist), qa profile,
  *            AGY --gemini-dir even with 0 blocked user MCPs, Codex TOML parser;
  *          - P0-11B: role-sliced MCP tools/list exact counts (Coder=10, QA=14,
  *            Foreman=19, Director=27, Director+<mcp_tools:admin>=31) and 0
@@ -15,6 +15,7 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -371,13 +372,13 @@ static int test_p0_11a_profile_and_launch_args(dm_in const char *pcTmpDir)
   bool_t bSawDisableChrome = DM_FALSE;
   bool_t bSawDisableCua = DM_FALSE;
   bool_t bSawDisableBotflow = DM_FALSE;
-  bool_t bSawDisableDao = DM_FALSE;
+  bool_t bSawDisableCustom = DM_FALSE;
   static const char s_acGemEmpty[] =
       "{\"mcpServers\":{\"botflow_x\":{\"url\":\"http://127.0.0.1\"}}}\n";
   static const char s_acCodexToml[] = "[mcp_servers.chrome-devtools]\ncommand = \"npx\"\n\n"
                                       "[mcp_servers.cua-driver]\ncommand = \"cua\"\n\n"
                                       "[mcp_servers.botflow]\nurl = \"http://127.0.0.1\"\n\n"
-                                      "[mcp_servers.dao]\ncommand = \"dao\"\n";
+                                      "[mcp_servers.custom-ext]\ncommand = \"custom-ext\"\n";
 
   /* 1. Profile resolution including qa / test / ui-test aliases */
   bf_acp__mcp_profile_reset_cache();
@@ -388,7 +389,7 @@ static int test_p0_11a_profile_and_launch_args(dm_in const char *pcTmpDir)
   bf_acp__mcp_profile_resolve(1, "Coder", NULL, acProf, sizeof(acProf));
   ASSERT_STR_EQ(acProf, "code");
 
-  /* 2. Strict code whitelist vs qa allowlist vs all */
+  /* 2. Strict code whitelist vs qa allowlist vs declarative chat_role.mcp_bindings_json */
   memset(&stSlot, 0, sizeof(stSlot));
   memset(&stAsset, 0, sizeof(stAsset));
   stSlot.i64ProjID = 1;
@@ -397,7 +398,7 @@ static int test_p0_11a_profile_and_launch_args(dm_in const char *pcTmpDir)
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "code");
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "botflow"), DM_TRUE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "botflow_abc"), DM_TRUE);
-  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "dao"), DM_TRUE);
+  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "custom-ext"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "chrome-devtools"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "playwright-ext"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "cua-driver"), DM_FALSE);
@@ -405,12 +406,25 @@ static int test_p0_11a_profile_and_launch_args(dm_in const char *pcTmpDir)
 
   bf_str_copy(stSlot.acMcpProfile, sizeof(stSlot.acMcpProfile), "qa");
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "botflow"), DM_TRUE);
-  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "dao"), DM_TRUE);
+  ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "custom-ext"), DM_FALSE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "chrome-devtools"), DM_TRUE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "playwright-ext"), DM_TRUE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "cua-driver"), DM_TRUE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "ego-browser"), DM_TRUE);
   ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "blender-mcp"), DM_FALSE);
+
+  /* T4-ISS-07: declarative chat_role.mcp_bindings_json allowlist supersedes profile */
+  {
+    bf_acp_spawn_req_st stBindReq;
+    memset(&stBindReq, 0, sizeof(stBindReq));
+    stBindReq.i64RoleID = 9;
+    stBindReq.pcMcpBindingsJson = "[{\"asset_name\":\"custom-ext\",\"required\":true}]";
+    bf_acp__mcp_bind_init_slot(&stSlot, &stBindReq);
+    ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "botflow"), DM_TRUE);
+    ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "custom-ext"), DM_TRUE);
+    ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "chrome-devtools"), DM_FALSE);
+    ASSERT_EQ(bf_acp__mcp_profile_allows_asset(&stSlot, &stAsset, "unlisted-srv"), DM_FALSE);
+  }
 
   /* 3. BF-642: AGY no longer emits --gemini-dir + Codex TOML parser preserved */
   acOldHome[0] = '\0';
@@ -459,13 +473,13 @@ static int test_p0_11a_profile_and_launch_args(dm_in const char *pcTmpDir)
       bSawDisableCua = DM_TRUE;
     if (0 == strcmp(aacArgs[u32I], "mcp_servers.botflow.enabled=false"))
       bSawDisableBotflow = DM_TRUE;
-    if (0 == strcmp(aacArgs[u32I], "mcp_servers.dao.enabled=false"))
-      bSawDisableDao = DM_TRUE;
+    if (0 == strcmp(aacArgs[u32I], "mcp_servers.custom-ext.enabled=false"))
+      bSawDisableCustom = DM_TRUE;
   }
   ASSERT_EQ(bSawDisableChrome, DM_TRUE);
   ASSERT_EQ(bSawDisableCua, DM_TRUE);
   ASSERT_EQ(bSawDisableBotflow, DM_FALSE);
-  ASSERT_EQ(bSawDisableDao, DM_FALSE);
+  ASSERT_EQ(bSawDisableCustom, DM_TRUE);
 
 #ifdef _WIN32
   (void)_putenv_s("HOME", acOldHome);
@@ -649,9 +663,8 @@ int main(void)
   dm_mem_tag_init();
   memset(&g_stE, 0, sizeof(g_stE));
   g_stE.u64FakeMonoMs = 100000ull;
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf639_w1c_t1_%llu", (unsigned long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf639_t1", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/t1.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
 
   ASSERT_EQ(test_p0_11a_profile_and_launch_args(acDir), 0);
   ASSERT_EQ(test_p0_11c_channel_dedup_and_tool_map(), 0);
@@ -725,9 +738,10 @@ int main(void)
       gate_token_issue(g_stE.i64ProjID, g_stE.i64DirAdminBot, acTokDirAdmin, sizeof(acTokDirAdmin)),
       DM_OK);
 
-  /* 5124 metadata still returns full 45 tools (incl. BF-616 + BF-724 + BF-732) */
+  /* 5124 metadata still returns full 48 tools (incl. BF-616 + BF-724 + BF-732 + BF-762 +
+   * BF-750/683/701) */
   ASSERT_EQ(bf_mcp_tools_list(astAll, 64u, &u32AllCnt), DM_OK);
-  ASSERT_EQ(u32AllCnt, 45u);
+  ASSERT_EQ(u32AllCnt, BF_MCP_BUILTIN_TOOL_COUNT);
 
   for (iTry = 0; iTry < 16; iTry++)
   {
@@ -745,23 +759,23 @@ int main(void)
   }
   ASSERT_EQ(iRc, DM_OK);
 
-  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokCoder, 12u, "\"botflow_task_submit\"",
+  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokCoder, 20u, "\"botflow_task_submit\"",
                                     "\"botflow_cu_action\""),
             0);
-  /* BF-715 + BF-724: QA bot (vault_fill_mask=0) excludes botflow_browser_autofill (16 -> 15) */
-  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokQa, 15u, "\"botflow_cu_action\"",
-                                    "\"botflow_browser_autofill\""),
+  /* BF-750 + BF-762 + S1226-200321 + T4-ISS-07: QA bot has CORE + VAULT_RUN + QA_UI + BROWSER */
+  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokQa, 24u, "\"botflow_browser_act\"",
+                                    "\"botflow_tool_exec\""),
             0);
-  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokForeman, 21u, "\"botflow_task_batch_create\"",
-                                    "\"botflow_proj_set_stages\""),
+  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokForeman, 30u, "\"botflow_task_batch_create\"",
+                                    "\"botflow_bot_set_managed_devices\""),
             0);
-  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokDir, 32u, "\"botflow_proj_update\"",
+  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokDir, 44u, "\"botflow_bot_set_managed_devices\"",
                                     "\"botflow_bot_delete\""),
             0);
-  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokDirAdmin, 35u, "\"botflow_bot_delete\"",
+  ASSERT_EQ(verify_tools_list_slice(u16Port, acTokDirAdmin, 46u, "\"botflow_bot_delete\"",
                                     "\"botflow_tool_term_open\""),
             0);
-  printf("  [PASS] P0-11B: role-sliced tools/list (12/15/21/32/35) & 0 private keys\n");
+  printf("  [PASS] P0-11B: role-sliced tools/list (20/24/30/44/46) & 0 private keys\n");
 
   bf_api_mcp_stop();
   bf_svc_proc_fini();

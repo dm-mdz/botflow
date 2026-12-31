@@ -31,4 +31,27 @@ int bf_chat_list_scope_bots_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjID, dm_
                                dm_out char (*paacBotUidsOut)[BF_CHAT_UID_CAP], dm_in uint32 u32Cap,
                                dm_out uint32 *pu32CountOut);
 
+/* BF-849: 调用 Bot 本机活跃原生会话只读 DB 查询（L4 通过 L3 查表，0 跨层 SQL） */
+#define BF_CHAT_NATIVE_SESS_ID_MAX 127u
+
+typedef struct bf_chat_active_sess_item
+{
+  char acVendor[BF_CHAT_SHORT_CAP];
+  char acNativeSessID[BF_CHAT_NATIVE_SESS_ID_MAX + 1u];
+  bool_t bSessIdOverlong;
+} bf_chat_active_sess_item_st;
+
+int bf_chat_list_active_local_sessions_db(dm_in dm_db_st *pstDb, dm_in int64 i64BotID,
+                                          dm_in const char *pcLocalDeviceID,
+                                          dm_out bf_chat_active_sess_item_st *pastOut,
+                                          dm_in uint32 u32Cap, dm_out uint32 *pu32CountOut);
+
+/* T4-ISS-07: 角色声明式 MCP 绑定严格校验与异步落盘（复用 chat_role.mcp_bindings_json） */
+int bf_chat_role_mcp_bindings_validate(dm_in const char *pcJson, dm_out char *pcNormOut,
+                                       dm_in size_t uNormCap, dm_out char *pcErrOut,
+                                       dm_in size_t uErrCap);
+int bf_chat_role_mcp_bindings_set(dm_in int64 i64ProjID, dm_in int64 i64RoleID,
+                                  dm_in const char *pcBindingsJson, dm_in bf_chat_rc_cb pfDone,
+                                  dm_io void *pvUser);
+
 #endif /* BF_BIZ_CHAT_EXT_H */

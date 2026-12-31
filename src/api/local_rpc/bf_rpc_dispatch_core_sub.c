@@ -10,15 +10,15 @@
 #include "bf_rpc_priv.h"
 #include "bf_rpc_proxy_catalog.h"
 #include "biz/cluster/bf_biz_cluster.h"
-#include "svc/catalog/bf_svc_catalog.h"
+#include "svc/usage/bf_svc_catalog.h"
 #include "svc/proc/bf_svc_proc.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/sync/bf_svc_sync.h"
 
 #include <string.h>
 
-/* 统一异步 op 回调封装（M4/M6） */
-static void bf__on_simple_op_done(dm_in int iRc, dm_io void *pvUser)
+/* 统一异步 op 回调封装（M4/M6/L4 共享） */
+void bf__rpc_on_simple_rc(dm_in int iRc, dm_io void *pvUser)
 {
   bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
   if (NULL == pstW)
@@ -42,7 +42,7 @@ static void bf__on_provider_op_done(dm_in int iRc, dm_io void *pvUser)
   {
     bf_cluster_sync_local_harnesses();
   }
-  bf__on_simple_op_done(iRc, pvUser);
+  bf__rpc_on_simple_rc(iRc, pvUser);
 }
 
 static void bf__on_asset_id_done(dm_in int iRc, dm_in int64 i64AssetID, dm_io void *pvUser)
@@ -333,6 +333,10 @@ static int bf__rpc_handle_sec_todo_vault_list(dm_in uint32 u32LinkID,
       bf__jbuf_kv_str(&stB, DM_TRUE, "scope", pastMeta[u32I].acScope);
       bf__jbuf_kv_str(&stB, DM_TRUE, "username", pastMeta[u32I].acUsername);
       bf__jbuf_kv_str(&stB, DM_TRUE, "note", pastMeta[u32I].acNote);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "owner_device_id", pastMeta[u32I].acOwnerDeviceID);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "secret_kind", pastMeta[u32I].acSecretKind);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "meta_json", pastMeta[u32I].acMetaJson);
+      bf__jbuf_kv_bool(&stB, DM_TRUE, "has_local_secret", pastMeta[u32I].bHasLocalSecret);
       bf__jbuf_kv_i64(&stB, DM_TRUE, "updated_ms", pastMeta[u32I].i64UpdatedMs);
       bf__jbuf_append(&stB, "}");
     }
@@ -424,7 +428,7 @@ static int bf__rpc_handle_sec_mutations(dm_in uint32 u32LinkID, dm_in const dm_j
     }
     pstW->pfDone = pfDone;
     pstW->pvUser = pvUser;
-    iRc = gate_delegate_set(i64Proj, i64Bot, u32Mask, bEn, bf__on_simple_op_done, pstW);
+    iRc = gate_delegate_set(i64Proj, i64Bot, u32Mask, bEn, bf__rpc_on_simple_rc, pstW);
     if (DM_OK != iRc)
     {
       dm_free_tag(pstW);
@@ -451,11 +455,11 @@ static int bf__rpc_handle_sec_mutations(dm_in uint32 u32LinkID, dm_in const dm_j
     pstW->pvUser = pvUser;
     if ((i64ID > 0) && ('\0' == pcTool[0]))
     {
-      iRc = gate_grant_revoke_by_id(i64ID, bf__on_simple_op_done, pstW);
+      iRc = gate_grant_revoke_by_id(i64ID, bf__rpc_on_simple_rc, pstW);
     }
     else
     {
-      iRc = gate_grant_revoke(i64Proj, i64Bot, pcTool, pcPat, bf__on_simple_op_done, pstW);
+      iRc = gate_grant_revoke(i64Proj, i64Bot, pcTool, pcPat, bf__rpc_on_simple_rc, pstW);
     }
     if (DM_OK != iRc)
     {
@@ -489,8 +493,281 @@ static int bf__rpc_handle_sec_mutations(dm_in uint32 u32LinkID, dm_in const dm_j
   }
 }
 
-int bf__rpc_handle_proc_sec(dm_in uint32 u32LinkID, dm_in const dm_json_val_t *pstRoot,
-                            dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+static int bf__rpc_handle_sec_vault_grant_set(dm_in const dm_json_val_t *pstRoot,
+                                              dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  bf_cluster_status_st stCl;
+  bf_sec_vault_grant_req_st stReq;
+  bf_jbuf_st stB;
+  char acGrantID[65];
+  int64 i64Now = bf_now_utc_ms();
+  int64 i64MaxExp = i64Now + BF_VAULT_LEASE_TTL_MS;
+  int64 i64TtlSec = 0;
+  int64 i64RemMs = 0;
+  int64 i64RespTtlSec = 0;
+  int iRc = DM_OK;
+
+  memset(&stCl, 0, sizeof(stCl));
+  if ((DM_OK == bf_cluster_status_get(&stCl)) && (BF_CROLE_STANDALONE != stCl.eRole) &&
+      (BF_CROLE_PRIMARY != stCl.eRole))
+  {
+    bf__rpc_emit_err(pfDone, pvUser, BF_SCHED_E_NOT_PRIMARY,
+                     "sec.vault.grant.set requires primary");
+    return BF_SCHED_E_NOT_PRIMARY;
+  }
+  memset(&stReq, 0, sizeof(stReq));
+  acGrantID[0] = '\0';
+  stReq.pcRefID = dm_json_str(pstRoot, "/ref_id", "");
+  stReq.i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
+  stReq.pcCallerDeviceID = dm_json_str(pstRoot, "/caller_device_id", "*");
+  stReq.pcTargetDeviceID = dm_json_str(pstRoot, "/target_device_id", "");
+  stReq.pcUsageKind = dm_json_str(pstRoot, "/usage_kind", "*");
+  stReq.pcScopePattern = dm_json_str(pstRoot, "/scope_pattern", "*");
+  stReq.pcMode = dm_json_str(pstRoot, "/mode", "lease");
+  stReq.i64ExpiresMs = dm_json_int(pstRoot, "/expires_ms", 0);
+  i64TtlSec = dm_json_int(pstRoot, "/ttl_sec", 0);
+
+  if (stReq.i64ExpiresMs <= 0)
+  {
+    int64 i64EffSec = ((i64TtlSec > 0) && (i64TtlSec < (int64)BF_VAULT_LEASE_TTL_SEC))
+                          ? i64TtlSec
+                          : (int64)BF_VAULT_LEASE_TTL_SEC;
+    stReq.i64ExpiresMs = i64Now + i64EffSec * 1000LL;
+  }
+  else if (stReq.i64ExpiresMs > i64MaxExp)
+  {
+    stReq.i64ExpiresMs = i64MaxExp;
+  }
+  iRc = gate_vault_grant_set(&stReq, acGrantID, sizeof(acGrantID));
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+    return iRc;
+  }
+  i64RemMs = (stReq.i64ExpiresMs > i64Now) ? (stReq.i64ExpiresMs - i64Now) : 0;
+  i64RespTtlSec = (i64RemMs > 0) ? ((i64RemMs + 999LL) / 1000LL) : 0;
+  if (i64RespTtlSec > (int64)BF_VAULT_LEASE_TTL_SEC)
+    i64RespTtlSec = (int64)BF_VAULT_LEASE_TTL_SEC;
+  bf__jbuf_init(&stB, 224u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "grant_id", acGrantID);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "mode", (0 == strcmp(stReq.pcMode, "once")) ? "once" : "lease");
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "expires_ms", stReq.i64ExpiresMs);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "lease_ttl_sec", i64RespTtlSec);
+  bf__jbuf_append(&stB, "}");
+  bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+  return DM_OK;
+}
+
+static int bf__rpc_handle_sec_vault_grants(dm_in uint32 u32LinkID,
+                                           dm_in const dm_json_val_t *pstRoot,
+                                           dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  bf_jbuf_st stB;
+  int iRc = DM_OK;
+
+  if (BF_RPC_SEC_VAULT_GRANT_LIST == u32LinkID)
+  {
+    bf_sec_vault_grant_st *pastG =
+        (bf_sec_vault_grant_st *)dm_calloc_tag(256u, sizeof(*pastG), BF_RPC_MEM_TAG);
+    bool_t bIncRev = dm_json_bool(pstRoot, "/include_revoked", DM_FALSE);
+    bool_t bIncExp = dm_json_bool(pstRoot, "/include_expired", bIncRev);
+    int64 i64Now = bf_now_utc_ms();
+    uint32 u32Cnt = 0u;
+    uint32 u32Emitted = 0u;
+    uint32 u32I = 0u;
+    if (NULL == pastG)
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+      return DM_ALLOC;
+    }
+    iRc = gate_vault_grant_list(dm_json_str(pstRoot, "/ref_id", NULL),
+                                dm_json_int(pstRoot, "/bot_id", 0), bIncRev, pastG, 256u, &u32Cnt);
+    if (DM_OK != iRc)
+    {
+      dm_free_tag(pastG);
+      bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+      return iRc;
+    }
+    bf__jbuf_init(&stB, 512u);
+    bf__jbuf_append(
+        &stB, "{\"ok\":true,\"role_agnostic\":true,\"default_lease_ttl_sec\":1800,\"grants\":[");
+    for (u32I = 0u; u32I < u32Cnt; u32I++)
+    {
+      bool_t bExpired = ((pastG[u32I].i64ExpiresMs <= 0) || (i64Now >= pastG[u32I].i64ExpiresMs))
+                            ? DM_TRUE
+                            : DM_FALSE;
+      int64 i64Rem = ((DM_FALSE == bExpired) && (pastG[u32I].i64ExpiresMs > i64Now))
+                         ? (pastG[u32I].i64ExpiresMs - i64Now)
+                         : 0;
+      if ((DM_FALSE == bIncExp) && (DM_TRUE == bExpired))
+        continue;
+      if (u32Emitted > 0u)
+        bf__jbuf_append_n(&stB, ",", 1u);
+      u32Emitted++;
+      bf__jbuf_append(&stB, "{");
+      bf__jbuf_kv_str(&stB, DM_FALSE, "grant_id", pastG[u32I].acGrantID);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "ref_id", pastG[u32I].acRefID);
+      bf__jbuf_kv_i64(&stB, DM_TRUE, "bot_id", pastG[u32I].i64BotID);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "caller_device_id", pastG[u32I].acCallerDeviceID);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "target_device_id", pastG[u32I].acTargetDeviceID);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "usage_kind", pastG[u32I].acUsageKind);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "scope_pattern", pastG[u32I].acScopePattern);
+      bf__jbuf_kv_str(&stB, DM_TRUE, "mode", pastG[u32I].acMode);
+      bf__jbuf_kv_i64(&stB, DM_TRUE, "expires_ms", pastG[u32I].i64ExpiresMs);
+      bf__jbuf_kv_i64(&stB, DM_TRUE, "remaining_ms", i64Rem);
+      bf__jbuf_kv_bool(&stB, DM_TRUE, "expired", bExpired);
+      bf__jbuf_kv_i64(&stB, DM_TRUE, "created_ms", pastG[u32I].i64CreatedMs);
+      bf__jbuf_kv_i64(&stB, DM_TRUE, "revoked_ms", pastG[u32I].i64RevokedMs);
+      bf__jbuf_append(&stB, "}");
+    }
+    bf__jbuf_append(&stB, "]}");
+    dm_free_tag(pastG);
+    bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+    return DM_OK;
+  }
+  if (BF_RPC_SEC_VAULT_GRANT_SET == u32LinkID)
+    return bf__rpc_handle_sec_vault_grant_set(pstRoot, pfDone, pvUser);
+  {
+    bf_cluster_status_st stCl;
+    memset(&stCl, 0, sizeof(stCl));
+    if ((DM_OK == bf_cluster_status_get(&stCl)) && (BF_CROLE_STANDALONE != stCl.eRole) &&
+        (BF_CROLE_PRIMARY != stCl.eRole))
+    {
+      bf__rpc_emit_err(pfDone, pvUser, BF_SCHED_E_NOT_PRIMARY,
+                       "sec.vault.grant.revoke requires primary");
+      return BF_SCHED_E_NOT_PRIMARY;
+    }
+  }
+  iRc = gate_vault_grant_revoke(dm_json_str(pstRoot, "/grant_id", ""));
+  if (DM_OK != iRc)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+    return iRc;
+  }
+  bf__rpc_emit_ok(pfDone, pvUser);
+  return DM_OK;
+}
+
+static void bf__on_sec_vault_run_done(dm_in int iRc, dm_io bf_vault_run_res_st *pstRes,
+                                      dm_io void *pvUser)
+{
+  bf__rpc_async_wrap_st *pstW = (bf__rpc_async_wrap_st *)pvUser;
+  bf_jbuf_st stB;
+
+  if (NULL == pstW)
+    return;
+  if ((DM_OK != iRc) && (DM_TIMEOUT != iRc))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, iRc, NULL);
+    dm_free_tag(pstW);
+    return;
+  }
+  bf__jbuf_init(&stB, 256u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", (DM_OK == iRc) ? DM_TRUE : DM_FALSE);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "exit_code", (NULL != pstRes) ? (int64)pstRes->iExitCode : 0);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "timed_out", (NULL != pstRes) ? pstRes->bTimedOut : DM_FALSE);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "redacted_hits",
+                  (NULL != pstRes) ? (uint64)pstRes->u32RedactedHits : 0u);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "output",
+                  ((NULL != pstRes) && (NULL != pstRes->pcOutput)) ? pstRes->pcOutput : "");
+  bf__jbuf_append(&stB, "}");
+  bf__rpc_emit_jbuf(pstW->pfDone, pstW->pvUser, DM_OK, &stB);
+  dm_free_tag(pstW);
+}
+
+static int bf__rpc_handle_sec_vault_run(dm_in uint32 u32Role, dm_in const dm_json_val_t *pstRoot,
+                                        dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  bf_vault_run_inject_st astInj[BF_VAULT_RUN_INJECT_MAX];
+  const char *apcArgs[BF_VAULT_RUN_ARGS_MAX];
+  bf_vault_run_req_st stReq;
+  bf__rpc_async_wrap_st *pstW = NULL;
+  bool_t bIsPeerOnly = DM_FALSE;
+  uint32 u32I = 0u;
+  char acPtr[64];
+  int iRc = DM_OK;
+
+  memset(astInj, 0, sizeof(astInj));
+  memset((void *)apcArgs, 0, sizeof(apcArgs));
+  memset(&stReq, 0, sizeof(stReq));
+  stReq.i64ProjID = dm_json_int(pstRoot, "/proj_id", 0);
+  stReq.i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
+  bIsPeerOnly = ((0u != (u32Role & DM_ROLE_PEER)) && (0u == (u32Role & (DM_ROLE_UI | DM_ROLE_CLI))))
+                    ? DM_TRUE
+                    : DM_FALSE;
+  if (DM_TRUE == bIsPeerOnly)
+  {
+    if (stReq.i64BotID <= 0)
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_PERM, "peer sec.vault.run requires bot_id > 0");
+      return DM_PERM;
+    }
+    stReq.bSkipGrantCheck = DM_FALSE;
+  }
+  else
+  {
+    stReq.bSkipGrantCheck = (stReq.i64BotID <= 0) ? DM_TRUE : DM_FALSE;
+  }
+  stReq.pcRefID = dm_json_str(pstRoot, "/ref_id", "");
+  stReq.pcExe = dm_json_str(pstRoot, "/exe", "");
+  stReq.pcCwd = dm_json_str(pstRoot, "/cwd", NULL);
+  stReq.u32TimeoutMs = (uint32)dm_json_u64(pstRoot, "/timeout_ms", 30000u);
+
+  for (u32I = 0u; u32I < BF_VAULT_RUN_INJECT_MAX; u32I++)
+  {
+    const char *pcEnv = NULL;
+    const char *pcMode = NULL;
+    (void)snprintf(acPtr, sizeof(acPtr), "/injections/%u/env", (unsigned)u32I);
+    pcEnv = dm_json_str(pstRoot, acPtr, NULL);
+    if ((NULL == pcEnv) || ('\0' == pcEnv[0]))
+      break;
+    bf_str_copy(astInj[stReq.u32InjectCount].acEnvName,
+                sizeof(astInj[stReq.u32InjectCount].acEnvName), pcEnv);
+    (void)snprintf(acPtr, sizeof(acPtr), "/injections/%u/ref_id", (unsigned)u32I);
+    bf_str_copy(astInj[stReq.u32InjectCount].acRefID, sizeof(astInj[stReq.u32InjectCount].acRefID),
+                dm_json_str(pstRoot, acPtr, stReq.pcRefID));
+    (void)snprintf(acPtr, sizeof(acPtr), "/injections/%u/mode", (unsigned)u32I);
+    pcMode = dm_json_str(pstRoot, acPtr, "env");
+    astInj[stReq.u32InjectCount].bAsFile =
+        ((0 == strcmp(pcMode, "file")) || (0 == strncmp(pcMode, "@file", 5u))) ? DM_TRUE : DM_FALSE;
+    stReq.u32InjectCount++;
+  }
+  for (u32I = 0u; u32I < BF_VAULT_RUN_ARGS_MAX; u32I++)
+  {
+    const char *pcArg = NULL;
+    (void)snprintf(acPtr, sizeof(acPtr), "/args/%u", (unsigned)u32I);
+    pcArg = dm_json_str(pstRoot, acPtr, NULL);
+    if (NULL == pcArg)
+      break;
+    apcArgs[stReq.u32ArgCount++] = pcArg;
+  }
+  stReq.pastInjects = astInj;
+  stReq.ppcArgs = apcArgs;
+
+  pstW = (bf__rpc_async_wrap_st *)dm_calloc_tag(1u, sizeof(*pstW), BF_RPC_MEM_TAG);
+  if (NULL == pstW)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+    return DM_ALLOC;
+  }
+  pstW->pfDone = pfDone;
+  pstW->pvUser = pvUser;
+  iRc = gate_vault_run_exec_async(&stReq, bf__on_sec_vault_run_done, pstW);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstW);
+    bf__rpc_emit_err(pfDone, pvUser, iRc, NULL);
+    return iRc;
+  }
+  return DM_OK;
+}
+
+int bf__rpc_handle_proc_sec(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                            dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
+                            dm_io void *pvUser)
 {
   switch (u32LinkID)
   {
@@ -511,6 +788,12 @@ int bf__rpc_handle_proc_sec(dm_in uint32 u32LinkID, dm_in const dm_json_val_t *p
   case BF_RPC_SEC_GRANT_REVOKE:
   case BF_RPC_SEC_VAULT_REQUEST_TICKET:
     return bf__rpc_handle_sec_mutations(u32LinkID, pstRoot, pfDone, pvUser);
+  case BF_RPC_SEC_VAULT_GRANT_LIST:
+  case BF_RPC_SEC_VAULT_GRANT_SET:
+  case BF_RPC_SEC_VAULT_GRANT_REVOKE:
+    return bf__rpc_handle_sec_vault_grants(u32LinkID, pstRoot, pfDone, pvUser);
+  case BF_RPC_SEC_VAULT_RUN:
+    return bf__rpc_handle_sec_vault_run(u32Role, pstRoot, pfDone, pvUser);
   default:
     bf__rpc_emit_err(pfDone, pvUser, DM_LINK_ERR_NOT_FOUND, NULL);
     return DM_LINK_ERR_NOT_FOUND;
@@ -975,13 +1258,13 @@ static int bf__rpc_handle_acct_asset(dm_in uint32 u32LinkID, dm_in const dm_json
     int64 i64Asset = dm_json_int(pstRoot, "/asset_id", 0);
     bool_t bEn = dm_json_bool(pstRoot, "/enabled", DM_TRUE);
     iRc = (BF_RPC_ACCT_ASSET_ASSIGN == u32LinkID)
-              ? acct_asset_assign(i64Proj, i64Bot, i64Asset, bEn, bf__on_simple_op_done, pstW)
-              : acct_asset_unassign(i64Proj, i64Bot, i64Asset, bf__on_simple_op_done, pstW);
+              ? acct_asset_assign(i64Proj, i64Bot, i64Asset, bEn, bf__rpc_on_simple_rc, pstW)
+              : acct_asset_unassign(i64Proj, i64Bot, i64Asset, bf__rpc_on_simple_rc, pstW);
   }
   else
   {
     int64 i64ID = dm_json_int(pstRoot, "/asset_id", dm_json_int(pstRoot, "/id", 0));
-    iRc = acct_asset_delete(i64ID, bf__on_simple_op_done, pstW);
+    iRc = acct_asset_delete(i64ID, bf__rpc_on_simple_rc, pstW);
   }
 
   if (DM_OK != iRc)
@@ -1047,7 +1330,7 @@ static int bf__rpc_handle_acct_budget_proxy(dm_in uint32 u32LinkID,
     stCfg.bEnabled = dm_json_bool(pstRoot, "/enabled", DM_TRUE);
     pstW->pfDone = pfDone;
     pstW->pvUser = pvUser;
-    iRc = usage_budget_set(&stCfg, bf__on_simple_op_done, pstW);
+    iRc = usage_budget_set(&stCfg, bf__rpc_on_simple_rc, pstW);
     if (DM_OK != iRc)
     {
       dm_free_tag(pstW);

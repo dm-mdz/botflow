@@ -11,7 +11,7 @@
 #define DM_LOG_MOD "biz.chat.adv"
 
 #include "bf_biz_chat_priv.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 

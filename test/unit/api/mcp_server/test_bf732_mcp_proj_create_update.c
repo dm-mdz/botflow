@@ -16,6 +16,7 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -545,7 +546,7 @@ static int run_tc01_tools_list(dm_in uint16 u16Port, dm_in const char *pcTokDir,
   const char *pcCreate = NULL;
 
   ASSERT_TRUE(NULL != pcResp);
-  ASSERT_EQ(BF_MCP_BUILTIN_TOOL_COUNT, 45u);
+  ASSERT_EQ(BF_MCP_BUILTIN_TOOL_COUNT, 54u);
 
   g_stE.u64FakeMonoMs += 2000ull;
   ASSERT_EQ(http_post_mcp(u16Port, pcTokDir,
@@ -1029,8 +1030,7 @@ int main(void)
   memset(&g_stE, 0, sizeof(g_stE));
   g_stE.u64FakeMonoMs = 100000ull;
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_test_bf732_%llu", (unsigned long long)dm_hrtime());
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf732_proj", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/botflow.db", acDir);
 
   ASSERT_EQ(dm_link_init(), DM_OK);

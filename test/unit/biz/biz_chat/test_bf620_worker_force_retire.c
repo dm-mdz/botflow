@@ -16,7 +16,6 @@
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/cluster/bf_biz_cluster.h"
@@ -492,7 +491,8 @@ static int tc_sg_01_cooldown_and_project_device_pin_cold_cache(void)
   memset(&stCfg, 0, sizeof(stCfg));
   stCfg.u32MinTtlMs = 50u;
   bf_cluster_cooldown_set_cfg(&stCfg);
-  bf_cluster_cooldown_mark("dev_desktop", "agy", "QUOTA_EXHAUSTED", "quota", 120u, 0, "retry_after");
+  bf_cluster_cooldown_mark("dev_desktop", "agy", "QUOTA_EXHAUSTED", "quota", 120u, 0,
+                           "retry_after");
 
   stSp.pcLabel = "cd-blocked";
   stSp.pcExecDeviceID = "dev_desktop";

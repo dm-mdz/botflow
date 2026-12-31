@@ -11,6 +11,7 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
@@ -42,10 +43,7 @@ extern int bf_svc_blob_download_stream(dm_in const char *pcReqJson, dm_in size_t
 
 static void make_test_dir(char *pcOut, size_t uCap, const char *pcSuffix)
 {
-  int iN = snprintf(pcOut, uCap, "/tmp/bf_p3_test_blob_%s", pcSuffix);
-  T_CHECK((iN > 0) && ((size_t)iN < uCap));
-  (void)dm_fs_rm_rf(pcOut);
-  T_CHECK(DM_OK == dm_fs_mkdir_p(pcOut, 0700));
+  T_CHECK(DM_OK == bf_test_db_fixture_make_dir(pcSuffix, pcOut, uCap));
 }
 
 static bool_t path_exists(const char *pcPath)

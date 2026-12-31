@@ -106,22 +106,25 @@ static bool_t bf__tool_entry_exists_or_symlink(dm_in const char *pcPath)
 
 static bool_t bf__tool_is_under_dir(dm_in const char *pcRoot, dm_in const char *pcTarget)
 {
-  size_t uRootLen = strlen(pcRoot);
-  size_t uTargetLen = strlen(pcTarget);
-  bool_t bWinDrive =
-      ((uRootLen >= 2u) && (DM_TRUE == bf__tool_is_alpha(pcRoot[0])) && (':' == pcRoot[1]))
-          ? DM_TRUE
-          : DM_FALSE;
+  char acRootNorm[DM_FS_PATH_MAX];
+  char acTargetNorm[DM_FS_PATH_MAX];
+  size_t uRootLen = 0u;
+  size_t uTargetLen = 0u;
+  bool_t bWinDrive = DM_FALSE;
   size_t uI = 0u;
 
-  while ((uRootLen > 1u) && (('/' == pcRoot[uRootLen - 1u]) || ('\\' == pcRoot[uRootLen - 1u])))
+  if ((DM_OK != dm_fs_path_normalize(pcRoot, acRootNorm, sizeof(acRootNorm))) ||
+      (DM_OK != dm_fs_path_normalize(pcTarget, acTargetNorm, sizeof(acTargetNorm))))
   {
-    if ((DM_TRUE == bWinDrive) && (3u == uRootLen))
-    {
-      break;
-    }
-    uRootLen--;
+    return DM_FALSE;
   }
+  uRootLen = strlen(acRootNorm);
+  uTargetLen = strlen(acTargetNorm);
+  bWinDrive = ((uRootLen >= 3u) && (DM_TRUE == bf__tool_is_alpha(acRootNorm[0])) &&
+               (':' == acRootNorm[1]) && ('/' == acRootNorm[2]))
+                  ? DM_TRUE
+                  : DM_FALSE;
+
   if (uTargetLen < uRootLen)
   {
     return DM_FALSE;
@@ -130,15 +133,13 @@ static bool_t bf__tool_is_under_dir(dm_in const char *pcRoot, dm_in const char *
   {
     for (uI = 0u; uI < uRootLen; uI++)
     {
-      char cA = ('\\' == pcRoot[uI]) ? '/' : bf__tool_ascii_lower(pcRoot[uI]);
-      char cB = ('\\' == pcTarget[uI]) ? '/' : bf__tool_ascii_lower(pcTarget[uI]);
-      if (cA != cB)
+      if (bf__tool_ascii_lower(acRootNorm[uI]) != bf__tool_ascii_lower(acTargetNorm[uI]))
       {
         return DM_FALSE;
       }
     }
   }
-  else if (0 != memcmp(pcRoot, pcTarget, uRootLen))
+  else if (0 != memcmp(acRootNorm, acTargetNorm, uRootLen))
   {
     return DM_FALSE;
   }
@@ -146,11 +147,11 @@ static bool_t bf__tool_is_under_dir(dm_in const char *pcRoot, dm_in const char *
   {
     return DM_TRUE;
   }
-  if (((1u == uRootLen) && ('/' == pcRoot[0])) || ((DM_TRUE == bWinDrive) && (3u == uRootLen)))
+  if (((1u == uRootLen) && ('/' == acRootNorm[0])) || ((DM_TRUE == bWinDrive) && (3u == uRootLen)))
   {
     return DM_TRUE;
   }
-  return (('/' == pcTarget[uRootLen]) || ('\\' == pcTarget[uRootLen])) ? DM_TRUE : DM_FALSE;
+  return ('/' == acTargetNorm[uRootLen]) ? DM_TRUE : DM_FALSE;
 }
 
 static bool_t bf__tool_is_abs_path(dm_in const char *pcPath)
@@ -1098,4 +1099,196 @@ int bf_biz_tool_attach_find_sha_by_path_db(dm_in dm_db_st *pstDb, dm_in const ch
   }
   dm_db_finalize(pstStmt);
   return DM_NOT_FOUND;
+}
+
+/* ======================== B4 异步 DB 统一作业提交（Option A L3 剥离） ======================== */
+
+typedef struct bf__tool_db_async_ctx
+{
+  bf_tool_db_job_st *pstJob;
+  bf_tool_db_done_cb pfDone;
+  void *pvUser;
+} bf__tool_db_async_ctx_st;
+
+static int bf__tool_db_exec_browser_or_cua(dm_in dm_db_st *pstDb, dm_io bf_tool_db_job_st *pstJ)
+{
+  if (BF_TOOL_DB_OP_BROWSER_ACL_SET == pstJ->eOp)
+  {
+    if (pstJ->i64ID > 0)
+    {
+      pstJ->iRc = bf_biz_tool_browser_acl_update_db(pstDb, pstJ->i64ID, pstJ->i64ProjID,
+                                                    pstJ->acStr1, pstJ->acStr2, pstJ->bFlag1);
+      pstJ->i64OutID = pstJ->i64ID;
+    }
+    else
+    {
+      pstJ->iRc = bf_biz_tool_browser_acl_set_db(pstDb, pstJ->i64ProjID, pstJ->acStr1, pstJ->acStr2,
+                                                 pstJ->bFlag1, &pstJ->i64OutID);
+    }
+    if (DM_OK == pstJ->iRc)
+    {
+      (void)bf_biz_tool_browser_acl_list_db(pstDb, pstJ->i64ProjID, pstJ->astAclOut,
+                                            BF_BROWSER_ACL_MAX, &pstJ->u32CountOut);
+    }
+    return pstJ->iRc;
+  }
+  if (BF_TOOL_DB_OP_BROWSER_ACL_DELETE == pstJ->eOp)
+  {
+    pstJ->iRc = bf_biz_tool_browser_acl_delete_db(pstDb, pstJ->i64ID, pstJ->i64ProjID);
+    pstJ->i64OutID = pstJ->i64ID;
+    if (DM_OK == pstJ->iRc)
+    {
+      (void)bf_biz_tool_browser_acl_list_db(pstDb, pstJ->i64ProjID, pstJ->astAclOut,
+                                            BF_BROWSER_ACL_MAX, &pstJ->u32CountOut);
+    }
+    return pstJ->iRc;
+  }
+  if (BF_TOOL_DB_OP_BROWSER_ACL_LIST == pstJ->eOp)
+  {
+    pstJ->iRc = bf_biz_tool_browser_acl_list_db(pstDb, pstJ->i64ProjID, pstJ->astAclOut,
+                                                BF_BROWSER_ACL_MAX, &pstJ->u32CountOut);
+    return pstJ->iRc;
+  }
+  if (BF_TOOL_DB_OP_CU_ACTION == pstJ->eOp)
+  {
+    bf_tool_cua_action_req_st stReq;
+    memset(&stReq, 0, sizeof(stReq));
+    stReq.i64ProjID = pstJ->i64ProjID;
+    stReq.i64BotID = pstJ->i64BotID;
+    stReq.i64TurnID = pstJ->i64TurnID;
+    stReq.pcAction = pstJ->acStr1;
+    stReq.pcTargetDesc = pstJ->acStr2;
+    stReq.pcChannelKind = ('\0' != pstJ->acStr3[0]) ? pstJ->acStr3 : "local";
+    stReq.i32X = pstJ->i32Int1;
+    stReq.i32Y = pstJ->i32Int2;
+    stReq.i64HumanIdleMs = -1;
+    pstJ->iRc = bf_biz_tool_cua_action_db(pstDb, &stReq, &pstJ->i64OutID);
+    return pstJ->iRc;
+  }
+  pstJ->iRc = bf_biz_tool_cua_audit_list_db(pstDb, pstJ->i64ProjID, pstJ->u32Limit,
+                                            pstJ->pastAudOut, pstJ->u32AudCap, &pstJ->u32CountOut);
+  return pstJ->iRc;
+}
+
+static int bf__tool_db_exec_git_or_attach(dm_in dm_db_st *pstDb, dm_io bf_tool_db_job_st *pstJ)
+{
+  switch (pstJ->eOp)
+  {
+  case BF_TOOL_DB_OP_GIT_REVIEW_ADD:
+  {
+    bf_tool_review_add_st stReq;
+    memset(&stReq, 0, sizeof(stReq));
+    stReq.i64ProjID = pstJ->i64ProjID;
+    stReq.pcFilePath = pstJ->acStr1;
+    stReq.i32LineNo = pstJ->i32Int1;
+    stReq.pcBody = pstJ->acStr2;
+    pstJ->iRc = bf_biz_tool_git_review_add_db(pstDb, &stReq, &pstJ->i64OutID);
+    break;
+  }
+  case BF_TOOL_DB_OP_GIT_REVIEW_LIST:
+    pstJ->iRc = bf_biz_tool_git_review_list_db(pstDb, pstJ->i64ProjID,
+                                               ('\0' != pstJ->acStr1[0]) ? pstJ->acStr1 : NULL,
+                                               pstJ->astRevOut, 64u, &pstJ->u32CountOut);
+    break;
+  case BF_TOOL_DB_OP_GIT_REVIEW_RESOLVE:
+    pstJ->iRc = bf_biz_tool_git_review_resolve_db(pstDb, pstJ->i64ID, pstJ->acStr1);
+    break;
+  case BF_TOOL_DB_OP_FILE_ATTACH_ADD:
+  {
+    bf_tool_attach_add_st stReq;
+    memset(&stReq, 0, sizeof(stReq));
+    stReq.i64ProjID = pstJ->i64ProjID;
+    stReq.i64BotID = pstJ->i64BotID;
+    stReq.i64ConvID = pstJ->i64ConvID;
+    stReq.pcFilePath = pstJ->acStr2;
+    stReq.pcMimeType = ('\0' != pstJ->acStr3[0]) ? pstJ->acStr3 : "application/octet-stream";
+    stReq.pcStorageMode = ('\0' != pstJ->acStr4[0]) ? pstJ->acStr4 : "ref";
+    pstJ->iRc = bf_biz_tool_attach_add_db(pstDb, pstJ->acStr1, &stReq, &pstJ->i64OutID);
+    break;
+  }
+  case BF_TOOL_DB_OP_FILE_ATTACH_LIST:
+    pstJ->iRc = bf_biz_tool_attach_list_db(pstDb, pstJ->i64ProjID, pstJ->i64BotID, pstJ->astAttOut,
+                                           64u, &pstJ->u32CountOut);
+    break;
+  case BF_TOOL_DB_OP_ATTACH_POLICY_SET:
+    pstJ->iRc =
+        bf_biz_tool_attach_policy_set_db(pstDb, pstJ->i32Int1, &pstJ->stPolOut.i64UpdatedMs);
+    pstJ->stPolOut.i32RetentionDays = pstJ->i32Int1;
+    break;
+  case BF_TOOL_DB_OP_ATTACH_POLICY_GET:
+    pstJ->iRc = bf_biz_tool_attach_policy_get_db(pstDb, &pstJ->stPolOut);
+    break;
+  case BF_TOOL_DB_OP_ATTACH_CLEANUP:
+  {
+    bf_tool_cleanup_req_st stReq;
+    memset(&stReq, 0, sizeof(stReq));
+    stReq.i64ProjID = pstJ->i64ProjID;
+    stReq.pi64Ids = (pstJ->u32IdCount > 0u) ? pstJ->pi64Ids : NULL;
+    stReq.u32IdCount = pstJ->u32IdCount;
+    stReq.bClearAll = pstJ->bFlag1;
+    stReq.bDryRun = pstJ->bFlag2;
+    stReq.i32Days = pstJ->i32Int1;
+    pstJ->iRc = bf_biz_tool_attach_cleanup_db(pstDb, pstJ->acStr1, &stReq, &pstJ->stCleanOut);
+    break;
+  }
+  default:
+    pstJ->iRc = DM_NOT_FOUND;
+    break;
+  }
+  return pstJ->iRc;
+}
+
+static int bf__tool_db_async_work(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  bf__tool_db_async_ctx_st *pstC = (bf__tool_db_async_ctx_st *)pvUser;
+  if ((NULL == pstDb) || (NULL == pstC) || (NULL == pstC->pstJob))
+  {
+    return DM_INVALID;
+  }
+  if ((pstC->pstJob->eOp >= BF_TOOL_DB_OP_BROWSER_ACL_SET) &&
+      (pstC->pstJob->eOp <= BF_TOOL_DB_OP_CU_AUDIT_LIST))
+  {
+    return bf__tool_db_exec_browser_or_cua(pstDb, pstC->pstJob);
+  }
+  return bf__tool_db_exec_git_or_attach(pstDb, pstC->pstJob);
+}
+
+static void bf__tool_db_async_done(dm_in int iRc, dm_io void *pvUser)
+{
+  bf__tool_db_async_ctx_st *pstC = (bf__tool_db_async_ctx_st *)pvUser;
+  if (NULL == pstC)
+  {
+    return;
+  }
+  if (NULL != pstC->pfDone)
+  {
+    pstC->pfDone(iRc, pstC->pstJob, pstC->pvUser);
+  }
+  dm_free_tag(pstC);
+}
+
+int bf_biz_tool_run_db_async(dm_io bf_tool_db_job_st *pstJob, dm_in bf_tool_db_done_cb pfDone,
+                             dm_io void *pvUser)
+{
+  bf__tool_db_async_ctx_st *pstC = NULL;
+  int iRc = DM_OK;
+
+  if ((NULL == pstJob) || (NULL == pfDone))
+  {
+    return DM_INVALID;
+  }
+  pstC = (bf__tool_db_async_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstC)
+  {
+    return DM_ALLOC;
+  }
+  pstC->pstJob = pstJob;
+  pstC->pfDone = pfDone;
+  pstC->pvUser = pvUser;
+  iRc = dm_db_submit(bf__tool_db_async_work, bf__tool_db_async_done, pstC);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstC);
+  }
+  return iRc;
 }

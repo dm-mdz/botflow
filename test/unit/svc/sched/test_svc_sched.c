@@ -6,13 +6,15 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/db.h>
 #include <dm/fs_util.h>
 #include <dm/mem.h>
 
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "svc/sched/bf_svc_sched.h"
+
+extern uint32 sched_active_count(dm_in bf_sched_scope_et eScope);
 
 #include <stdio.h>
 #include <string.h>
@@ -199,9 +201,7 @@ static int test_tc_svc_020_slot_256_and_cooldown_persist(void)
   uint32 u32CooldownFires = 0u;
   int64 i64BaseMs = 0;
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_p2a_m5_sched_%d", (int)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("p2a_m5_sched", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDbPath, sizeof(acDbPath), "%s/sched.db", acDir);
 
   /* 1. 连续注册 256 个槽位，第 257 个返 BF_SCHED_E_FULL(-214001)，全部取消后底层单定时器停表 */
@@ -430,6 +430,158 @@ static int test_tc_svc_sched_same_tick_cancel_no_uaf(void)
   return 0;
 }
 
+/* ============================ BF-909 回归：快速 mark/clear->fini->close->reopen 持久化
+ * ============================ */
+
+static int test_bf909_rapid_cooldown_flush_on_fini_close(void)
+{
+  char acDir[256];
+  char acDbPath[300];
+  int64 i64BaseMs = 0;
+  uint32 u32Iter = 0u;
+
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf909_sched", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDbPath, sizeof(acDbPath), "%s/sched_bf909.db", acDir);
+
+  {
+    dm_timeval64_st stTv;
+    memset(&stTv, 0, sizeof(stTv));
+    (void)dm_gettimeofday(&stTv);
+    i64BaseMs = (stTv.tv_sec * 1000LL) + (stTv.tv_usec / 1000LL);
+  }
+
+  for (u32Iter = 0u; u32Iter < 5u; u32Iter++)
+  {
+    char acKeyA[48];
+    char acKeyB[48];
+    (void)snprintf(acKeyA, sizeof(acKeyA), "bf909.rapid.a.%u", u32Iter);
+    (void)snprintf(acKeyB, sizeof(acKeyB), "bf909.rapid.b.%u", u32Iter);
+
+    /* 1. 快速 mark 后 0 等待立即 fini -> dm_db_close，验证排空落盘不因 epoch 递增被跳过 */
+    ASSERT_EQ(dm_db_open(acDbPath), DM_OK);
+    dm_set_init_phase(DM_TRUE);
+    ASSERT_EQ(bf_svc_sched_init(DM_TRUE, 40u + (uint64)u32Iter), DM_OK);
+    dm_set_init_phase(DM_FALSE);
+
+    ASSERT_EQ(sched_cooldown_mark(acKeyA, i64BaseMs, 60000LL), DM_OK);
+    ASSERT_EQ(sched_cooldown_mark(acKeyB, i64BaseMs, 60000LL), DM_OK);
+    bf_svc_sched_fini();
+    dm_db_close();
+    drain_loop();
+
+    /* 2. 重开验证双键均持久化，随即快速 clear keyA 后 0 等待 fini -> dm_db_close */
+    ASSERT_EQ(dm_db_open(acDbPath), DM_OK);
+    dm_set_init_phase(DM_TRUE);
+    ASSERT_EQ(bf_svc_sched_init(DM_TRUE, 50u + (uint64)u32Iter), DM_OK);
+    dm_set_init_phase(DM_FALSE);
+
+    ASSERT_EQ(sched_cooldown_active(acKeyA, i64BaseMs + 30000LL), DM_TRUE);
+    ASSERT_EQ(sched_cooldown_active(acKeyA, i64BaseMs + 61000LL), DM_FALSE);
+    ASSERT_EQ(sched_cooldown_active(acKeyB, i64BaseMs + 30000LL), DM_TRUE);
+
+    sched_cooldown_clear(acKeyA);
+    bf_svc_sched_fini();
+    dm_db_close();
+    drain_loop();
+
+    /* 3. 再次重开验证 keyA 删除落盘且 keyB 保留 */
+    ASSERT_EQ(dm_db_open(acDbPath), DM_OK);
+    dm_set_init_phase(DM_TRUE);
+    ASSERT_EQ(bf_svc_sched_init(DM_TRUE, 60u + (uint64)u32Iter), DM_OK);
+    dm_set_init_phase(DM_FALSE);
+
+    ASSERT_EQ(sched_cooldown_active(acKeyA, i64BaseMs + 1000LL), DM_FALSE);
+    ASSERT_EQ(sched_cooldown_active(acKeyB, i64BaseMs + 30000LL), DM_TRUE);
+
+    bf_svc_sched_fini();
+    dm_db_close();
+    drain_loop();
+  }
+
+  (void)dm_fs_rm_rf(acDir);
+  printf("[PASS] BF-909 rapid_cooldown_flush_on_fini_close\n");
+  return 0;
+}
+
+/* ============================ BF-906 回归：sched_is_primary 与 PRIMARY_ONLY 拒绝/降从 0 触发
+ * ============================ */
+
+static int test_bf906_sched_is_primary_and_demote_zero_fire(void)
+{
+  fire_counter_st stCnt;
+  bf_sched_job_req_st stReq;
+  uint32 u32JobId = 0u;
+
+  memset(&stCnt, 0, sizeof(stCnt));
+
+  /* 1. 未初始化时 sched_is_primary() 必为 DM_FALSE */
+  ASSERT_EQ(sched_is_primary(), DM_FALSE);
+
+  /* 2. 非主初始化：sched_is_primary() == DM_FALSE 且 PRIMARY_ONLY 注册被拒 */
+  ASSERT_EQ(bf_svc_sched_init(DM_FALSE, 70u), DM_OK);
+  ASSERT_EQ(sched_is_primary(), DM_FALSE);
+
+  memset(&stReq, 0, sizeof(stReq));
+  stReq.pcKey = "bf906.reject.follower";
+  stReq.eScope = BF_SCHED_SCOPE_PRIMARY_ONLY;
+  stReq.u32DelayMs = 20u;
+  stReq.u32RepeatMs = 20u;
+  stReq.pfCb = on_primary_job;
+  stReq.pvUser = &stCnt;
+  ASSERT_EQ(sched_schedule(&stReq, &u32JobId), BF_SCHED_E_NOT_PRIMARY);
+  ASSERT_EQ(sched_active_count(BF_SCHED_SCOPE_PRIMARY_ONLY), 0u);
+
+  /* 3. 升主后 sched_is_primary() == DM_TRUE，挂起一次性与周期性 PRIMARY_ONLY + 1 个 LOCAL_ONLY */
+  sched_set_primary(DM_TRUE, 71u);
+  ASSERT_EQ(sched_is_primary(), DM_TRUE);
+
+  stReq.pcKey = "bf906.primary.oneshot";
+  stReq.u32DelayMs = 30u;
+  stReq.u32RepeatMs = 0u;
+  ASSERT_EQ(sched_schedule(&stReq, &u32JobId), DM_OK);
+
+  stReq.pcKey = "bf906.primary.repeat";
+  stReq.u32DelayMs = 25u;
+  stReq.u32RepeatMs = 25u;
+  ASSERT_EQ(sched_schedule(&stReq, &u32JobId), DM_OK);
+
+  stReq.pcKey = "bf906.local.keep";
+  stReq.eScope = BF_SCHED_SCOPE_LOCAL_ONLY;
+  stReq.u32DelayMs = 25u;
+  stReq.u32RepeatMs = 25u;
+  stReq.pfCb = on_local_job;
+  ASSERT_EQ(sched_schedule(&stReq, &u32JobId), DM_OK);
+
+  ASSERT_EQ(sched_active_count(BF_SCHED_SCOPE_PRIMARY_ONLY), 2u);
+  ASSERT_EQ(sched_active_count(BF_SCHED_SCOPE_LOCAL_ONLY), 1u);
+
+  /* 4. 触发前降从：sched_is_primary() 立即转 DM_FALSE，PRIMARY_ONLY 清零且 0 触发 */
+  sched_set_primary(DM_FALSE, 72u);
+  ASSERT_EQ(sched_is_primary(), DM_FALSE);
+  ASSERT_EQ(sched_active_count(BF_SCHED_SCOPE_PRIMARY_ONLY), 0u);
+  ASSERT_EQ(sched_active_count(BF_SCHED_SCOPE_LOCAL_ONLY), 1u);
+
+  run_loop_ms(120u);
+  ASSERT_EQ(stCnt.u32PrimaryFires, 0u);
+  ASSERT_TRUE(stCnt.u32LocalFires >= 2u);
+
+  /* 5. 降从后再注册 PRIMARY_ONLY 仍返回 BF_SCHED_E_NOT_PRIMARY */
+  stReq.pcKey = "bf906.reject.after.demote";
+  stReq.eScope = BF_SCHED_SCOPE_PRIMARY_ONLY;
+  stReq.pfCb = on_primary_job;
+  ASSERT_EQ(sched_schedule(&stReq, &u32JobId), BF_SCHED_E_NOT_PRIMARY);
+
+  /* 6. 主态直接 fini 后 sched_is_primary() 必回落 DM_FALSE */
+  sched_set_primary(DM_TRUE, 73u);
+  ASSERT_EQ(sched_is_primary(), DM_TRUE);
+  bf_svc_sched_fini();
+  ASSERT_EQ(sched_is_primary(), DM_FALSE);
+  drain_loop();
+
+  printf("[PASS] BF-906 sched_is_primary_and_demote_zero_fire\n");
+  return 0;
+}
+
 int main(void)
 {
   size_t uLeaked = 0u;
@@ -446,6 +598,14 @@ int main(void)
     return 1;
   }
   if (0 != test_tc_svc_sched_same_tick_cancel_no_uaf())
+  {
+    return 1;
+  }
+  if (0 != test_bf909_rapid_cooldown_flush_on_fini_close())
+  {
+    return 1;
+  }
+  if (0 != test_bf906_sched_is_primary_and_demote_zero_fire())
   {
     return 1;
   }

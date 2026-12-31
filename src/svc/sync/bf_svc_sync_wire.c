@@ -11,6 +11,8 @@
 #include "bf_svc_sync_priv.h"
 #include "common/bf_dfx_log.h"
 
+#include <dm/codec.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -58,41 +60,21 @@ uint32 sync__chan_max_bytes(dm_in uint8 u8ChanID)
   }
 }
 
-static int sync__hex_nibble(dm_in char cCh)
-{
-  if ((cCh >= '0') && (cCh <= '9'))
-  {
-    return cCh - '0';
-  }
-  if ((cCh >= 'a') && (cCh <= 'f'))
-  {
-    return 10 + (cCh - 'a');
-  }
-  if ((cCh >= 'A') && (cCh <= 'F'))
-  {
-    return 10 + (cCh - 'A');
-  }
-  return -1;
-}
-
 bool_t sync__hex_decode(dm_in const char *pcHex, dm_out uint8 *pu8Out, dm_in size_t uOutLen)
 {
-  size_t uI = 0u;
-  if ((NULL == pcHex) || (NULL == pu8Out) || (strlen(pcHex) != (uOutLen * 2u)))
+  size_t uHexLen = 0u;
+  size_t uDecLen = uOutLen;
+
+  if ((NULL == pcHex) || (NULL == pu8Out))
   {
     return DM_FALSE;
   }
-  for (uI = 0u; uI < uOutLen; uI++)
+  uHexLen = strlen(pcHex);
+  if (uHexLen != (uOutLen * 2u))
   {
-    int iHi = sync__hex_nibble(pcHex[uI * 2u]);
-    int iLo = sync__hex_nibble(pcHex[uI * 2u + 1u]);
-    if ((iHi < 0) || (iLo < 0))
-    {
-      return DM_FALSE;
-    }
-    pu8Out[uI] = (uint8)(((uint)iHi << 4u) | (uint)iLo);
+    return DM_FALSE;
   }
-  return DM_TRUE;
+  return (DM_OK == dm_hex_decode(pcHex, uHexLen, pu8Out, &uDecLen)) ? DM_TRUE : DM_FALSE;
 }
 
 bf__sync_entity_st *sync__find_entity(dm_in const char *pcType)
@@ -336,15 +318,15 @@ bool_t sync__append_json_escaped(dm_io char **ppcBuf, dm_io size_t *puLen, dm_io
 /* 解析 JSON 键内 4 位十六进制 \uXXXX */
 static bool_t sync__parse_hex4(dm_in const char *pcS, dm_out uint32 *pu32Code)
 {
-  int i0 = sync__hex_nibble(pcS[0]);
-  int i1 = sync__hex_nibble(pcS[1]);
-  int i2 = sync__hex_nibble(pcS[2]);
-  int i3 = sync__hex_nibble(pcS[3]);
-  if ((i0 < 0) || (i1 < 0) || (i2 < 0) || (i3 < 0))
+  uint8 au8Bytes[2];
+  size_t uDecLen = sizeof(au8Bytes);
+
+  if ((NULL == pcS) || (NULL == pu32Code) ||
+      (DM_OK != dm_hex_decode(pcS, 4u, au8Bytes, &uDecLen)) || (2u != uDecLen))
   {
     return DM_FALSE;
   }
-  *pu32Code = ((uint32)i0 << 12u) | ((uint32)i1 << 8u) | ((uint32)i2 << 4u) | (uint32)i3;
+  *pu32Code = ((uint32)au8Bytes[0] << 8u) | (uint32)au8Bytes[1];
   return DM_TRUE;
 }
 
@@ -978,6 +960,63 @@ int sync__cursor_upsert_db(dm_in dm_db_st *pstDb, dm_in const char *pcPeerID, dm
   iRc = dm_db_step(pstStmt);
   dm_db_finalize(pstStmt);
   return iRc;
+}
+
+int sync__cursor_get_db(dm_in dm_db_st *pstDb, dm_in const char *pcPeerID,
+                        dm_out int64 *pi64LastReconcileMsOut, dm_out int64 *pi64UpdatedMsOut)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int iRc = DM_OK;
+
+  if (NULL != pi64LastReconcileMsOut)
+  {
+    *pi64LastReconcileMsOut = 0;
+  }
+  if (NULL != pi64UpdatedMsOut)
+  {
+    *pi64UpdatedMsOut = 0;
+  }
+  if ((NULL == pstDb) || (NULL == pcPeerID) || ('\0' == pcPeerID[0]))
+  {
+    return DM_INVALID;
+  }
+  iRc = dm_db_prep(pstDb,
+                   "SELECT last_reconcile_ms, updated_ms FROM sync_peer_cursor "
+                   "WHERE peer_device_id = ?1;",
+                   &pstStmt);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  (void)dm_db_bind_text(pstStmt, 1, pcPeerID, -1);
+  iRc = dm_db_step(pstStmt);
+  if (DM_DB_ROW == iRc)
+  {
+    if (NULL != pi64LastReconcileMsOut)
+    {
+      *pi64LastReconcileMsOut = dm_db_col_int64(pstStmt, 0);
+    }
+    if (NULL != pi64UpdatedMsOut)
+    {
+      *pi64UpdatedMsOut = dm_db_col_int64(pstStmt, 1);
+    }
+    iRc = DM_OK;
+  }
+  dm_db_finalize(pstStmt);
+  return iRc;
+}
+
+int64 sync__cursor_since_ms(dm_in int64 i64CursorMs, dm_in int64 i64NowMs)
+{
+  if (i64CursorMs <= 0)
+  {
+    return 0;
+  }
+  if ((i64NowMs > i64CursorMs) && ((i64NowMs - i64CursorMs) >= BF_SYNC_TOMBSTONE_KEEP_MS))
+  {
+    return 0;
+  }
+  return (i64CursorMs > BF_SYNC_CURSOR_SKEW_MS) ? (i64CursorMs - BF_SYNC_CURSOR_SKEW_MS) : 1;
 }
 
 /* ========================================================================== */

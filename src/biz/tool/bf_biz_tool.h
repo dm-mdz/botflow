@@ -34,6 +34,9 @@ extern "C"
 #ifndef BF_TOOL_E_SCRIPT_TIMEOUT
 #define BF_TOOL_E_SCRIPT_TIMEOUT (-206005)
 #endif
+#ifndef BF_TOOL_E_HUMAN_PREEMPTED_EXIT
+#define BF_TOOL_E_HUMAN_PREEMPTED_EXIT (-206006)
+#endif
 #ifndef BF_PROC_E_FULL
 #define BF_PROC_E_FULL (-201005)
 #endif
@@ -62,6 +65,9 @@ extern "C"
 #define BF_PREVIEW_TOKEN_MAX_USES 3u
 
 #define BF_CUA_IDLE_YIELD_MS 2000u
+#define BF_CUA_HUMAN_QUIET_MS 1500u
+#define BF_CUA_RETRY_BASE_SEC_DEFAULT 3u
+#define BF_CUA_MAX_PREEMPT_RETRIES 3u
 #define BF_CUA_LEASE_TTL_MS 15000LL
 #define BF_CUA_AUDIT_LIMIT_DEFAULT 100u
 #define BF_CUA_AUDIT_LIMIT_MAX 200u
@@ -299,6 +305,12 @@ typedef struct bf_cua_lease
   char acHolderDev[64];
   int64 i64ExpireMs;
   bool_t bTakeoverPaused;
+  char acControlMode[16]; /* "foreground" | "background" */
+  char acBorderState[16]; /* "active" | "paused_human" | "none" */
+  uint32 u32PreemptCount;
+  uint32 u32RetryBaseSec;
+  int64 i64NextRetryAtMs;
+  bool_t bAutoExited;
 } bf_cua_lease_st;
 
 struct bf_tool_cua_action_req
@@ -311,6 +323,8 @@ struct bf_tool_cua_action_req
   const char *pcScreenshotPath;
   const char *pcRemoteDeviceID;
   const char *pcChannelKind; /* "local" | "peer_exec" | "mobile_takeover" | "human_takeover" */
+  const char *pcControlMode; /* "foreground" (default) | "background" */
+  uint32 u32RetryBaseSecOpt; /* >0 时覆盖基础退避秒数（默认 3s -> 3s/6s/12s） */
   int32 i32X;
   int32 i32Y;
   bool_t bNormCoord; /* 是否使用 [0,1] 归一化浮点坐标 */
@@ -325,8 +339,8 @@ struct bf_tool_cua_action_req
   uint32 u32Modifiers;  /* DM_SCR_MOD_* 位掩码 */
   const char *pcKey;    /* 按键名 / 组合键 */
   const char *pcText;   /* 输入文本 */
-  int64 i64NowMs;       /* 0 = 使用当前系统 UTC 毫秒 */
-  int64 i64HumanIdleMs; /* >=0 时覆盖空闲探测（便于确定性测试）；<0 时走注册钩子 */
+  int64 i64NowMs;       /* 0 = 当前 UTC 毫秒 */
+  int64 i64HumanIdleMs; /* >=0 覆盖空闲；<0 走钩子 */
 };
 
 typedef struct bf_tool_cu_audit_item
@@ -369,6 +383,8 @@ int bf_biz_tool_term_open(dm_in const bf_tool_term_open_req_st *pstReq,
                           dm_out bf_tool_term_info_st *pstOut);
 int bf_biz_tool_term_owner_proj(dm_in uint32 u32TermID, dm_out int64 *pi64ProjIDOut);
 int bf_biz_tool_term_write(dm_in uint32 u32TermID, dm_in const void *pvData, dm_in uint32 u32Len);
+int bf_biz_tool_term_register_secret(dm_in uint32 u32TermID, dm_in const char *pcSecret,
+                                     dm_in size_t uSecretLen);
 int bf_biz_tool_term_set_diff_hint(dm_in uint32 u32TermID, dm_in bool_t bIsDiff);
 int bf_biz_tool_term_resize(dm_in uint32 u32TermID, dm_in uint16 u16Cols, dm_in uint16 u16Rows);
 int bf_biz_tool_term_close(dm_in uint32 u32TermID);
@@ -524,9 +540,136 @@ int bf_biz_tool_file_preview_token_consume_ex(dm_in const char *pcToken, dm_in i
                                               dm_out char *pcFileNameOutOpt,
                                               dm_in size_t uFileNameCap,
                                               dm_out uint32 *pu32RemainingUses);
+int bf_biz_tool_file_preview_token_peek_ex(dm_in const char *pcToken, dm_in int64 i64NowMs,
+                                           dm_out char *pcResolvedPathOut, dm_in size_t uPathCap,
+                                           dm_out char *pcMimeOutOpt, dm_in size_t uMimeCap,
+                                           dm_out char *pcFileNameOutOpt, dm_in size_t uFileNameCap,
+                                           dm_out uint32 *pu32RemainingUses);
 int bf_biz_tool_save_attachment_blob(dm_in const bf_tool_attach_save_req_st *pstReq,
                                      dm_out bf_tool_attach_save_res_st *pstOut);
 bool_t bf_biz_tool_get_managed_attach_dir(dm_out char *pcOut, dm_in size_t uCap);
+
+/* BF-870: 权威媒体元数据与 jailed file:// URI 归一化 */
+typedef struct bf_tool_media_meta
+{
+  char acPreviewUrl[128];
+  char acThumbUrl[144];
+  char acMimeType[96];
+  char acFileExt[16];
+  char acSourceDeviceID[64];
+  bool_t bIsLocal;
+  bool_t bCanInlinePreview;
+} bf_tool_media_meta_st;
+
+int bf_biz_tool_normalize_file_uri(dm_in const char *pcIn, dm_out char *pcOut, dm_in size_t uCap);
+void bf_biz_tool_fill_media_meta(dm_in const char *pcNameOrPath, dm_in const char *pcMimeOpt,
+                                 dm_in const char *pcTokenOpt, dm_in const char *pcLocalDeviceID,
+                                 dm_in const char *pcSourceDeviceOpt, dm_in bool_t bFileIsLocal,
+                                 dm_out bf_tool_media_meta_st *pstOut);
+
+/* Train-3 Option A: L3 剥离至 biz/tool 的异步 DB 作业接口 */
+#define BF_TOOL_PREV_SCOPE_BOTS_MAX 32u
+
+typedef enum bf_tool_db_op
+{
+  BF_TOOL_DB_OP_BROWSER_ACL_SET = 1,
+  BF_TOOL_DB_OP_BROWSER_ACL_DELETE = 2,
+  BF_TOOL_DB_OP_BROWSER_ACL_LIST = 3,
+  BF_TOOL_DB_OP_CU_ACTION = 4,
+  BF_TOOL_DB_OP_CU_AUDIT_LIST = 5,
+  BF_TOOL_DB_OP_GIT_REVIEW_ADD = 6,
+  BF_TOOL_DB_OP_GIT_REVIEW_LIST = 7,
+  BF_TOOL_DB_OP_GIT_REVIEW_RESOLVE = 8,
+  BF_TOOL_DB_OP_FILE_ATTACH_ADD = 9,
+  BF_TOOL_DB_OP_FILE_ATTACH_LIST = 10,
+  BF_TOOL_DB_OP_ATTACH_POLICY_SET = 11,
+  BF_TOOL_DB_OP_ATTACH_POLICY_GET = 12,
+  BF_TOOL_DB_OP_ATTACH_CLEANUP = 13
+} bf_tool_db_op_et;
+
+typedef struct bf_tool_db_job
+{
+  bf_tool_db_op_et eOp;
+  int iRc;
+  int64 i64ID;
+  int64 i64ProjID;
+  int64 i64BotID;
+  int64 i64ConvID;
+  int64 i64TurnID;
+  int32 i32Int1;
+  int32 i32Int2;
+  uint32 u32Limit;
+  bool_t bFlag1;
+  bool_t bFlag2;
+  char acStr1[512];
+  char acStr2[512];
+  char acStr3[128];
+  char acStr4[128];
+  int64 *pi64Ids;
+  uint32 u32IdCount;
+  /* 输出暂存 */
+  int64 i64OutID;
+  bf_tool_attach_policy_st stPolOut;
+  bf_tool_cleanup_res_st stCleanOut;
+  uint32 u32CountOut;
+  bf_tool_acl_rule_st astAclOut[BF_BROWSER_ACL_MAX];
+  bf_tool_review_item_st astRevOut[64];
+  bf_tool_attach_item_st astAttOut[64];
+  bf_tool_cu_audit_item_st *pastAudOut;
+  uint32 u32AudCap;
+} bf_tool_db_job_st;
+
+typedef void (*bf_tool_db_done_cb)(dm_in int iRc, dm_io bf_tool_db_job_st *pstJob,
+                                   dm_io void *pvUser);
+
+int bf_biz_tool_run_db_async(dm_io bf_tool_db_job_st *pstJob, dm_in bf_tool_db_done_cb pfDone,
+                             dm_io void *pvUser);
+
+typedef struct bf_tool_preview_resolve_req
+{
+  bool_t bStageBlob;
+  int64 i64AttachID;
+  int64 i64ProjID;
+  int64 i64BotID;
+  int64 i64ConvID;
+  char acFilePath[1024];
+  char acSha256[65];
+  char acMimeHint[96];
+  char acFileName[160];
+  char acProjUid[64];
+  char acBotUid[64];
+} bf_tool_preview_resolve_req_st;
+
+typedef struct bf_tool_preview_resolve_res
+{
+  int64 i64ProjID;
+  int64 i64BotID;
+  char acFilePath[1024];
+  char acSha256[65];
+  char acBlobFallbackPath[1024];
+  char acMimeHint[96];
+  char acFileName[160];
+  char acBotUid[64];
+  int64 ai64ScopeBots[BF_TOOL_PREV_SCOPE_BOTS_MAX];
+  char aacScopeBotUids[BF_TOOL_PREV_SCOPE_BOTS_MAX][64];
+  uint32 u32ScopeBotCnt;
+  bf_tool_attach_item_st stAttach;
+} bf_tool_preview_resolve_res_st;
+
+typedef void (*bf_tool_preview_stage_done_cb)(dm_in int iRc, dm_in const char *pcSha256Hex,
+                                              dm_io void *pvUser);
+typedef void (*bf_tool_preview_resolve_done_cb)(dm_in int iRc,
+                                                dm_in const bf_tool_preview_resolve_res_st *pstRes,
+                                                dm_io void *pvUser);
+
+int bf_biz_tool_preview_stage_blob_async(dm_in const char *pcResolvedPath,
+                                         dm_in const char *pcShaOpt, dm_in const char *pcMimeHint,
+                                         dm_in const char *pcLocalDeviceID,
+                                         dm_in bf_tool_preview_stage_done_cb pfDone,
+                                         dm_io void *pvUser);
+int bf_biz_tool_preview_resolve_attach_async(dm_in const bf_tool_preview_resolve_req_st *pstReq,
+                                             dm_in bf_tool_preview_resolve_done_cb pfDone,
+                                             dm_io void *pvUser);
 
 /* ======================== 6. CUA 15s 独占租约、2s 让权与 AUD-15 ======================== */
 
@@ -540,6 +683,8 @@ int bf_biz_tool_cua_action_db(dm_in dm_db_st *pstDb, dm_in const bf_tool_cua_act
                               dm_out int64 *pi64AuditIdOut);
 int bf_biz_tool_cua_lease_status(dm_in int64 i64NowMs, dm_out bf_cua_lease_st *pstOut);
 void bf_biz_tool_cua_set_takeover_paused(dm_in bool_t bPaused);
+void bf_biz_tool_cua_set_retry_base_sec(dm_in uint32 u32BaseSec);
+int bf_biz_tool_cua_on_human_input(dm_in int64 i64NowMs, dm_in const char *pcReason);
 int bf_biz_tool_cua_lease_release(dm_in uint32 u32CallerRole, dm_in bool_t bForce,
                                   dm_in int64 i64BotIDOpt);
 int bf_biz_tool_cua_audit_list_db(dm_in dm_db_st *pstDb, dm_in int64 i64ProjIDOpt,

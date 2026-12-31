@@ -102,10 +102,15 @@ typedef struct bf_svc_push_hooks
 
 int bf_svc_push_init(dm_in const bf_svc_push_hooks_st *pstHooks);
 void bf_svc_push_fini(void);
+void bf_svc_push_reset_account_session(void);
 int bf_svc_push_register_hooks(dm_in const bf_svc_push_hooks_st *pstHooks);
 void bf_svc_push_set_state_cb(dm_in bf_svc_push_state_cb pfStateCb, dm_io void *pvUser);
 
 uint64 push_get_boot_epoch(void);
+uint64 push_get_global_seq(void);
+uint64 push_get_current_emit_seq(void);
+int push_check_replay_range(dm_in uint64 u64LastSeq, dm_out bool_t *pbNeedSnapshotOut,
+                            dm_out uint32 *pu32PendingCountOut);
 int push_presence_set(dm_in const bf_push_presence_set_st *pstSet);
 int push_presence_set_remote(dm_in const char *pcSrcPeerID, dm_in uint64 u64RemoteBootEpoch,
                              dm_in uint64 u64RemoteSeq,

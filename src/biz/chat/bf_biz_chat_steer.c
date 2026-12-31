@@ -292,6 +292,8 @@ typedef struct requeue_steer_job
 {
   int64 i64ConvID;
   int64 i64BotID;
+  int64 i64ZombieTurnID;
+  bool_t bReapZombieTurn;
   int64 ai64MsgIDs[BF_CHAT_BATCH_MSG_MAX];
   uint32 u32Count;
 } requeue_steer_job_st;
@@ -306,6 +308,23 @@ static int bf_chat__requeue_steer_db(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   if (DM_OK != iRc)
   {
     return iRc;
+  }
+  if ((DM_TRUE == pstJ->bReapZombieTurn) && (pstJ->i64ZombieTurnID > 0))
+  {
+    dm_stmt_st *pstZ = NULL;
+    if (DM_OK == dm_db_prep(pstDb,
+                            "UPDATE chat_turn SET status='interrupted', finished_ms=?1, "
+                            "error_msg='stale cross-device turn recovered' "
+                            "WHERE id=?2 AND status IN "
+                            "('queued','starting','running','streaming','cancelling');",
+                            &pstZ))
+    {
+      (void)dm_db_bind_int64(pstZ, 1, i64Now);
+      (void)dm_db_bind_int64(pstZ, 2, pstJ->i64ZombieTurnID);
+      (void)dm_db_step(pstZ);
+      dm_db_finalize(pstZ);
+    }
+    bf_chat__db_settle_reaped_turn_stream(pstDb, pstJ->i64ZombieTurnID, "interrupted", i64Now);
   }
   for (u32I = 0u; (DM_OK == iRc) && (u32I < pstJ->u32Count); u32I++)
   {
@@ -336,12 +355,18 @@ static void bf_chat__requeue_steer_done(dm_in int iRc, dm_io void *pvUser)
   requeue_steer_job_st *pstJ = (requeue_steer_job_st *)pvUser;
   if ((DM_OK == iRc) && (pstJ->i64ConvID > 0) && (pstJ->i64BotID > 0))
   {
+    if (DM_TRUE == pstJ->bReapZombieTurn)
+    {
+      bf_chat__cache_set_active_turn(pstJ->i64BotID, 0, 0);
+      bf_chat_mailbox_mark_idle(pstJ->i64BotID, pstJ->i64ZombieTurnID);
+    }
     (void)bf_chat_wake_dispatch_queued(pstJ->i64ConvID, pstJ->i64BotID, NULL, NULL);
   }
   dm_free_tag(pstJ);
 }
 
 void bf_chat__requeue_failed_steer(dm_in int64 i64ConvID, dm_in int64 i64BotID,
+                                   dm_in int64 i64SteerTurnID, dm_in int iSteerRc,
                                    dm_in const int64 *pi64MsgIDs, dm_in uint32 u32Count)
 {
   requeue_steer_job_st *pstJ = NULL;
@@ -358,12 +383,619 @@ void bf_chat__requeue_failed_steer(dm_in int64 i64ConvID, dm_in int64 i64BotID,
   }
   pstJ->i64ConvID = i64ConvID;
   pstJ->i64BotID = i64BotID;
+  pstJ->i64ZombieTurnID = i64SteerTurnID;
+  pstJ->bReapZombieTurn = ((DM_NOT_FOUND == iSteerRc) && (i64SteerTurnID > 0)) ? DM_TRUE : DM_FALSE;
   pstJ->u32Count = u32Use;
   memcpy(pstJ->ai64MsgIDs, pi64MsgIDs, sizeof(int64) * u32Use);
   if (DM_OK != dm_db_submit(bf_chat__requeue_steer_db, bf_chat__requeue_steer_done, pstJ))
   {
     dm_free_tag(pstJ);
   }
+}
+
+typedef struct interrupt_cancel_ctx
+{
+  int64 i64ConvID;
+  int64 i64BotID;
+} interrupt_cancel_ctx_st;
+
+static void bf_chat__interrupt_cancel_done(dm_in int iRc, dm_io void *pvUser)
+{
+  interrupt_cancel_ctx_st *pstC = (interrupt_cancel_ctx_st *)pvUser;
+
+  if (NULL == pstC)
+  {
+    return;
+  }
+  if ((DM_OK == iRc) && (pstC->i64ConvID > 0) && (pstC->i64BotID > 0))
+  {
+    (void)bf_chat_wake_dispatch_queued(pstC->i64ConvID, pstC->i64BotID, NULL, NULL);
+  }
+  dm_free_tag(pstC);
+}
+
+void bf_chat__handle_interrupt_send_fail(dm_in int iIntRc, dm_in int64 i64TurnID,
+                                         dm_in int64 i64BotID, dm_in int64 i64ConvID)
+{
+  bf_chat_mailbox_clear_preempt(i64BotID, i64ConvID);
+  if ((DM_NOT_FOUND == iIntRc) && (i64BotID > 0))
+  {
+    interrupt_cancel_ctx_st *pstC =
+        (interrupt_cancel_ctx_st *)dm_calloc_tag(1u, sizeof(*pstC), DM_MEM_TAG_SCENARIO);
+    if (NULL == pstC)
+    {
+      (void)bf_chat_turn_cancel(i64TurnID, i64BotID, NULL, NULL);
+      return;
+    }
+    pstC->i64ConvID = i64ConvID;
+    pstC->i64BotID = i64BotID;
+    if (DM_OK != bf_chat_turn_cancel(i64TurnID, i64BotID, bf_chat__interrupt_cancel_done, pstC))
+    {
+      dm_free_tag(pstC);
+    }
+  }
+}
+
+/* BF-742: 忙态竞态软重入队（严禁向人类冒裸 BOT_BUSY 错泡，仅硬队列满 >=64 才拒） */
+#define BF_CHAT_BUSY_QUEUE_MAX 64u
+
+typedef struct requeue_busy_job
+{
+  int64 i64ConvID;
+  int64 i64BotID;
+  int64 i64TurnID;
+  int64 ai64MsgIDs[BF_CHAT_BATCH_MSG_MAX];
+  uint32 u32Count;
+} requeue_busy_job_st;
+
+static int bf_chat__requeue_busy_db(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  requeue_busy_job_st *pstJ = (requeue_busy_job_st *)pvUser;
+  int64 i64Now = bf_now_utc_ms();
+  int64 i64Queued = 0;
+  dm_stmt_st *pstStmt = NULL;
+  uint32 u32I = 0u;
+  int iRc = dm_db_begin(pstDb);
+
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  if (DM_OK ==
+      dm_db_prep(pstDb, "SELECT COUNT(*) FROM chat_msg WHERE conv_id=?1 AND queue_state='QUEUED';",
+                 &pstStmt))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64ConvID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      i64Queued = dm_db_col_int64(pstStmt, 0);
+    }
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+  if (i64Queued >= (int64)BF_CHAT_BUSY_QUEUE_MAX)
+  {
+    (void)dm_db_rollback(pstDb);
+    return DM_OVERFLOW;
+  }
+  for (u32I = 0u; (DM_OK == iRc) && (u32I < pstJ->u32Count); u32I++)
+  {
+    iRc = dm_db_prep(pstDb,
+                     "UPDATE chat_msg SET queue_state='QUEUED', fed_turn_id=0, "
+                     "updated_ms=?1 WHERE id=?2 AND conv_id=?3;",
+                     &pstStmt);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_int64(pstStmt, 1, i64Now);
+      (void)dm_db_bind_int64(pstStmt, 2, pstJ->ai64MsgIDs[u32I]);
+      (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64ConvID);
+      iRc = dm_db_step(pstStmt);
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+  }
+  if ((DM_OK == iRc) && (pstJ->i64TurnID > 0))
+  {
+    iRc = dm_db_prep(pstDb,
+                     "UPDATE chat_turn SET status='aborted', finished_ms=?1 "
+                     "WHERE id=?2 AND status NOT IN ('done','error');",
+                     &pstStmt);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_int64(pstStmt, 1, i64Now);
+      (void)dm_db_bind_int64(pstStmt, 2, pstJ->i64TurnID);
+      iRc = dm_db_step(pstStmt);
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+  }
+  if (DM_OK == iRc)
+  {
+    return dm_db_commit(pstDb);
+  }
+  (void)dm_db_rollback(pstDb);
+  return iRc;
+}
+
+static void bf_chat__requeue_busy_done(dm_in int iRc, dm_io void *pvUser)
+{
+  requeue_busy_job_st *pstJ = (requeue_busy_job_st *)pvUser;
+
+  if (NULL == pstJ)
+  {
+    return;
+  }
+  if ((DM_OK == iRc) && (pstJ->u32Count > 0u))
+  {
+    bf_chat__emit_msg_requeued_push(pstJ->i64ConvID, pstJ->i64BotID, pstJ->ai64MsgIDs,
+                                    pstJ->u32Count);
+    if (DM_FALSE == bf_chat_mailbox_is_bot_busy(pstJ->i64BotID, NULL, NULL))
+    {
+      (void)bf_chat_wake_dispatch_queued(pstJ->i64ConvID, pstJ->i64BotID, NULL, NULL);
+    }
+  }
+  dm_free_tag(pstJ);
+}
+
+int bf_chat_requeue_busy_dispatch(dm_in const bf_chat_dispatch_out_st *pstDisp,
+                                  dm_in int64 i64ActiveTurnID, dm_in const char *pcActiveTurnUID,
+                                  dm_in int64 i64ActiveConvID, dm_in const char *pcActiveDev)
+{
+  requeue_busy_job_st *pstJ = NULL;
+  uint32 u32Use = 0u;
+  int iRc = DM_OK;
+
+  if ((NULL == pstDisp) || (pstDisp->i64ConvID <= 0) || (pstDisp->i64BotID <= 0))
+  {
+    return DM_INVALID;
+  }
+  if (i64ActiveTurnID > 0)
+  {
+    bf_chat_mailbox_mark_active(pstDisp->i64BotID, pstDisp->acBotUID, i64ActiveTurnID,
+                                pcActiveTurnUID, i64ActiveConvID, pcActiveDev);
+  }
+  u32Use =
+      (pstDisp->u32FedCount > BF_CHAT_BATCH_MSG_MAX) ? BF_CHAT_BATCH_MSG_MAX : pstDisp->u32FedCount;
+  if ((0u == u32Use) && (pstDisp->i64LastMsgID > 0))
+  {
+    u32Use = 1u;
+  }
+  if (0u == u32Use)
+  {
+    return DM_INVALID;
+  }
+  pstJ = (requeue_busy_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstJ)
+  {
+    return DM_ALLOC;
+  }
+  pstJ->i64ConvID = pstDisp->i64ConvID;
+  pstJ->i64BotID = pstDisp->i64BotID;
+  pstJ->i64TurnID = pstDisp->i64TurnID;
+  pstJ->u32Count = u32Use;
+  if (pstDisp->u32FedCount > 0u)
+  {
+    memcpy(pstJ->ai64MsgIDs, pstDisp->ai64FedMsgIDs, sizeof(int64) * u32Use);
+  }
+  else
+  {
+    pstJ->ai64MsgIDs[0] = pstDisp->i64LastMsgID;
+  }
+  iRc = dm_db_submit(bf_chat__requeue_busy_db, bf_chat__requeue_busy_done, pstJ);
+  if (DM_OK != iRc)
+  {
+    dm_free_tag(pstJ);
+  }
+  return iRc;
+}
+
+/* BF-1148: 跨节点忙态重入队（含按 (bot_id, conv_id) 3次/60s 环路熔断与在途完成竞态排空） */
+#define BF_CHAT_BUSY_RL_SLOTS 64u
+#define BF_CHAT_BUSY_RL_WIN_MS 60000LL
+#define BF_CHAT_BUSY_RL_MAX 3u
+
+typedef struct bf_chat_busy_rl_slot
+{
+  bool_t bUsed;
+  int64 i64BotID;
+  int64 i64ConvID;
+  int64 i64WinStartMonoMs;
+  int64 i64LastRequeueUtcMs;
+  int64 i64LastDoneTurnID;
+  uint32 u32Count;
+} bf_chat_busy_rl_slot_st;
+
+static bf_chat_busy_rl_slot_st g_astBusyRl[BF_CHAT_BUSY_RL_SLOTS];
+
+static bf_chat_busy_rl_slot_st *bf_chat__busy_rl_find(dm_in int64 i64BotID, dm_in int64 i64ConvID,
+                                                      dm_in bool_t bAlloc)
+{
+  uint32 u32I = 0u;
+  bf_chat_busy_rl_slot_st *pstFree = NULL;
+  bf_chat_busy_rl_slot_st *pstOldest = &g_astBusyRl[0];
+
+  for (u32I = 0u; u32I < BF_CHAT_BUSY_RL_SLOTS; u32I++)
+  {
+    bf_chat_busy_rl_slot_st *pstS = &g_astBusyRl[u32I];
+    if ((DM_TRUE == pstS->bUsed) && (pstS->i64BotID == i64BotID) && (pstS->i64ConvID == i64ConvID))
+      return pstS;
+    if ((NULL == pstFree) && (DM_FALSE == pstS->bUsed))
+      pstFree = pstS;
+    if (pstS->i64WinStartMonoMs < pstOldest->i64WinStartMonoMs)
+      pstOldest = pstS;
+  }
+  if (DM_FALSE == bAlloc)
+    return NULL;
+  pstFree = (NULL != pstFree) ? pstFree : pstOldest;
+  memset(pstFree, 0, sizeof(*pstFree));
+  pstFree->bUsed = DM_TRUE;
+  pstFree->i64BotID = i64BotID;
+  pstFree->i64ConvID = i64ConvID;
+  return pstFree;
+}
+
+void bf_chat_requeue_busy_reset(dm_in int64 i64BotID, dm_in int64 i64ConvID)
+{
+  uint32 u32I = 0u;
+  if ((i64BotID <= 0) && (i64ConvID <= 0))
+  {
+    memset(g_astBusyRl, 0, sizeof(g_astBusyRl));
+    return;
+  }
+  for (u32I = 0u; u32I < BF_CHAT_BUSY_RL_SLOTS; u32I++)
+  {
+    bf_chat_busy_rl_slot_st *pstS = &g_astBusyRl[u32I];
+    if (DM_TRUE != pstS->bUsed)
+      continue;
+    if (((i64BotID <= 0) || (pstS->i64BotID == i64BotID)) &&
+        ((i64ConvID <= 0) || (pstS->i64ConvID == i64ConvID)))
+      memset(pstS, 0, sizeof(*pstS));
+  }
+}
+
+typedef struct requeue_busy_id_job
+{
+  bf_chat_requeue_busy_in_st stIn;
+  int64 i64NowMonoMs;
+  int64 i64NowUtcMs;
+  int64 i64WinStartMonoMs;
+  int64 i64LastRequeueUtcMs;
+  int64 i64LastDoneTurnID;
+  uint32 u32PriorCount;
+  int64 i64LatestDoneID;
+  bool_t bSawNewerDone;
+  bool_t bActiveStillLive;
+  bool_t bTurnAborted;
+  int64 ai64MsgIDs[BF_CHAT_BATCH_MSG_MAX];
+  uint32 u32Count;
+  bf_chat_rc_cb pfDone;
+  void *pvUser;
+} requeue_busy_id_job_st;
+
+static bool_t bf_chat__turn_status_is_live(dm_in const char *pcSt)
+{
+  if (NULL == pcSt)
+    return DM_FALSE;
+  return ((0 == strcmp(pcSt, "queued")) || (0 == strcmp(pcSt, "starting")) ||
+          (0 == strcmp(pcSt, "running")) || (0 == strcmp(pcSt, "streaming")) ||
+          (0 == strcmp(pcSt, "cancelling")))
+             ? DM_TRUE
+             : DM_FALSE;
+}
+
+static void bf_chat__requeue_resolve_active_db(dm_in dm_db_st *pstDb,
+                                               dm_io requeue_busy_id_job_st *pstJ)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int64 i64HintTurn = pstJ->stIn.i64ActiveTurnID;
+  bool_t bMatched = DM_FALSE;
+
+  pstJ->bActiveStillLive = DM_FALSE;
+  pstJ->stIn.i64ActiveTurnID = 0;
+  pstJ->stIn.i64ActiveConvID = 0;
+
+  /* 1. Canonical Primary resolution via turn_uid scoped to bot_id */
+  if (('\0' != pstJ->stIn.acActiveTurnUID[0]) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "SELECT id, conv_id, COALESCE(turn_uid,''), status FROM chat_turn "
+                           "WHERE turn_uid=?1 AND bot_id=?2 AND id!=?3 ORDER BY id DESC LIMIT 1;",
+                           &pstStmt)))
+  {
+    (void)dm_db_bind_text(pstStmt, 1, pstJ->stIn.acActiveTurnUID, -1);
+    (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64BotID);
+    (void)dm_db_bind_int64(pstStmt, 3, pstJ->stIn.i64TurnID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      pstJ->stIn.i64ActiveTurnID = dm_db_col_int64(pstStmt, 0);
+      pstJ->stIn.i64ActiveConvID = dm_db_col_int64(pstStmt, 1);
+      bf_chat__copy_str(pstJ->stIn.acActiveTurnUID, sizeof(pstJ->stIn.acActiveTurnUID),
+                        dm_db_col_text(pstStmt, 2));
+      pstJ->bActiveStillLive = bf_chat__turn_status_is_live(dm_db_col_text(pstStmt, 3));
+      bMatched = DM_TRUE;
+    }
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+
+  /* 2. Scoped lookup by Primary active_turn_id (strictly same bot_id, != aborted turn) */
+  if ((DM_FALSE == bMatched) && (i64HintTurn > 0) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "SELECT id, conv_id, COALESCE(turn_uid,''), status FROM chat_turn "
+                           "WHERE id=?1 AND bot_id=?2 AND id!=?3 LIMIT 1;",
+                           &pstStmt)))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, i64HintTurn);
+    (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64BotID);
+    (void)dm_db_bind_int64(pstStmt, 3, pstJ->stIn.i64TurnID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      pstJ->stIn.i64ActiveTurnID = dm_db_col_int64(pstStmt, 0);
+      pstJ->stIn.i64ActiveConvID = dm_db_col_int64(pstStmt, 1);
+      bf_chat__copy_str(pstJ->stIn.acActiveTurnUID, sizeof(pstJ->stIn.acActiveTurnUID),
+                        dm_db_col_text(pstStmt, 2));
+      pstJ->bActiveStillLive = bf_chat__turn_status_is_live(dm_db_col_text(pstStmt, 3));
+      bMatched = DM_TRUE;
+    }
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+
+  /* 3. Fallback: latest live turn for this bot in Primary DB */
+  if ((DM_FALSE == bMatched) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "SELECT id, conv_id, COALESCE(turn_uid,'') FROM chat_turn "
+                           "WHERE bot_id=?1 AND id!=?2 AND status IN "
+                           "('queued','starting','running','streaming','cancelling') "
+                           "ORDER BY id DESC LIMIT 1;",
+                           &pstStmt)))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->stIn.i64BotID);
+    (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64TurnID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      pstJ->stIn.i64ActiveTurnID = dm_db_col_int64(pstStmt, 0);
+      pstJ->stIn.i64ActiveConvID = dm_db_col_int64(pstStmt, 1);
+      bf_chat__copy_str(pstJ->stIn.acActiveTurnUID, sizeof(pstJ->stIn.acActiveTurnUID),
+                        dm_db_col_text(pstStmt, 2));
+      pstJ->bActiveStillLive = DM_TRUE;
+    }
+    dm_db_finalize(pstStmt);
+  }
+}
+
+static int bf_chat__requeue_verify_turn_owner_db(dm_in dm_db_st *pstDb,
+                                                 dm_in const requeue_busy_id_job_st *pstJ)
+{
+  dm_stmt_st *pstStmt = NULL;
+  int iRc = DM_NOT_FOUND;
+
+  if (DM_OK != dm_db_prep(pstDb, "SELECT bot_id, conv_id FROM chat_turn WHERE id=?1;", &pstStmt))
+    return DM_IO;
+  (void)dm_db_bind_int64(pstStmt, 1, pstJ->stIn.i64TurnID);
+  if (DM_DB_ROW == dm_db_step(pstStmt))
+  {
+    int64 i64RowBot = dm_db_col_int64(pstStmt, 0);
+    int64 i64RowConv = dm_db_col_int64(pstStmt, 1);
+    iRc = ((i64RowBot == pstJ->stIn.i64BotID) && (i64RowConv == pstJ->stIn.i64ConvID)) ? DM_OK
+                                                                                       : DM_PERM;
+  }
+  dm_db_finalize(pstStmt);
+  return iRc;
+}
+
+static int bf_chat__requeue_busy_by_id_db(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  requeue_busy_id_job_st *pstJ = (requeue_busy_id_job_st *)pvUser;
+  dm_stmt_st *pstStmt = NULL;
+  int64 i64LatestDoneMs = 0;
+  int64 i64Queued = 0;
+  uint32 u32EffCnt = pstJ->u32PriorCount;
+  int iRc = DM_OK;
+
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT COALESCE(MAX(finished_ms),0), COALESCE(MAX(id),0) "
+                          "FROM chat_turn WHERE bot_id=?1 AND conv_id=?2 AND status='done';",
+                          &pstStmt))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->stIn.i64BotID);
+    (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64ConvID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      i64LatestDoneMs = dm_db_col_int64(pstStmt, 0);
+      pstJ->i64LatestDoneID = dm_db_col_int64(pstStmt, 1);
+    }
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+  if ((pstJ->u32PriorCount > 0u) &&
+      (((pstJ->i64LatestDoneID > 0) && (pstJ->i64LatestDoneID > pstJ->i64LastDoneTurnID)) ||
+       ((i64LatestDoneMs > 0) && (pstJ->i64LastRequeueUtcMs > 0) &&
+        (i64LatestDoneMs >= pstJ->i64LastRequeueUtcMs))))
+  {
+    pstJ->bSawNewerDone = DM_TRUE;
+    u32EffCnt = 0u;
+  }
+  else if ((pstJ->u32PriorCount > 0u) &&
+           ((pstJ->i64NowMonoMs - pstJ->i64WinStartMonoMs) >= BF_CHAT_BUSY_RL_WIN_MS))
+  {
+    u32EffCnt = 0u;
+  }
+  if (u32EffCnt >= BF_CHAT_BUSY_RL_MAX)
+    return DM_BUSY;
+
+  iRc = dm_db_begin(pstDb);
+  if (DM_OK != iRc)
+    return iRc;
+
+  iRc = bf_chat__requeue_verify_turn_owner_db(pstDb, pstJ);
+  if (DM_OK != iRc)
+  {
+    (void)dm_db_rollback(pstDb);
+    return iRc;
+  }
+
+  if (DM_OK ==
+      dm_db_prep(pstDb, "SELECT COUNT(*) FROM chat_msg WHERE conv_id=?1 AND queue_state='QUEUED';",
+                 &pstStmt))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->stIn.i64ConvID);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+      i64Queued = dm_db_col_int64(pstStmt, 0);
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+  if (i64Queued >= (int64)BF_CHAT_BUSY_QUEUE_MAX)
+  {
+    (void)dm_db_rollback(pstDb);
+    return DM_OVERFLOW;
+  }
+
+  if (DM_OK == dm_db_prep(pstDb,
+                          "SELECT id FROM chat_msg WHERE conv_id=?1 AND fed_turn_id=?2 "
+                          "ORDER BY id ASC LIMIT ?3;",
+                          &pstStmt))
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->stIn.i64ConvID);
+    (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64TurnID);
+    (void)dm_db_bind_int64(pstStmt, 3, (int64)BF_CHAT_BATCH_MSG_MAX);
+    while ((DM_DB_ROW == dm_db_step(pstStmt)) && (pstJ->u32Count < BF_CHAT_BATCH_MSG_MAX))
+      pstJ->ai64MsgIDs[pstJ->u32Count++] = dm_db_col_int64(pstStmt, 0);
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+  }
+  if (pstJ->u32Count > 0u)
+  {
+    iRc = dm_db_prep(pstDb,
+                     "UPDATE chat_msg SET queue_state='QUEUED', fed_turn_id=0, updated_ms=?1 "
+                     "WHERE conv_id=?2 AND fed_turn_id=?3;",
+                     &pstStmt);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64NowUtcMs);
+      (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64ConvID);
+      (void)dm_db_bind_int64(pstStmt, 3, pstJ->stIn.i64TurnID);
+      iRc = dm_db_step(pstStmt);
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+  }
+  if (DM_OK == iRc)
+  {
+    iRc = dm_db_prep(pstDb,
+                     "UPDATE chat_turn SET status='aborted', finished_ms=?1 "
+                     "WHERE id=?2 AND bot_id=?3 AND conv_id=?4 "
+                     "AND status NOT IN ('done','error','aborted');",
+                     &pstStmt);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64NowUtcMs);
+      (void)dm_db_bind_int64(pstStmt, 2, pstJ->stIn.i64TurnID);
+      (void)dm_db_bind_int64(pstStmt, 3, pstJ->stIn.i64BotID);
+      (void)dm_db_bind_int64(pstStmt, 4, pstJ->stIn.i64ConvID);
+      iRc = dm_db_step(pstStmt);
+      if ((DM_OK == iRc) && (dm_db_changes(pstDb) > 0))
+        pstJ->bTurnAborted = DM_TRUE;
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+  }
+  if (DM_OK == iRc)
+    bf_chat__requeue_resolve_active_db(pstDb, pstJ);
+  if (DM_OK == iRc)
+    return dm_db_commit(pstDb);
+  (void)dm_db_rollback(pstDb);
+  return iRc;
+}
+
+static void bf_chat__requeue_busy_by_id_done(dm_in int iRc, dm_io void *pvUser)
+{
+  requeue_busy_id_job_st *pstJ = (requeue_busy_id_job_st *)pvUser;
+  if (NULL == pstJ)
+    return;
+  if ((DM_OK == iRc) && ((pstJ->u32Count > 0u) || (DM_TRUE == pstJ->bTurnAborted)))
+  {
+    bf_chat_busy_rl_slot_st *pstS =
+        bf_chat__busy_rl_find(pstJ->stIn.i64BotID, pstJ->stIn.i64ConvID, DM_TRUE);
+    if (NULL != pstS)
+    {
+      bool_t bReset = ((DM_TRUE == pstJ->bSawNewerDone) || (0u == pstS->u32Count) ||
+                       ((pstJ->i64NowMonoMs - pstS->i64WinStartMonoMs) >= BF_CHAT_BUSY_RL_WIN_MS))
+                          ? DM_TRUE
+                          : DM_FALSE;
+      if (DM_TRUE == bReset)
+      {
+        pstS->i64WinStartMonoMs = pstJ->i64NowMonoMs;
+        pstS->u32Count = 1u;
+      }
+      else
+      {
+        pstS->u32Count++;
+      }
+      pstS->i64LastRequeueUtcMs = pstJ->i64NowUtcMs;
+      pstS->i64LastDoneTurnID = pstJ->i64LatestDoneID;
+    }
+    if (pstJ->u32Count > 0u)
+    {
+      bf_chat__emit_msg_requeued_push(pstJ->stIn.i64ConvID, pstJ->stIn.i64BotID, pstJ->ai64MsgIDs,
+                                      pstJ->u32Count);
+    }
+    if ((DM_TRUE == pstJ->bActiveStillLive) && (pstJ->stIn.i64ActiveTurnID > 0) &&
+        (pstJ->stIn.i64ActiveConvID > 0))
+    {
+      bf_chat__cache_set_active_turn(pstJ->stIn.i64BotID, pstJ->stIn.i64ActiveTurnID,
+                                     pstJ->stIn.i64ActiveConvID);
+      bf_chat_mailbox_mark_active(pstJ->stIn.i64BotID, pstJ->stIn.acActiveBotUID,
+                                  pstJ->stIn.i64ActiveTurnID, pstJ->stIn.acActiveTurnUID,
+                                  pstJ->stIn.i64ActiveConvID, pstJ->stIn.acActiveExecDev);
+    }
+    else
+    {
+      bf_chat__cache_set_active_turn(pstJ->stIn.i64BotID, 0, 0);
+      bf_chat_mailbox_mark_idle(pstJ->stIn.i64BotID, pstJ->stIn.i64TurnID);
+      if (pstJ->stIn.i64ActiveTurnID > 0)
+        bf_chat_mailbox_mark_idle(pstJ->stIn.i64BotID, pstJ->stIn.i64ActiveTurnID);
+      if ((pstJ->u32Count > 0u) &&
+          (DM_FALSE == bf_chat_mailbox_is_bot_busy(pstJ->stIn.i64BotID, NULL, NULL)))
+      {
+        (void)bf_chat_wake_dispatch_queued(pstJ->stIn.i64ConvID, pstJ->stIn.i64BotID, NULL, NULL);
+      }
+    }
+  }
+  if (NULL != pstJ->pfDone)
+    pstJ->pfDone(iRc, pstJ->pvUser);
+  dm_free_tag(pstJ);
+}
+
+int bf_chat_requeue_busy_turn_by_id(dm_in const bf_chat_requeue_busy_in_st *pstIn,
+                                    dm_in bf_chat_rc_cb pfDone, dm_io void *pvUser)
+{
+  requeue_busy_id_job_st *pstJ = NULL;
+  bf_chat_busy_rl_slot_st *pstS = NULL;
+  int iRc = DM_OK;
+
+  if ((NULL == pstIn) || (pstIn->i64TurnID <= 0) || (pstIn->i64ConvID <= 0) ||
+      (pstIn->i64BotID <= 0))
+    return DM_INVALID;
+  pstJ = (requeue_busy_id_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
+  if (NULL == pstJ)
+    return DM_ALLOC;
+  pstJ->stIn = *pstIn;
+  pstJ->i64NowMonoMs = bf_now_mono_ms();
+  pstJ->i64NowUtcMs = bf_now_utc_ms();
+  pstS = bf_chat__busy_rl_find(pstIn->i64BotID, pstIn->i64ConvID, DM_FALSE);
+  if (NULL != pstS)
+  {
+    pstJ->i64WinStartMonoMs = pstS->i64WinStartMonoMs;
+    pstJ->i64LastRequeueUtcMs = pstS->i64LastRequeueUtcMs;
+    pstJ->i64LastDoneTurnID = pstS->i64LastDoneTurnID;
+    pstJ->u32PriorCount = pstS->u32Count;
+  }
+  pstJ->pfDone = pfDone;
+  pstJ->pvUser = pvUser;
+  iRc = dm_db_submit(bf_chat__requeue_busy_by_id_db, bf_chat__requeue_busy_by_id_done, pstJ);
+  if (DM_OK != iRc)
+    dm_free_tag(pstJ);
+  return iRc;
 }
 
 /* ======================== 3. 前半段回复分段落盘（决策 3 = A） ======================== */
@@ -524,9 +1156,17 @@ static void bf_chat__flush_seg_done(dm_in int iRc, dm_io void *pvUser)
                       &stSb, (NULL != pstJ->pcBlocksJson) ? pstJ->pcBlocksJson : "[]")) &&
         (DM_OK == bf_chat__sb_append_cstr(&stSb, "\",\"card_json\":\"")) &&
         (DM_OK == bf_chat__sb_append_json_escaped(&stSb, pstJ->acCardJson)) &&
-        (DM_OK == bf_chat__sb_append_cstr(&stSb, "\",\"attachments_json\":\"[]\"}")))
+        (DM_OK == bf_chat__sb_append_cstr(&stSb, "\",\"attachments_json\":\"[]\"")))
     {
-      bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "turn.segment", stSb.pcBuf);
+      if (pstJ->i64ReplacedStreamMsgID > 0)
+      {
+        char acRep[48];
+        (void)snprintf(acRep, sizeof(acRep), ",\"replaced_msg_id\":%lld",
+                       (long long)pstJ->i64ReplacedStreamMsgID);
+        (void)bf_chat__sb_append_cstr(&stSb, acRep);
+      }
+      if (DM_OK == bf_chat__sb_append_cstr(&stSb, "}"))
+        bf_chat__emit_push(BF_CHAT_TOPIC_MSG, "turn.segment", stSb.pcBuf);
     }
     bf_chat__sb_free(&stSb);
     bf_chat__notify_sync_change("msg", pstJ->acMsgUid, NULL);
@@ -535,14 +1175,22 @@ static void bf_chat__flush_seg_done(dm_in int iRc, dm_io void *pvUser)
      */
     if (DM_FALSE == pstJ->bSuppressResetPush)
     {
-      (void)snprintf(acReset, sizeof(acReset),
-                     "{\"kind\":\"turn_segment_reset\",\"conv_id\":%lld,\"bot_id\":%lld,"
-                     "\"turn_id\":%lld,\"turn_uid\":\"%s\",\"flushed_msg_id\":%lld,"
-                     "\"flushed_kind\":\"%s\",\"next_msg_id\":0,\"next_conv_seq\":0}",
-                     (long long)pstJ->i64ConvID, (long long)pstJ->i64BotID,
-                     (long long)pstJ->i64TurnID, pstJ->acTurnUid, (long long)pstJ->i64MsgID,
-                     (DM_TRUE == bIsTrace) ? "turn_trace" : "segment");
-      bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn.segment_reset", acReset);
+      char acRep[48] = "";
+      if (pstJ->i64ReplacedStreamMsgID > 0)
+      {
+        (void)snprintf(acRep, sizeof(acRep), ",\"replaced_msg_id\":%lld",
+                       (long long)pstJ->i64ReplacedStreamMsgID);
+      }
+      (void)snprintf(
+          acReset, sizeof(acReset),
+          "{\"event\":\"turn_snapshot\",\"reason\":\"segment_reset\",\"phase\":\"thinking\","
+          "\"conv_id\":%lld,\"bot_id\":%lld,\"turn_id\":%lld,\"turn_uid\":\"%s\","
+          "\"flushed_msg_id\":%lld,\"flushed_kind\":\"%s\",\"next_msg_id\":0,"
+          "\"next_conv_seq\":0,\"server_now_ms\":%lld%s}",
+          (long long)pstJ->i64ConvID, (long long)pstJ->i64BotID, (long long)pstJ->i64TurnID,
+          pstJ->acTurnUid, (long long)pstJ->i64MsgID,
+          (DM_TRUE == bIsTrace) ? "turn_trace" : "segment", (long long)bf_now_utc_ms(), acRep);
+      bf_chat__emit_push(BF_CHAT_TOPIC_TURN_STREAM, "turn_snapshot", acReset);
     }
   }
   if (NULL != pstJ->pfDone)

@@ -34,7 +34,9 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include <dm/fs_util.h>
 #include <dm/mem.h>
+#include "../../common/bf_test_db_fixture.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -354,17 +356,19 @@ static void t696__fini_env(void)
 
 static int tc_bf696_01_early_cron_slot_and_dedup(void)
 {
-  const char *pcDb = "/tmp/test_bf696_01.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   bf_task_schedule_st stS;
   int64 i64Now = bf_now_utc_ms();
   int64 i64Slot = ((i64Now / 60000LL) + 1LL) * 60000LL;
   int64 i64NextEarly = 0;
   int64 i64NextSafe = 0;
 
-  (void)remove(pcDb);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf696_01", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf696_01.sqlite", acDir);
   g_u32SchedFires = 0u;
   g_i64LastSchedSlot = 0;
-  CHECK_EQ(t696__init_env(pcDb), DM_OK);
+  CHECK_EQ(t696__init_env(acDb), DM_OK);
 
   /* Confirm raw validate at slot-1ms returns the SAME slot (the root cause) */
   CHECK_EQ(bf_task_sched_validate_expr("* * * * *", i64Slot - 1LL, &i64NextEarly, NULL), DM_OK);
@@ -410,13 +414,14 @@ static int tc_bf696_01_early_cron_slot_and_dedup(void)
   }
 
   t696__fini_env();
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
 static int tc_bf696_02_prod_session_new_replay_7_8_9(void)
 {
-  const char *pcDb = "/tmp/test_bf696_02.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   t696_rpc_cap_st stCap;
   const char *pcReq1 = "{\"bot_id\":10,\"conv_id\":101,\"write_handoff\":true,"
                        "\"client_msg_id\":\"act_prod_001\"}";
@@ -424,8 +429,9 @@ static int tc_bf696_02_prod_session_new_replay_7_8_9(void)
                        "\"client_msg_id\":\"act_prod_002\"}";
   uint32 u32PushBefore = 0u;
 
-  (void)remove(pcDb);
-  CHECK_EQ(t696__init_env(pcDb), DM_OK);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf696_02", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf696_02.sqlite", acDir);
+  CHECK_EQ(t696__init_env(acDb), DM_OK);
   CHECK_EQ(t696__seed_conv(101, 10, 7), DM_OK);
 
   /* Production entry: bf__rpc_dispatch_chat_sess(BF_RPC_CHAT_SESSION_NEW, conv_id=101 > 0) */
@@ -488,18 +494,20 @@ static int tc_bf696_02_prod_session_new_replay_7_8_9(void)
   CHECK(g_u32PushFrames > u32PushBefore);
 
   t696__fini_env();
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
 static int tc_bf696_03_all_four_compaction_callers_and_sysmsg_ex(void)
 {
-  const char *pcDb = "/tmp/test_bf696_03.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   t696_rc_cap_st stC;
   uint32 u32PushBefore = 0u;
 
-  (void)remove(pcDb);
-  CHECK_EQ(t696__init_env(pcDb), DM_OK);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf696_03", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf696_03.sqlite", acDir);
+  CHECK_EQ(t696__init_env(acDb), DM_OK);
   CHECK_EQ(t696__seed_conv(201, 20, 7), DM_OK);
   CHECK_EQ(t696__seed_conv(202, 20, 7), DM_OK);
   CHECK_EQ(t696__seed_conv(203, 20, 7), DM_OK);
@@ -615,7 +623,7 @@ static int tc_bf696_03_all_four_compaction_callers_and_sysmsg_ex(void)
   }
 
   t696__fini_env();
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 
@@ -692,7 +700,8 @@ static void t696__detach_ready_slot(dm_in uint32 u32Idx, dm_in bf_proc_h hProc)
 
 static int tc_bf696_04_ready_idle_acp_retire_action_id(void)
 {
-  const char *pcDb = "/tmp/test_bf696_04.sqlite";
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
   bf_api_acp_hooks_st stAcpH;
   bf_proc_h hProc = BF_PROC_H_INVALID;
   t696_rpc_cap_st stCap;
@@ -706,8 +715,9 @@ static int tc_bf696_04_ready_idle_acp_retire_action_id(void)
   const char *pcFb2 = "{\"bot_id\":31,\"conv_id\":302,\"write_handoff\":true,"
                       "\"client_msg_id\":\"act_idle_fb_2\"}";
 
-  (void)remove(pcDb);
-  CHECK_EQ(t696__init_env(pcDb), DM_OK);
+  CHECK_EQ(bf_test_db_fixture_make_dir("bf696_04", acDir, sizeof(acDir)), DM_OK);
+  (void)snprintf(acDb, sizeof(acDb), "%s/test_bf696_04.sqlite", acDir);
+  CHECK_EQ(t696__init_env(acDb), DM_OK);
   dm_set_init_phase(DM_TRUE);
   CHECK_EQ(bf_svc_proc_init(NULL), DM_OK);
   memset(&stAcpH, 0, sizeof(stAcpH));
@@ -863,7 +873,7 @@ static int tc_bf696_04_ready_idle_acp_retire_action_id(void)
   t696__pump_ms(60u);
   bf_svc_proc_fini();
   t696__fini_env();
-  (void)remove(pcDb);
+  (void)dm_fs_rm_rf(acDir);
   return 0;
 }
 

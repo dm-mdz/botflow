@@ -1,0 +1,558 @@
+@property --bf-voice-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+.bf-cp-wrap {
+  position: relative;
+  flex-shrink: 0;
+  z-index: var(--z-sticky);
+  container-type: inline-size;
+  container-name: composer-wrap;
+  padding: var(--space-2) var(--space-6)
+    calc(var(--space-4) + max(0px, max(var(--bf-kb-height, 0px), var(--bf-kb-fallback, 0px)) - var(--bf-kb-inset, 0px)) + max(0px, var(--bf-safe-bottom, 0px) - var(--bf-kb-inset, 0px)));
+  background: var(--color-bg-canvas-chat);
+  min-width: 0;
+  transition: padding-bottom 160ms ease-out;
+}
+
+html[data-bf-native-kb-owner='1'] .bf-cp-wrap {
+  --bf-kb-fallback: 0px;
+}
+
+.bf-cp-wrap:has(
+    .bf-cp-pop.is-open,
+    .bf-perm-pop.is-open,
+    .bf-cp-tel-tip.is-open,
+    .bf-ctx-pop.is-fallback-open,
+    .slash-menu,
+    .bf-mention-menu
+  ) {
+  z-index: var(--z-popover);
+}
+
+@media (max-width: 1200px) {
+  .bf-cp-wrap {
+    padding: var(--space-2) var(--space-3)
+      calc(var(--space-3) + max(0px, max(var(--bf-kb-height, 0px), var(--bf-kb-fallback, 0px)) - var(--bf-kb-inset, 0px)) + max(0px, var(--bf-safe-bottom, 0px) - var(--bf-kb-inset, 0px)));
+  }
+}
+
+.bf-cp-box {
+  position: relative;
+  isolation: isolate;
+  --bf-glow-alpha: 0.96;
+  width: 100%;
+  min-width: 0;
+  max-width: 820px;
+  margin: 0 auto;
+  padding: 12px 14px 10px;
+  border-radius: 20px;
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-strong);
+  box-shadow: var(--shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.22s ease, box-shadow 0.26s ease;
+}
+
+.bf-cp-box:focus-within {
+  border-color: var(--color-accent);
+}
+
+.bf-cp-box.is-voice-listening,
+.bf-cp-box.is-voice-speaking,
+.bf-cp-box.is-voice-transcribing,
+.bf-cp-box.is-voice-commit {
+  border-color: transparent;
+}
+
+.bf-cp-box::before {
+  content: none;
+  opacity: 0;
+  animation: none;
+  pointer-events: none;
+}
+
+.bf-cp-box.is-voice-listening::before,
+.bf-cp-box.is-voice-speaking::before,
+.bf-cp-box.is-voice-transcribing::before,
+.bf-cp-box.is-voice-commit::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 20px;
+  padding: 1.5px;
+  pointer-events: none;
+  -webkit-mask: linear-gradient(var(--voice-neon-sparkle) 0 0) content-box, linear-gradient(var(--voice-neon-sparkle) 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(var(--voice-neon-sparkle) 0 0) content-box, linear-gradient(var(--voice-neon-sparkle) 0 0);
+  mask-composite: exclude;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 2;
+}
+
+.bf-cp-box.is-voice-listening::before {
+  opacity: calc(0.82 * var(--bf-glow-alpha));
+  background: conic-gradient(
+    from var(--bf-voice-angle),
+    color-mix(in srgb, var(--voice-neon-blue) 14%, transparent) 0deg,
+    color-mix(in srgb, var(--voice-neon-sky) 85%, transparent) 75deg,
+    color-mix(in srgb, var(--voice-neon-indigo) 72%, transparent) 150deg,
+    color-mix(in srgb, var(--voice-neon-blue) 12%, transparent) 225deg,
+    color-mix(in srgb, var(--voice-neon-sky) 55%, transparent) 300deg,
+    color-mix(in srgb, var(--voice-neon-blue) 14%, transparent) 360deg
+  );
+  animation: bf-angle-spin 4.6s linear infinite;
+}
+
+.bf-cp-box.is-voice-speaking::before {
+  opacity: var(--bf-glow-alpha);
+  background: conic-gradient(
+    from var(--bf-voice-angle),
+    color-mix(in srgb, var(--voice-neon-indigo) 25%, transparent) 0deg,
+    color-mix(in srgb, var(--voice-neon-sky) 92%, transparent) 65deg,
+    color-mix(in srgb, var(--voice-neon-pink) 92%, transparent) 145deg,
+    color-mix(in srgb, var(--voice-neon-rose) 95%, transparent) 210deg,
+    color-mix(in srgb, var(--voice-neon-violet) 85%, transparent) 285deg,
+    color-mix(in srgb, var(--voice-neon-indigo) 25%, transparent) 360deg
+  );
+  animation: bf-angle-spin 2.2s linear infinite;
+}
+
+.bf-cp-box.is-voice-transcribing::before {
+  opacity: calc(0.92 * var(--bf-glow-alpha));
+  background: conic-gradient(
+    from var(--bf-voice-angle),
+    color-mix(in srgb, var(--voice-neon-blue) 16%, transparent) 0deg,
+    color-mix(in srgb, var(--voice-neon-sky) 95%, transparent) 70deg,
+    color-mix(in srgb, var(--voice-neon-blue) 90%, transparent) 140deg,
+    color-mix(in srgb, var(--voice-neon-sky) 25%, transparent) 220deg,
+    color-mix(in srgb, var(--voice-neon-indigo) 82%, transparent) 300deg,
+    color-mix(in srgb, var(--voice-neon-blue) 16%, transparent) 360deg
+  );
+  animation: bf-angle-spin 1.6s linear infinite;
+}
+
+.bf-cp-box.is-voice-commit::before {
+  opacity: 0.92;
+  background: conic-gradient(
+    from var(--bf-voice-angle),
+    color-mix(in srgb, var(--voice-neon-blue) 85%, transparent),
+    color-mix(in srgb, var(--voice-neon-sky) 95%, transparent),
+    color-mix(in srgb, var(--voice-neon-blue) 85%, transparent)
+  );
+  animation: none;
+}
+
+@keyframes bf-angle-spin {
+  from { --bf-voice-angle: 0deg; }
+  to { --bf-voice-angle: 360deg; }
+}
+
+html.bf-window-hidden .bf-cp-box::before,
+.bf-window-hidden .bf-cp-box::before {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bf-cp-box.is-voice-listening::before,
+  .bf-cp-box.is-voice-speaking::before,
+  .bf-cp-box.is-voice-transcribing::before {
+    animation: none;
+    transition: none;
+  }
+}
+.bf-cp-voice-status {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  line-height: 1;
+  font-size: 0.72rem;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+  padding-left: 2px;
+}
+
+.bf-cp-atts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.bf-cp-att {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-elevated);
+  border: 1px solid var(--color-border-subtle);
+  font-size: 0.74rem;
+  color: var(--color-text-secondary);
+  max-width: 180px;
+}
+
+.bf-cp-att.is-image-thumb {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  gap: 0;
+  max-width: 44px;
+  border-radius: 10px;
+  overflow: visible;
+  flex-shrink: 0;
+}
+
+.bf-cp-att.is-image-thumb .bf-cp-att-main.is-thumb-hit {
+  width: 100%;
+  height: 100%;
+  border-radius: 9px;
+  overflow: hidden;
+  display: block;
+  padding: 0;
+}
+
+.bf-cp-att-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.bf-cp-att.is-image-thumb .bf-cp-att-thumb {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  display: block;
+  object-fit: cover;
+}
+
+.bf-cp-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bf-cp-att-rm {
+  border: none;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+}
+
+.bf-cp-att-rm.is-thumb-rm {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border-radius: 50%;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-surface-card);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
+  box-shadow: var(--shadow-card);
+  z-index: 2;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+
+.bf-cp-att-rm.is-thumb-rm:hover {
+  color: var(--color-danger);
+  border-color: var(--color-danger);
+  background: var(--color-surface-card);
+}
+
+.bf-cp-input {
+  width: 100%;
+  min-height: 48px;
+  max-height: 176px;
+  box-sizing: border-box;
+  overflow-y: hidden;
+  resize: none;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--color-text-primary);
+  font-size: 0.92rem;
+  line-height: 1.55;
+  padding: 2px 4px;
+}
+
+.bf-cp-input::placeholder {
+  color: var(--color-text-muted);
+}
+
+.bf-cp-bar {
+  position: relative;
+  z-index: var(--z-popover);
+  container-type: inline-size;
+  container-name: composer-bar;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: space-between;
+  column-gap: var(--space-2);
+  min-height: 30px;
+  padding-top: 2px;
+  min-width: 0;
+}
+
+.bf-cp-grp {
+  position: relative;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  column-gap: 6px;
+  min-width: 0;
+}
+
+.bf-cp-grp:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bf-cp-grp:last-child {
+  margin-left: auto;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+.bf-cp-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bf-cp-ghost {
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 0.8rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bf-cp-model-txt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.bf-cp-model-tier {
+  color: var(--color-text-muted);
+  font-size: 0.74rem;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.bf-cp-perm-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.bf-cp-ghost:hover,
+.bf-cp-ghost.is-open {
+  background: var(--color-surface-hover);
+  color: var(--color-text-primary);
+}
+
+.bf-cp-icon-btn {
+  width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+.bf-cp-tier {
+  color: var(--color-text-muted);
+  font-size: 0.76rem;
+}
+
+.bf-cp-fast {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.bf-cp-flex {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-success-subtle);
+  color: var(--color-success);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.bf-cp-res {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--color-warning-subtle);
+  color: var(--color-warning);
+  font-size: 0.68rem;
+}
+
+@container composer-wrap (max-width: 460px) {
+  .bf-cp-wrap {
+    padding: var(--space-2) var(--space-2) var(--space-3);
+  }
+
+  .bf-cp-box {
+    padding: 10px 10px 8px;
+    border-radius: 16px;
+  }
+
+  .bf-cp-box.is-voice-listening::before,
+  .bf-cp-box.is-voice-speaking::before,
+  .bf-cp-box.is-voice-transcribing::before,
+  .bf-cp-box.is-voice-commit::before {
+    border-radius: 16px;
+  }
+}
+
+@container composer-bar (max-width: 460px) {
+  .bf-cp-bar {
+    column-gap: 4px;
+  }
+
+  .bf-cp-grp {
+    column-gap: 4px;
+  }
+
+  .bf-cp-ghost {
+    padding: 0 7px;
+    gap: 4px;
+    font-size: 0.76rem;
+  }
+
+  .bf-cp-model-txt {
+    max-width: 132px;
+  }
+}
+
+@container composer-bar (max-width: 360px) {
+  .bf-cp-bar {
+    min-height: 28px;
+  }
+
+  .bf-cp-ghost {
+    height: 28px;
+    padding: 0 6px;
+    gap: 3px;
+    font-size: 0.74rem;
+  }
+
+  .bf-cp-icon-btn,
+  .bf-cp-perm-btn {
+    width: 28px;
+    height: 28px;
+  }
+
+  .bf-cp-model-txt {
+    max-width: 104px;
+  }
+}
+
+/* BF-817: Deduplicate --bf-safe-bottom (already padded by .bf-workspace in app.css) & tighten mobile/tablet resting bottom padding while preserving --bf-kb-inset keyboard lift */
+html[data-host-platform='ipad'] .bf-cp-wrap,
+html[data-host-platform='android_tablet'] .bf-cp-wrap,
+html[data-host-platform='ios'] .bf-cp-wrap,
+html[data-host-platform='android'] .bf-cp-wrap,
+html[data-host-platform='harmonyos'] .bf-cp-wrap {
+  padding-bottom: calc(6px + max(0px, max(var(--bf-kb-height, 0px), var(--bf-kb-fallback, 0px)) - var(--bf-kb-inset, 0px)));
+}
+
+/* BF-825: Suppress gesture safe-bottom above open IME even when residual --bf-kb-inset is 0px */
+html[data-kb-open='true'] .bf-cp-wrap {
+  padding-bottom: calc(6px + max(0px, max(var(--bf-kb-height, 0px), var(--bf-kb-fallback, 0px)) - var(--bf-kb-inset, 0px)));
+}
+
+/* BF-807 / BF-817: Phone landscape (844x390) vertical budget — deduplicate --bf-safe-bottom & tighten composer wrap/box/textarea without clipping toolbar */
+@media (max-height: 500px) and (orientation: landscape) {
+  .bf-cp-wrap,
+  html[data-host-platform='ipad'] .bf-cp-wrap,
+  html[data-host-platform='android_tablet'] .bf-cp-wrap,
+  html[data-host-platform='ios'] .bf-cp-wrap,
+  html[data-host-platform='android'] .bf-cp-wrap,
+  html[data-host-platform='harmonyos'] .bf-cp-wrap {
+    padding: 2px var(--space-3)
+      calc(4px + max(0px, max(var(--bf-kb-height, 0px), var(--bf-kb-fallback, 0px)) - var(--bf-kb-inset, 0px)));
+  }
+
+  .bf-cp-box {
+    padding: 4px 10px;
+    gap: 2px;
+    border-radius: 12px;
+  }
+
+  .bf-cp-input {
+    min-height: 24px;
+    max-height: 72px;
+    font-size: 0.86rem;
+    line-height: 1.35;
+    padding: 1px 4px;
+  }
+
+  .bf-cp-bar {
+    min-height: 26px;
+    padding-top: 0;
+  }
+
+  .bf-cp-ghost {
+    height: 26px;
+  }
+
+  .bf-cp-icon-btn,
+  .bf-cp-perm-btn {
+    width: 26px;
+    height: 26px;
+  }
+}

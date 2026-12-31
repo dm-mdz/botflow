@@ -1,16 +1,20 @@
 /**
  ******************************************************************************
  * @file    test_bf692_device_list.c
- * @brief   BF-692 T1 real-core CTest:
- *          1. 6401 (bot_id=0 / codex / deepseek) returns identical can_run_bot=true set;
- *          2. Offline compute node retained with can_run_bot=true, online=false & identical
- *             deterministic sort index regardless of online/offline state;
- *          3. Tablet/phone returns can_run_bot=false, bot_cap="control_only";
- *          4. vendor_ready accurately reflects per-bot harness state without hiding nodes;
+ * @brief   BF-692 + BF-795 (S1226-061923) real-core CTest:
+ *          1. 6401 (bot_id=0 / codex / deepseek) returns identical can_run_bot=true set
+ *             (compute && has_any_cli_harness);
+ *          2. Offline CLI-harness compute node retained with can_run_bot=true, online=false &
+ *             identical deterministic sort index regardless of online/offline state;
+ *          3. Explicit managed_only desktop node (harnesses="[]") returns can_run_bot=false &
+ *             bot_cap="managed_only" in 6401 & 6428; API-key-only desktop node (bin="") also
+ *             returns can_run_bot=false while preserving per-bot vendor_ready;
+ *          4. Tablet/phone returns can_run_bot=false, bot_cap="control_only";
  *          5. 6428 (bot.managed_devices.list) emits identical decoupled fields + 0B leak.
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/chat/bf_biz_chat_priv.h"
@@ -27,7 +31,6 @@
 #include <dm/json.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,12 +200,13 @@ static int find_node_in_arr(dm_in const char *pcJson, dm_in const char *pcArrKey
 static int run_bf692_cases(void)
 {
   bf_cluster_node_st stNode;
-  wait_rpc_st stRpc0, stRpc601, stRpc602, stRpc6428;
-  node_view_st stMac, stLin, stWinOff, stWinOn, stTab;
+  wait_rpc_st stRpc0, stRpc601, stRpc602, stRpc6428_601, stRpc6428_602;
+  node_view_st stMac, stLin, stWinOff, stWinOn, stManaged, stTab;
   int64 i64Now = bf_now_utc_ms();
   char acSql[1024];
 
-  /* Seed 3 compute nodes (1 local primary, 1 online deepseek-only, 1 offline codex) + 1 tablet */
+  /* Seed 2 CLI compute nodes (primary + offline), 1 API-key-only desktop, 1 managed_only desktop
+   * (harnesses="[]") & 1 control_only tablet */
   memset(&stNode, 0, sizeof(stNode));
   bf_str_copy(stNode.acDeviceID, sizeof(stNode.acDeviceID), "dev-mac-primary");
   bf_str_copy(stNode.acName, sizeof(stNode.acName), "MacMini");
@@ -240,6 +244,16 @@ static int run_bf692_cases(void)
   ASSERT_EQ(bf_cluster_node_upsert(&stNode), DM_OK);
 
   memset(&stNode, 0, sizeof(stNode));
+  bf_str_copy(stNode.acDeviceID, sizeof(stNode.acDeviceID), "dev-win-managed");
+  bf_str_copy(stNode.acName, sizeof(stNode.acName), "WinManagedOnly");
+  bf_str_copy(stNode.acOs, sizeof(stNode.acOs), "windows");
+  bf_str_copy(stNode.acFormFactor, sizeof(stNode.acFormFactor), "desktop");
+  stNode.u32RoleTier = BF_ROLE_TIER_DESKTOP;
+  stNode.bOnline = DM_TRUE;
+  bf_str_copy(stNode.acHarnessesJson, sizeof(stNode.acHarnessesJson), "[]");
+  ASSERT_EQ(bf_cluster_node_upsert(&stNode), DM_OK);
+
+  memset(&stNode, 0, sizeof(stNode));
   bf_str_copy(stNode.acDeviceID, sizeof(stNode.acDeviceID), "dev-ipad-ctrl");
   bf_str_copy(stNode.acName, sizeof(stNode.acName), "iPad");
   bf_str_copy(stNode.acOs, sizeof(stNode.acOs), "ios");
@@ -263,64 +277,78 @@ static int run_bf692_cases(void)
   bf_chat__cache_upsert(601, "bot-codex-601", 1, "dev-mac-primary", 1, "codex");
   bf_chat__cache_upsert(602, "bot-ds-602", 1, "dev-linux-ds", 1, "deepseek");
 
-  /* 1) 6401 with bot_id=0 vs 601 (codex) vs 602 (deepseek): identical can_run_bot=true set */
+  /* 1) 6401 with bot_id=0 vs 601 (codex) vs 602 (deepseek): identical can_run_bot=true set
+   *    (BF-795: compute && has_any_cli_harness only!) */
   ASSERT_EQ(rpc_call_sync(BF_RPC_DEV_NODE_LIST, "{}", &stRpc0), DM_OK);
   ASSERT_EQ(rpc_call_sync(BF_RPC_DEV_NODE_LIST, "{\"bot_id\":601}", &stRpc601), DM_OK);
   ASSERT_EQ(rpc_call_sync(BF_RPC_DEV_NODE_LIST, "{\"bot_id\":602}", &stRpc602), DM_OK);
 
   ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-mac-primary", &stMac), 1);
-  ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-linux-ds", &stLin), 1);
   ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-win-offline", &stWinOff), 1);
+  ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-linux-ds", &stLin), 1);
+  ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-win-managed", &stManaged), 1);
   ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-ipad-ctrl", &stTab), 1);
 
   ASSERT_EQ(stMac.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stMac.bIsPrimary, DM_TRUE);
   ASSERT_EQ(stMac.bIsLocal, DM_TRUE);
   ASSERT_EQ(stMac.bOnline, DM_TRUE);
-  ASSERT_EQ(stLin.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stWinOff.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stWinOff.bOnline, DM_FALSE);
+  ASSERT_EQ(stLin.bCanRunBot, DM_FALSE);
+  ASSERT_EQ(strcmp(stLin.acCap, "managed_only"), 0);
+  ASSERT_EQ(stManaged.bCanRunBot, DM_FALSE);
+  ASSERT_EQ(strcmp(stManaged.acCap, "managed_only"), 0);
+  ASSERT_EQ(stManaged.bVendorReady, DM_FALSE);
   ASSERT_EQ(stTab.bCanRunBot, DM_FALSE);
   ASSERT_EQ(strcmp(stTab.acCap, "control_only"), 0);
   ASSERT_EQ(strcmp(stTab.acForm, "tablet"), 0);
 
-  /* Deterministic non-online sort order: primary+local (0) -> dev-linux-ds (1) -> dev-win-offline
-   * (2) -> tablet (3) */
+  /* Deterministic non-online sort order:
+   * primary+local CLI (0) -> dev-win-offline CLI (1) -> dev-linux-ds (2) -> dev-win-managed (3)
+   * -> tablet (4) */
   ASSERT_EQ(stMac.iIdx, 0);
-  ASSERT_EQ(stLin.iIdx, 1);
-  ASSERT_EQ(stWinOff.iIdx, 2);
-  ASSERT_EQ(stTab.iIdx, 3);
+  ASSERT_EQ(stWinOff.iIdx, 1);
+  ASSERT_EQ(stLin.iIdx, 2);
+  ASSERT_EQ(stManaged.iIdx, 3);
+  ASSERT_EQ(stTab.iIdx, 4);
 
-  /* Per-bot vendor_ready accuracy without hiding nodes */
+  /* Per-bot vendor_ready accuracy without hiding nodes (bot_id=601 codex) */
   ASSERT_EQ(find_node_in_arr(stRpc601.acJson, "nodes", "dev-mac-primary", &stMac), 1);
   ASSERT_EQ(find_node_in_arr(stRpc601.acJson, "nodes", "dev-linux-ds", &stLin), 1);
   ASSERT_EQ(find_node_in_arr(stRpc601.acJson, "nodes", "dev-win-offline", &stWinOn), 1);
+  ASSERT_EQ(find_node_in_arr(stRpc601.acJson, "nodes", "dev-win-managed", &stManaged), 1);
   ASSERT_EQ(stMac.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stMac.bVendorReady, DM_TRUE);
   ASSERT_EQ(stMac.bIsExec, DM_TRUE);
-  ASSERT_EQ(stLin.bCanRunBot, DM_TRUE);
+  ASSERT_EQ(stLin.bCanRunBot, DM_FALSE);
   ASSERT_EQ(stLin.bVendorReady, DM_FALSE);
   ASSERT_EQ(stWinOn.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stWinOn.bOnline, DM_FALSE);
   ASSERT_EQ(stWinOn.bVendorReady, DM_TRUE);
+  ASSERT_EQ(stManaged.bCanRunBot, DM_FALSE);
+  ASSERT_EQ(stManaged.bVendorReady, DM_FALSE);
+  ASSERT_EQ(strcmp(stManaged.acCap, "managed_only"), 0);
 
+  /* bot_id=602 deepseek (API-key vendor): vendor_ready=true on compute nodes, false on tablet,
+   * while can_run_bot remains strictly compute && has_any_cli_harness */
   ASSERT_EQ(find_node_in_arr(stRpc602.acJson, "nodes", "dev-mac-primary", &stMac), 1);
   ASSERT_EQ(find_node_in_arr(stRpc602.acJson, "nodes", "dev-linux-ds", &stLin), 1);
   ASSERT_EQ(find_node_in_arr(stRpc602.acJson, "nodes", "dev-win-offline", &stWinOn), 1);
+  ASSERT_EQ(find_node_in_arr(stRpc602.acJson, "nodes", "dev-win-managed", &stManaged), 1);
   ASSERT_EQ(find_node_in_arr(stRpc602.acJson, "nodes", "dev-ipad-ctrl", &stTab), 1);
-  /* deepseek is an API-key vendor (0 CLI bins required): ready on all compute nodes, false on
-   * tablet */
   ASSERT_EQ(stMac.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stMac.bVendorReady, DM_TRUE);
-  ASSERT_EQ(stLin.bCanRunBot, DM_TRUE);
+  ASSERT_EQ(stLin.bCanRunBot, DM_FALSE);
   ASSERT_EQ(stLin.bVendorReady, DM_TRUE);
   ASSERT_EQ(stLin.bIsExec, DM_TRUE);
   ASSERT_EQ(stWinOn.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stWinOn.bVendorReady, DM_TRUE);
+  ASSERT_EQ(stManaged.bCanRunBot, DM_FALSE);
   ASSERT_EQ(stTab.bCanRunBot, DM_FALSE);
   ASSERT_EQ(stTab.bVendorReady, DM_FALSE);
 
-  /* 2) Flip dev-win-offline online -> sort slot MUST stay identical (index 2)! */
+  /* 2) Flip dev-win-offline online -> sort slot MUST stay identical (index 1)! */
   memset(&stNode, 0, sizeof(stNode));
   bf_str_copy(stNode.acDeviceID, sizeof(stNode.acDeviceID), "dev-win-offline");
   bf_str_copy(stNode.acName, sizeof(stNode.acName), "WinOffline");
@@ -334,9 +362,10 @@ static int run_bf692_cases(void)
   ASSERT_EQ(rpc_call_sync(BF_RPC_DEV_NODE_LIST, "{}", &stRpc0), DM_OK);
   ASSERT_EQ(find_node_in_arr(stRpc0.acJson, "nodes", "dev-win-offline", &stWinOn), 1);
   ASSERT_EQ(stWinOn.iIdx, stWinOff.iIdx);
+  ASSERT_EQ(stWinOn.bCanRunBot, DM_TRUE);
   ASSERT_EQ(stWinOn.bOnline, DM_TRUE);
 
-  /* 3) 6401 top-level metadata & 6428 decoupled fields parity */
+  /* 3) 6401 top-level metadata & 6428 decoupled fields parity (incl. BF-795 managed_only!) */
   {
     dm_json_doc_t *pstD = dm_json_read(stRpc601.acJson, strlen(stRpc601.acJson), 32768u, NULL);
     const dm_json_val_t *pstR = dm_json_doc_root(pstD);
@@ -347,12 +376,25 @@ static int run_bf692_cases(void)
     ASSERT_EQ(strcmp(dm_json_str(pstR, "/exec_device_id", ""), "dev-mac-primary"), 0);
     dm_json_doc_free(pstD);
   }
-  ASSERT_EQ(rpc_call_sync(BF_RPC_BOT_MANAGED_DEVICES_LIST, "{\"bot_id\":602}", &stRpc6428), DM_OK);
-  ASSERT_EQ(find_node_in_arr(stRpc6428.acJson, "devices", "dev-linux-ds", &stLin), 1);
-  ASSERT_EQ(stLin.bCanRunBot, DM_TRUE);
+  ASSERT_EQ(rpc_call_sync(BF_RPC_BOT_MANAGED_DEVICES_LIST, "{\"bot_id\":601}", &stRpc6428_601),
+            DM_OK);
+  ASSERT_EQ(find_node_in_arr(stRpc6428_601.acJson, "devices", "dev-win-managed", &stManaged), 1);
+  ASSERT_EQ(stManaged.bCanRunBot, DM_FALSE);
+  ASSERT_EQ(strcmp(stManaged.acCap, "managed_only"), 0);
+  ASSERT_EQ(stManaged.bVendorReady, DM_FALSE);
+  ASSERT_EQ(find_node_in_arr(stRpc6428_601.acJson, "devices", "dev-win-offline", &stWinOn), 1);
+  ASSERT_EQ(stWinOn.bCanRunBot, DM_TRUE);
+  ASSERT_EQ(stWinOn.bVendorReady, DM_TRUE);
+
+  ASSERT_EQ(rpc_call_sync(BF_RPC_BOT_MANAGED_DEVICES_LIST, "{\"bot_id\":602}", &stRpc6428_602),
+            DM_OK);
+  ASSERT_EQ(find_node_in_arr(stRpc6428_602.acJson, "devices", "dev-linux-ds", &stLin), 1);
+  ASSERT_EQ(stLin.bCanRunBot, DM_FALSE);
   ASSERT_EQ(stLin.bVendorReady, DM_TRUE);
   ASSERT_EQ(stLin.bIsExec, DM_TRUE);
-  ASSERT_EQ(find_node_in_arr(stRpc6428.acJson, "devices", "dev-ipad-ctrl", &stTab), 1);
+  ASSERT_EQ(find_node_in_arr(stRpc6428_602.acJson, "devices", "dev-win-managed", &stManaged), 1);
+  ASSERT_EQ(stManaged.bCanRunBot, DM_FALSE);
+  ASSERT_EQ(find_node_in_arr(stRpc6428_602.acJson, "devices", "dev-ipad-ctrl", &stTab), 1);
   ASSERT_EQ(stTab.bCanRunBot, DM_FALSE);
   ASSERT_EQ(stTab.bVendorReady, DM_FALSE);
 
@@ -361,7 +403,9 @@ static int run_bf692_cases(void)
 
 int main(void)
 {
-  char acDir[256], acDb[320], acSeed[512];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[BF_TEST_DB_PATH_CAP + 64u];
+  char acSeed[512];
   bf_biz_workspace_hooks_st stWs;
   bf_biz_chat_hooks_st stChat;
   bf_biz_cluster_opt_st stCl;
@@ -373,9 +417,7 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf692_devlist_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf692", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/bf692.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);

@@ -48,8 +48,9 @@ REQUIRED_GOLDEN_EXPECTED_KEYS = (
     "device_greyed",
 )
 
-TS_GOLDEN_REL = "clients/desktop/ui/src/__tests__/golden_presence_contract.test.ts"
-DART_GOLDEN_REL = "clients/portable/test/golden_presence_contract_test.dart"
+TS_GOLDEN_REL = "packages/ui/src/__tests__/golden_presence_contract.test.ts"
+TS_GOLDEN_CORE_REL = "packages/core/__tests__/golden_presence_contract.test.ts"
+DART_GOLDEN_REL = "test/contracts/dart_presence_golden/test/golden_presence_contract_test.dart"
 
 
 def _run_subprocess(
@@ -186,8 +187,12 @@ def _run_c11_golden(repo: Path, vec_path: Path, c_runner_bin: Optional[str]) -> 
 
 
 def _run_ts_golden(repo: Path) -> Tuple[str, str, Optional[str]]:
-    ui_dir = repo / "clients" / "desktop" / "ui"
+    ui_dir = repo / "packages" / "ui"
     ts_test = repo / TS_GOLDEN_REL
+    vitest_arg = "src/__tests__/golden_presence_contract.test.ts"
+    if not ts_test.is_file() and (repo / TS_GOLDEN_CORE_REL).is_file():
+        ts_test = repo / TS_GOLDEN_CORE_REL
+        vitest_arg = "../core/__tests__/golden_presence_contract.test.ts"
     if not ui_dir.is_dir() or not ts_test.is_file():
         return "MISSING", str(ts_test), f"FAIL_CLOSED: ts_runner test missing ({ts_test})"
     pnpm_bin = shutil.which("pnpm") or shutil.which("pnpm.cmd")
@@ -200,7 +205,7 @@ def _run_ts_golden(repo: Path) -> Tuple[str, str, Optional[str]]:
         "exec",
         "vitest",
         "run",
-        "src/__tests__/golden_presence_contract.test.ts",
+        vitest_arg,
     ]
     rc, out, err = _run_subprocess(cmd, repo, timeout=90)
     if rc != 0:
@@ -210,17 +215,17 @@ def _run_ts_golden(repo: Path) -> Tuple[str, str, Optional[str]]:
 
 
 def _run_dart_golden(repo: Path) -> Tuple[str, str, Optional[str]]:
-    portable_dir = repo / "clients" / "portable"
+    dart_pkg_dir = repo / "test" / "contracts" / "dart_presence_golden"
     dart_test = repo / DART_GOLDEN_REL
-    if not portable_dir.is_dir() or not dart_test.is_file():
+    if not dart_pkg_dir.is_dir() or not dart_test.is_file():
         return "MISSING", str(dart_test), f"FAIL_CLOSED: dart_runner test missing ({dart_test})"
     flutter_bin = shutil.which("flutter") or shutil.which("flutter.bat")
     if not flutter_bin:
         return "MISSING", str(dart_test), "FAIL_CLOSED: dart_runner missing flutter executable on PATH"
-    cmd = [flutter_bin, "test", "test/golden_presence_contract_test.dart"]
+    cmd = [flutter_bin, "test", "--no-pub", "test/golden_presence_contract_test.dart"]
     # Strip git-hook GIT_* env vars so Flutter SDK inspects its own git repo instead of BOTFLOW's worktree.
     clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    rc, out, err = _run_subprocess(cmd, portable_dir, timeout=120, env=clean_env)
+    rc, out, err = _run_subprocess(cmd, dart_pkg_dir, timeout=120, env=clean_env)
     if rc != 0:
         detail = (err or out or "non-zero exit")[:400]
         return "FAIL", str(dart_test), f"dart_runner failed (rc={rc}): {detail}"

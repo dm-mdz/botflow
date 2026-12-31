@@ -21,8 +21,8 @@
 #include <dm.h>
 #include <dm/db.h>
 #include <dm/fs_util.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -350,6 +350,12 @@ static int set_extra_dirs_sync(dm_in int64 i64BotID, dm_in const char *const *pp
   return stW.iRc;
 }
 
+static void join_real_sub(dm_out char *pcOut, dm_in size_t uCap, dm_in const char *pcBase,
+                          dm_in const char *pcSub)
+{
+  (void)snprintf(pcOut, uCap, "%s/%s", pcBase, pcSub);
+}
+
 static int test_bf668_git_worktree_dedup_cache_and_epoch(dm_in const char *pcBaseDir,
                                                          dm_in const char *pcRealBase,
                                                          dm_io dfx_cap_st *pstDfx)
@@ -377,8 +383,8 @@ static int test_bf668_git_worktree_dedup_cache_and_epoch(dm_in const char *pcBas
   (void)snprintf(acArtifacts, sizeof(acArtifacts), "%s/artifacts", pcBaseDir);
   (void)snprintf(acMissing, sizeof(acMissing), "%s/stale_missing", pcBaseDir);
   (void)snprintf(acNotDir, sizeof(acNotDir), "%s/not_a_dir.txt", pcBaseDir);
-  (void)snprintf(acRealArtifacts, sizeof(acRealArtifacts), "%s/artifacts", pcRealBase);
-  (void)snprintf(acRealWt2, sizeof(acRealWt2), "%s/wt2", pcRealBase);
+  join_real_sub(acRealArtifacts, sizeof(acRealArtifacts), pcRealBase, "artifacts");
+  join_real_sub(acRealWt2, sizeof(acRealWt2), pcRealBase, "wt2");
 
   ASSERT_EQ(dm_fs_mkdir_p(acMainGitWt1, 0755u), DM_OK);
   ASSERT_EQ(dm_fs_mkdir_p(acMainGitWt2, 0755u), DM_OK);
@@ -463,10 +469,10 @@ static int test_bf668_rules_sha256_and_cross_repo_preserve(dm_in const char *pcB
   (void)snprintf(acNgC, sizeof(acNgC), "%s/nongit_c", pcBaseDir);
   (void)snprintf(acOther, sizeof(acOther), "%s/other_repo", pcBaseDir);
   (void)snprintf(acPlain, sizeof(acPlain), "%s/plain_dir", pcBaseDir);
-  (void)snprintf(acRealNgB, sizeof(acRealNgB), "%s/nongit_b", pcRealBase);
-  (void)snprintf(acRealNgC, sizeof(acRealNgC), "%s/nongit_c", pcRealBase);
-  (void)snprintf(acRealOther, sizeof(acRealOther), "%s/other_repo", pcRealBase);
-  (void)snprintf(acRealPlain, sizeof(acRealPlain), "%s/plain_dir", pcRealBase);
+  join_real_sub(acRealNgB, sizeof(acRealNgB), pcRealBase, "nongit_b");
+  join_real_sub(acRealNgC, sizeof(acRealNgC), pcRealBase, "nongit_c");
+  join_real_sub(acRealOther, sizeof(acRealOther), pcRealBase, "other_repo");
+  join_real_sub(acRealPlain, sizeof(acRealPlain), pcRealBase, "plain_dir");
 
   ASSERT_EQ(dm_fs_mkdir_p(acNgA, 0755u), DM_OK);
   ASSERT_EQ(dm_fs_mkdir_p(acNgB, 0755u), DM_OK);
@@ -554,9 +560,9 @@ static int test_bf668_cache_eviction_preserves_pinned_slots(dm_in const char *pc
     (void)snprintf(aacDirs[u32I], sizeof(aacDirs[0]), "%s/ev_d%02u", pcBaseDir, (unsigned)u32I);
     ASSERT_EQ(dm_fs_mkdir_p(aacDirs[u32I], 0755u), DM_OK);
   }
-  (void)snprintf(acRealD31, sizeof(acRealD31), "%s/ev_d31", pcRealBase);
-  (void)snprintf(acRealD32, sizeof(acRealD32), "%s/ev_d32", pcRealBase);
-  (void)snprintf(acRealD33, sizeof(acRealD33), "%s/ev_d33", pcRealBase);
+  join_real_sub(acRealD31, sizeof(acRealD31), pcRealBase, "ev_d31");
+  join_real_sub(acRealD32, sizeof(acRealD32), pcRealBase, "ev_d32");
+  join_real_sub(acRealD33, sizeof(acRealD33), pcRealBase, "ev_d33");
 
   /* Reset epoch so acWtCwd occupies slot 0 and s_u32EdirCacheNextEvict wraps at slot 0 */
   bf_api_acp_fini();
@@ -721,10 +727,10 @@ static int test_bf669_kernel_fallback_l1_skeleton_and_mode_tag(dm_in const char 
 
 int main(void)
 {
-  char acDir[256];
-  char acRealDir[256];
-  char acDb[320];
-  char acWorkDir[320];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acRealDir[BF_TEST_DB_PATH_CAP];
+  char acDb[576];
+  char acWorkDir[576];
   dm_fs_st stReal;
   bf_biz_workspace_hooks_st stWs;
   bf_biz_chat_hooks_st stHooks;
@@ -737,9 +743,7 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf668_669_test_%d", (int)getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf668_669", acDir, sizeof(acDir)), DM_OK);
   memset(&stReal, 0, sizeof(stReal));
   if ((0 == dm_fs_realpath(NULL, &stReal, acDir, NULL)) && (NULL != stReal.ptr))
   {
@@ -750,6 +754,22 @@ int main(void)
     bf_str_copy(acRealDir, sizeof(acRealDir), acDir);
   }
   dm_fs_req_cleanup(&stReal);
+  {
+    size_t uRLen = strlen(acRealDir);
+    size_t uRI = 0u;
+    for (uRI = 0u; uRI < uRLen; uRI++)
+    {
+      if ('\\' == acRealDir[uRI])
+      {
+        acRealDir[uRI] = '/';
+      }
+    }
+    while ((uRLen > 1u) && ('/' == acRealDir[uRLen - 1u]) &&
+           !((3u == uRLen) && (':' == acRealDir[1])))
+    {
+      acRealDir[--uRLen] = '\0';
+    }
+  }
   (void)snprintf(acDb, sizeof(acDb), "%s/chat.db", acDir);
   (void)snprintf(acWorkDir, sizeof(acWorkDir), "%s/ws_mgr_10_dir", acDir);
   ASSERT_EQ(dm_fs_mkdir_p(acWorkDir, 0755u), DM_OK);

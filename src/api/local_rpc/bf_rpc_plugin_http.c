@@ -52,16 +52,34 @@ static bool_t bf__plug_ieq_n(dm_in const char *pcA, dm_in const char *pcB, dm_in
 static bf_dfx_rl_bucket_st s_stPlugReplyRl;
 static bf_dfx_rl_bucket_st s_stPlugProxyRl;
 
-static void bf__plug_reply(dm_in dm_conn_id_t u64ID, dm_in int iSt, dm_in const char *pcCt,
-                           dm_in const void *pvBody, dm_in uint32 u32Len)
+static void bf__plug_reply_ex(dm_in dm_conn_id_t u64ID, dm_in int iSt, dm_in const char *pcCt,
+                              dm_in const dm_http_hdr_kv_st *pastHdrs, dm_in uint32 u32HdrCnt,
+                              dm_in const void *pvBody, dm_in uint32 u32Len, dm_in bool_t bHead,
+                              dm_in uint64 u64HeadLen)
 {
-  int iRc = dm_http_reply(u64ID, iSt, pcCt, pvBody, u32Len);
+  int iRc = DM_OK;
+  if (DM_TRUE == bHead)
+  {
+    dm_http_head_resp_st stHead = {iSt, pcCt, pastHdrs, u32HdrCnt, u64HeadLen, DM_FALSE};
+    iRc = dm_http_reply_head_ex(u64ID, &stHead);
+  }
+  else
+  {
+    dm_http_resp_st stResp = {iSt, pcCt, pastHdrs, u32HdrCnt, pvBody, u32Len, DM_FALSE};
+    iRc = dm_http_reply_ex(u64ID, &stResp);
+  }
   if (DM_OK != iRc)
   {
     bf_dfx_ctx_st stDfx = {.pcOp = "PLUGIN_HTTP_REPLY_FAIL", .i32Rc = iRc};
     BF_DFX_WARN_RL(&s_stPlugReplyRl, BF_DFX_RL_DEFAULT_WIN_MS, 5u, &stDfx, "status=%d len=%u", iSt,
                    (unsigned)u32Len);
   }
+}
+
+static void bf__plug_reply(dm_in dm_conn_id_t u64ID, dm_in int iSt, dm_in const char *pcCt,
+                           dm_in const void *pvBody, dm_in uint32 u32Len)
+{
+  bf__plug_reply_ex(u64ID, iSt, pcCt, NULL, 0u, pvBody, u32Len, DM_FALSE, 0u);
 }
 
 static void bf__plug_proxy_log_fail(dm_in const char *pcID, dm_in int iSt, dm_in const char *pcMsg)
@@ -112,7 +130,8 @@ static void bf__plug_serve_static(dm_in const dm_http_req_st *pstReq,
                                   dm_in const bf__rpc_plugin_proxy_target_st *pstTgt,
                                   dm_in const char *pcSub)
 {
-  char acCand[1056], acRoot[768], acFile[1056], acCt[400], *pcData = NULL;
+  char acCand[1056], acRoot[768], acFile[1056], *pcData = NULL;
+  dm_http_hdr_kv_st astHdrs[3];
   dm_fs_st stR;
   const char *pcRel = ((NULL != pcSub) && ('\0' != pcSub[0])) ? pcSub : pstTgt->acEntry;
   size_t uLen = 0u, uRL = 0u;
@@ -155,13 +174,14 @@ static void bf__plug_serve_static(dm_in const dm_http_req_st *pstReq,
     bf__plug_reply(pstReq->u64ConnID, 404, "text/plain", "not found", 9u);
     return;
   }
-  (void)snprintf(acCt, sizeof(acCt),
-                 "%s\r\nContent-Security-Policy: default-src 'self'; img-src 'self' data: blob:; "
-                 "object-src 'none'; base-uri 'none'; frame-ancestors 'self' botflow://app file: "
-                 "http://127.0.0.1:* http://localhost:*\r\n"
-                 "X-Content-Type-Options: nosniff\r\nCache-Control: no-store",
-                 bf__plug_mime(acFile));
-  bf__plug_reply(pstReq->u64ConnID, 200, acCt, bHead ? NULL : pcData, bHead ? 0u : (uint32)uLen);
+  astHdrs[0] = (dm_http_hdr_kv_st){
+      "Content-Security-Policy",
+      "default-src 'self'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; "
+      "frame-ancestors 'self' botflow://app file: http://127.0.0.1:* http://localhost:*"};
+  astHdrs[1] = (dm_http_hdr_kv_st){"X-Content-Type-Options", "nosniff"};
+  astHdrs[2] = (dm_http_hdr_kv_st){"Cache-Control", "no-store"};
+  bf__plug_reply_ex(pstReq->u64ConnID, 200, bf__plug_mime(acFile), astHdrs, 3u,
+                    bHead ? NULL : pcData, bHead ? 0u : (uint32)uLen, bHead, (uint64)uLen);
   dm_free(pcData);
 }
 
@@ -359,7 +379,10 @@ static void bf__plug_proxy_finish(dm_io bf__plug_proxy_ctx_st *pstC, dm_in int i
 {
   const uint8 *pu8Sep = NULL, *pu8Body = NULL;
   int iSt = 502;
-  char acUpCt[96], acOutCt[320];
+  int64 i64UpCl = -1;
+  char acUpCt[96];
+  dm_http_hdr_kv_st astHdrs[4];
+  uint32 u32HdrCnt = 0u;
   bool_t bCh = DM_FALSE;
   size_t uBL = 0u, uI = 0u;
   uint8 *pu8Dec = NULL, *pu8Sh = NULL;
@@ -383,7 +406,7 @@ static void bf__plug_proxy_finish(dm_io bf__plug_proxy_ctx_st *pstC, dm_in int i
     }
   if ((NULL == pu8Sep) ||
       !bf__plug_parse_hdr((const char *)pstC->pu8Resp, (size_t)(pu8Sep - pstC->pu8Resp), &iSt,
-                          acUpCt, sizeof(acUpCt), &bCh, NULL))
+                          acUpCt, sizeof(acUpCt), &bCh, &i64UpCl))
   {
     bf__plug_proxy_log_fail(pstC->acID, 502, "bad_gateway_hdr");
     bf__plug_reply(pstC->u64ConnID, 502, "text/plain", "bad gateway", 11u);
@@ -392,17 +415,17 @@ static void bf__plug_proxy_finish(dm_io bf__plug_proxy_ctx_st *pstC, dm_in int i
   }
   if (!bf__plug_hdr_ok(acUpCt))
     bf_str_copy(acUpCt, sizeof(acUpCt), "application/octet-stream");
+  astHdrs[u32HdrCnt++] = (dm_http_hdr_kv_st){"X-Content-Type-Options", "nosniff"};
+  astHdrs[u32HdrCnt++] = (dm_http_hdr_kv_st){"Cache-Control", "no-store"};
   if (pstC->bDirect && ('\0' != pstC->acCors[0]))
-    (void)snprintf(acOutCt, sizeof(acOutCt),
-                   "%s\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n"
-                   "Access-Control-Allow-Origin: %s\r\nVary: Origin",
-                   acUpCt, pstC->acCors);
-  else
-    (void)snprintf(acOutCt, sizeof(acOutCt),
-                   "%s\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store", acUpCt);
+  {
+    astHdrs[u32HdrCnt++] = (dm_http_hdr_kv_st){"Access-Control-Allow-Origin", pstC->acCors};
+    astHdrs[u32HdrCnt++] = (dm_http_hdr_kv_st){"Vary", "Origin"};
+  }
   if (pstC->bIsHead)
   {
-    bf__plug_reply(pstC->u64ConnID, iSt, acOutCt, NULL, 0u);
+    bf__plug_reply_ex(pstC->u64ConnID, iSt, acUpCt, astHdrs, u32HdrCnt, NULL, 0u, DM_TRUE,
+                      (i64UpCl > 0) ? (uint64)i64UpCl : 0u);
     bf__plug_proxy_close(pstC);
     return;
   }
@@ -426,7 +449,8 @@ static void bf__plug_proxy_finish(dm_io bf__plug_proxy_ctx_st *pstC, dm_in int i
     if (NULL != pu8Sh)
       pu8Body = pu8Sh, uBL = uSL;
   }
-  bf__plug_reply(pstC->u64ConnID, iSt, acOutCt, pu8Body, (uint32)uBL);
+  bf__plug_reply_ex(pstC->u64ConnID, iSt, acUpCt, astHdrs, u32HdrCnt, pu8Body, (uint32)uBL,
+                    DM_FALSE, 0u);
   if (NULL != pu8Sh)
     dm_free_tag(pu8Sh);
   if (NULL != pu8Dec)
@@ -696,7 +720,7 @@ static void bf__plug_proxy_loopback(dm_in const dm_http_req_st *pstReq,
 void bf__on_http_plugin_proxy(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
 {
   const char *pcRest = NULL, *pcS1 = NULL, *pcS2 = NULL, *pcSub = "", *pcP = NULL;
-  char acSeg[65], acID[65], acCt[384];
+  char acSeg[65], acID[65], acLoc[160];
   bool_t bDirect = DM_FALSE;
   bf__rpc_plugin_proxy_target_st stTgt;
   size_t uIL = 0u;
@@ -704,21 +728,39 @@ void bf__on_http_plugin_proxy(dm_in const dm_http_req_st *pstReq, dm_io void *pv
   if ((NULL == pstReq) || (NULL == pstReq->pcPath) ||
       (0 != strncmp(pstReq->pcPath, "/plugin/", 8u)))
     return;
+  if ((DM_FALSE == g_stLocalRpc.bInited) || (DM_TRUE == bf__rpc_session_is_switching()))
+  {
+    static const char s_acSw[] =
+        "{\"ok\":false,\"error\":{\"code\":-202019,\"name\":\"BF_SEC_E_ACCOUNT_SWITCHING\"}}";
+    static const char s_acSt[] =
+        "{\"ok\":false,\"error\":{\"code\":-100012,\"name\":\"DM_LINK_ERR_STATE\"}}";
+    bool_t bSw = bf__rpc_session_is_switching();
+    bf__plug_reply(pstReq->u64ConnID, 503, "application/json", bSw ? s_acSw : s_acSt,
+                   bSw ? (sizeof(s_acSw) - 1u) : (sizeof(s_acSt) - 1u));
+    return;
+  }
   if (0 == strcmp(pstReq->pcMethod, "OPTIONS"))
   {
     const char *pcO = pstReq->pcOrigin;
+    dm_http_hdr_kv_st astHdrs[4];
+    uint32 u32Cnt = 0u;
     if ((NULL != pcO) && ('\0' != pcO[0]) && bf__rpc_http_origin_is_allowed(pcO) &&
         bf__plug_hdr_ok(pcO) && (strlen(pcO) < 80u))
-      (void)snprintf(acCt, sizeof(acCt),
-                     "text/plain\r\nAccess-Control-Allow-Origin: %s\r\n"
-                     "Access-Control-Allow-Methods: GET,POST,PUT,DELETE,PATCH,OPTIONS\r\n"
-                     "Access-Control-Allow-Headers: "
-                     "Content-Type,Authorization,X-BotFlow-Token,X-Dao-Token,X-Dao-Post\r\n"
-                     "Vary: Origin",
-                     pcO);
+    {
+      astHdrs[u32Cnt++] = (dm_http_hdr_kv_st){"Access-Control-Allow-Origin", pcO};
+      astHdrs[u32Cnt++] =
+          (dm_http_hdr_kv_st){"Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,PATCH,OPTIONS"};
+      astHdrs[u32Cnt++] =
+          (dm_http_hdr_kv_st){"Access-Control-Allow-Headers",
+                              "Content-Type,Authorization,X-BotFlow-Token,X-Dao-Token,X-Dao-Post"};
+      astHdrs[u32Cnt++] = (dm_http_hdr_kv_st){"Vary", "Origin"};
+    }
     else
-      bf_str_copy(acCt, sizeof(acCt), "text/plain\r\nCache-Control: no-store");
-    bf__plug_reply(pstReq->u64ConnID, 204, acCt, NULL, 0u);
+    {
+      astHdrs[u32Cnt++] = (dm_http_hdr_kv_st){"Cache-Control", "no-store"};
+    }
+    bf__plug_reply_ex(pstReq->u64ConnID, 204, "text/plain", astHdrs, u32Cnt, NULL, 0u, DM_FALSE,
+                      0u);
     return;
   }
   pcRest = pstReq->pcPath + 8u;
@@ -772,10 +814,11 @@ void bf__on_http_plugin_proxy(dm_in const dm_http_req_st *pstReq, dm_io void *pv
     }
     if (NULL == pcS2)
     {
-      (void)snprintf(acCt, sizeof(acCt),
-                     "text/plain\r\nLocation: /plugin/%s/%s/\r\nCache-Control: no-store", acSeg,
-                     acID);
-      bf__plug_reply(pstReq->u64ConnID, 302, acCt, NULL, 0u);
+      dm_http_hdr_kv_st astHdrs[2];
+      (void)snprintf(acLoc, sizeof(acLoc), "/plugin/%s/%s/", acSeg, acID);
+      astHdrs[0] = (dm_http_hdr_kv_st){"Location", acLoc};
+      astHdrs[1] = (dm_http_hdr_kv_st){"Cache-Control", "no-store"};
+      bf__plug_reply_ex(pstReq->u64ConnID, 302, "text/plain", astHdrs, 2u, NULL, 0u, DM_FALSE, 0u);
       dm_crypto_zero(&stTgt, sizeof(stTgt));
       return;
     }

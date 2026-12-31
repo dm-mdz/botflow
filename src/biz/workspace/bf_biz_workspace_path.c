@@ -11,6 +11,8 @@
 #include "bf_biz_workspace_priv.h"
 #include "common/bf_common_util.h"
 
+#include <dm/fs_util.h>
+
 #include <stdio.h>
 #include <string.h>
 
@@ -641,6 +643,8 @@ static void ws__realpath_best_effort(dm_in const char *pcNormPath, dm_out char *
 
 bool_t ws__path_is_under_root(dm_in const char *pcRoot, dm_in const char *pcCandidate)
 {
+  char acRootNorm[DM_FS_PATH_MAX];
+  char acCandNorm[DM_FS_PATH_MAX];
   size_t uRootLen = 0u;
   size_t uCandLen = 0u;
   bool_t bWinDrive = DM_FALSE;
@@ -650,41 +654,37 @@ bool_t ws__path_is_under_root(dm_in const char *pcRoot, dm_in const char *pcCand
   {
     return DM_FALSE;
   }
-  uRootLen = strlen(pcRoot);
-  bWinDrive = ((uRootLen >= 2u) && (DM_TRUE == ws__is_alpha(pcRoot[0])) && (':' == pcRoot[1]))
-                  ? DM_TRUE
-                  : DM_FALSE;
-  while ((uRootLen > 1u) && (('/' == pcRoot[uRootLen - 1u]) || ('\\' == pcRoot[uRootLen - 1u])))
+  if ((DM_OK != dm_fs_path_normalize(pcRoot, acRootNorm, sizeof(acRootNorm))) ||
+      (DM_OK != dm_fs_path_normalize(pcCandidate, acCandNorm, sizeof(acCandNorm))))
   {
-    if ((DM_TRUE == bWinDrive) && (3u == uRootLen))
-    {
-      break;
-    }
-    uRootLen--;
+    return DM_FALSE;
   }
-  uCandLen = strlen(pcCandidate);
+  uRootLen = strlen(acRootNorm);
+  uCandLen = strlen(acCandNorm);
   if (uCandLen < uRootLen)
   {
     return DM_FALSE;
   }
+  bWinDrive = ((uRootLen >= 3u) && (DM_TRUE == ws__is_alpha(acRootNorm[0])) &&
+               (':' == acRootNorm[1]) && ('/' == acRootNorm[2]))
+                  ? DM_TRUE
+                  : DM_FALSE;
   if (DM_TRUE == bWinDrive)
   {
     for (uI = 0u; uI < uRootLen; uI++)
     {
-      char cA = ('\\' == pcRoot[uI]) ? '/' : bf_ascii_lower(pcRoot[uI]);
-      char cB = ('\\' == pcCandidate[uI]) ? '/' : bf_ascii_lower(pcCandidate[uI]);
-      if (cA != cB)
+      if (bf_ascii_lower(acRootNorm[uI]) != bf_ascii_lower(acCandNorm[uI]))
       {
         return DM_FALSE;
       }
     }
   }
-  else if (0 != memcmp(pcRoot, pcCandidate, uRootLen))
+  else if (0 != memcmp(acRootNorm, acCandNorm, uRootLen))
   {
     return DM_FALSE;
   }
-  if ((uCandLen == uRootLen) || ('/' == pcCandidate[uRootLen]) || ('\\' == pcCandidate[uRootLen]) ||
-      ((1u == uRootLen) && ('/' == pcRoot[0])) || ((DM_TRUE == bWinDrive) && (3u == uRootLen)))
+  if ((uCandLen == uRootLen) || ('/' == acCandNorm[uRootLen]) ||
+      ((1u == uRootLen) && ('/' == acRootNorm[0])) || ((DM_TRUE == bWinDrive) && (3u == uRootLen)))
   {
     return DM_TRUE;
   }

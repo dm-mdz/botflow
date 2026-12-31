@@ -1,13 +1,8 @@
 {
   "platform": "android",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "release_manifest": "assets/release-manifest.json",
   "required_entries": [
-    {
-      "path": "lib/arm64-v8a/libapp.so",
-      "min_bytes": 65536,
-      "arch": "elf-arm64"
-    },
     {
       "path": "AndroidManifest.xml",
       "min_bytes": 128
@@ -15,16 +10,21 @@
     {
       "path": "classes.dex",
       "min_bytes": 1024
+    },
+    {
+      "path": "assets/desktop_ui/index.html",
+      "min_bytes": 256
+    },
+    {
+      "path": "assets/desktop_ui/bf_mobile_host_shim.js",
+      "min_bytes": 1024
     }
   ],
   "android_policy": {
-    "min_sdk": 26,
-    "target_sdk": 34,
+    "shell": "clients/mobile_shells/android",
+    "min_sdk": 29,
+    "target_sdk": 35,
     "role_tier": 1,
-    "abis": [
-      "arm64-v8a",
-      "armeabi-v7a"
-    ],
-    "qr_stack": "camerax+zxing"
+    "qr_stack": "intent+paste-fallback"
   }
 }

@@ -101,69 +101,12 @@ static int task_sync__write_mut(dm_io dm_json_mut_doc_t *pstDoc, dm_out char **p
   return DM_OK;
 }
 
-static bool_t task_sync__arr_append_str(dm_io char **ppcBuf, dm_io size_t *puLen,
-                                        dm_io size_t *puCap, dm_in const char *pcStr,
-                                        dm_in bool_t bComma)
-{
-  size_t uSL = (NULL != pcStr) ? strlen(pcStr) : 0u;
-  size_t uNeed = (uSL * 6u) + 8u;
-  size_t uI = 0u;
-  if ((*puLen + uNeed) > *puCap)
-  {
-    size_t uNC = (*puCap == 0u) ? 256u : (*puCap * 2u);
-    char *pcN = NULL;
-    while (uNC < (*puLen + uNeed))
-    {
-      uNC *= 2u;
-    }
-    pcN = (NULL == *ppcBuf) ? (char *)dm_malloc_tag(uNC, DM_MEM_TAG_SCENARIO)
-                            : (char *)dm_realloc_tag(*ppcBuf, uNC);
-    if (NULL == pcN)
-    {
-      return DM_FALSE;
-    }
-    *ppcBuf = pcN;
-    *puCap = uNC;
-  }
-  if (DM_TRUE == bComma)
-  {
-    (*ppcBuf)[(*puLen)++] = ',';
-  }
-  (*ppcBuf)[(*puLen)++] = '"';
-  for (uI = 0u; uI < uSL; uI++)
-  {
-    unsigned char u8Ch = (unsigned char)pcStr[uI];
-    if (('"' == u8Ch) || ('\\' == u8Ch))
-    {
-      (*ppcBuf)[(*puLen)++] = '\\';
-      (*ppcBuf)[(*puLen)++] = (char)u8Ch;
-    }
-    else if (u8Ch < 0x20u)
-    {
-      int iN = snprintf(*ppcBuf + *puLen, 7u, "\\u%04x", (unsigned)u8Ch);
-      if (iN > 0)
-      {
-        *puLen += (size_t)iN;
-      }
-    }
-    else
-    {
-      (*ppcBuf)[(*puLen)++] = (char)u8Ch;
-    }
-  }
-  (*ppcBuf)[(*puLen)++] = '"';
-  (*ppcBuf)[*puLen] = '\0';
-  return DM_TRUE;
-}
-
 static int task_sync__digest_sql_db(dm_in dm_db_st *pstDb, dm_in const char *pcType,
                                     dm_in const char *pcSql, dm_in uint32 u32UidCap,
                                     dm_out bf_sync_digest_st *pstOut)
 {
   dm_stmt_st *pstS = NULL;
-  char *pcBuf = (char *)dm_malloc_tag(256u, DM_MEM_TAG_SCENARIO);
-  size_t uLen = 1u;
-  size_t uCap = 256u;
+  bf_jbuf_st stJb;
   dm_sha256_ctx_t stSha;
   uint8 au8Dig[DM_SHA256_DIGEST_SIZE];
   bool_t bCapExceeded = DM_FALSE;
@@ -171,15 +114,17 @@ static int task_sync__digest_sql_db(dm_in dm_db_st *pstDb, dm_in const char *pcT
 
   memset(pstOut, 0, sizeof(*pstOut));
   task__copy_str(pstOut->acEntityType, sizeof(pstOut->acEntityType), pcType);
-  if (NULL == pcBuf)
+  if ((DM_OK != bf_jbuf_init(&stJb, 256u, DM_MEM_TAG_SCENARIO)) ||
+      (DM_OK != bf_jbuf_append_c(&stJb, '[')))
+  {
+    bf_jbuf_fini(&stJb);
     return DM_ALLOC;
-  pcBuf[0] = '[';
-  pcBuf[1] = '\0';
+  }
   dm_sha256_init(&stSha);
   iRc = dm_db_prep(pstDb, pcSql, &pstS);
   if (DM_OK != iRc)
   {
-    dm_free_tag(pcBuf);
+    bf_jbuf_fini(&stJb);
     return iRc;
   }
   while (DM_DB_ROW == (iRc = dm_db_step(pstS)))
@@ -194,51 +139,35 @@ static int task_sync__digest_sql_db(dm_in dm_db_st *pstDb, dm_in const char *pcT
       continue;
     if ((u32UidCap > 0u) && (pstOut->u32LiveCount > u32UidCap))
     {
-      char *pcTiny = (char *)dm_malloc_tag(3u, DM_MEM_TAG_SCENARIO);
-      if (NULL == pcTiny)
+      bf_jbuf_fini(&stJb);
+      if ((DM_OK != bf_jbuf_init(&stJb, 4u, DM_MEM_TAG_SCENARIO)) ||
+          (DM_OK != bf_jbuf_append_c(&stJb, '[')))
       {
         dm_db_finalize(pstS);
-        dm_free_tag(pcBuf);
+        bf_jbuf_fini(&stJb);
         return DM_ALLOC;
       }
-      dm_free_tag(pcBuf);
-      pcBuf = pcTiny;
-      pcBuf[0] = '[';
-      uLen = 1u;
-      uCap = 3u;
       pstOut->bTruncated = DM_TRUE;
       bCapExceeded = DM_TRUE;
       continue;
     }
-    if (!task_sync__arr_append_str(&pcBuf, &uLen, &uCap, pcU,
-                                   (pstOut->u32LiveCount > 1u) ? DM_TRUE : DM_FALSE))
+    if (((pstOut->u32LiveCount > 1u) && (DM_OK != bf_jbuf_append_c(&stJb, ','))) ||
+        (DM_OK != bf_jbuf_append_json_str(&stJb, pcU)))
     {
       dm_db_finalize(pstS);
-      dm_free_tag(pcBuf);
+      bf_jbuf_fini(&stJb);
       return DM_ALLOC;
     }
   }
   dm_db_finalize(pstS);
-  if (DM_OK != iRc)
+  if ((DM_OK != iRc) || (DM_OK != bf_jbuf_append_c(&stJb, ']')))
   {
-    dm_free_tag(pcBuf);
-    return iRc;
+    bf_jbuf_fini(&stJb);
+    return (DM_OK != iRc) ? iRc : DM_ALLOC;
   }
-  if ((uLen + 2u) > uCap)
-  {
-    char *pcN = (char *)dm_realloc_tag(pcBuf, uLen + 2u);
-    if (NULL == pcN)
-    {
-      dm_free_tag(pcBuf);
-      return DM_ALLOC;
-    }
-    pcBuf = pcN;
-  }
-  pcBuf[uLen++] = ']';
-  pcBuf[uLen] = '\0';
   dm_sha256_final(&stSha, au8Dig);
   (void)dm_sha256_to_hex(au8Dig, pstOut->acSha256Hex, sizeof(pstOut->acSha256Hex));
-  pstOut->pcLiveUidsJson = pcBuf;
+  pstOut->pcLiveUidsJson = stJb.pcBuf;
   return DM_OK;
 }
 
@@ -256,7 +185,8 @@ static int task_sync__batch_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
   (void)pvCtx;
   iRc = dm_db_prep(pstDb,
                    "SELECT proj_id, title, mode, quorum_cnt, total_cnt, done_cnt, wakeup_bot_id, "
-                   "timeout_ms, status, created_ms, updated_ms FROM task_batch WHERE batch_uid=?1;",
+                   "timeout_ms, status, created_ms, updated_ms, parent_task_id, verbatim_intent, "
+                   "ref_files_json FROM task_batch WHERE batch_uid=?1;",
                    &pstS);
   if (DM_OK != iRc)
   {
@@ -292,6 +222,8 @@ static int task_sync__batch_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
   (void)dm_json_mut_obj_add_str(pstDoc, pstO, "status", dm_db_col_text(pstS, 8));
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "created_ms", dm_db_col_int64(pstS, 9));
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "updated_ms", dm_db_col_int64(pstS, 10));
+  task__sync_add_handoff_fields_db(pstDb, pstDoc, pstO, dm_db_col_int64(pstS, 11),
+                                   dm_db_col_text(pstS, 12), dm_db_col_text(pstS, 13), NULL, NULL);
   dm_db_finalize(pstS);
   return task_sync__write_mut(pstDoc, ppcOut);
 }
@@ -328,7 +260,9 @@ static int task_sync__batch_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pc
       "wakeup_bot_id, timeout_ms, status, created_ms, updated_ms) "
       "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) "
       "ON CONFLICT(batch_uid) DO UPDATE SET title=excluded.title, done_cnt=excluded.done_cnt, "
-      "status=excluded.status, updated_ms=excluded.updated_ms;",
+      "status=excluded.status, updated_ms=excluded.updated_ms "
+      "WHERE excluded.updated_ms>=task_batch.updated_ms "
+      "AND NOT (task_batch.status IN ('DONE','TIMED_OUT') AND excluded.status='OPEN');",
       &pstS);
   if (DM_OK == iRc)
   {
@@ -348,21 +282,15 @@ static int task_sync__batch_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pc
     (void)dm_db_bind_int64(pstS, 12, dm_json_int(pstR, "/updated_ms", i64Now));
     iRc = dm_db_step(pstS);
     dm_db_finalize(pstS);
-    if (DM_OK == iRc)
+    if ((DM_OK == iRc) && (dm_db_changes(pstDb) > 0))
     {
       int64 i64BatchID =
           task_sync__id_by_uid_db(pstDb, "SELECT id FROM task_batch WHERE batch_uid=?1;", pcUid);
+      iRc = task__sync_apply_handoff_db(pstDb, "task_batch", "batch_uid", pcUid, pstR, DM_FALSE);
       if (i64BatchID > 0)
-      {
-        if ((0 == strcmp(pcStatus, "OPEN")) && (i64TimeoutMs > 0))
-        {
-          task__batch_sync_timer_op(2u, i64BatchID, i64TimeoutMs);
-        }
-        else
-        {
-          task__batch_sync_timer_op(1u, i64BatchID, 0);
-        }
-      }
+        task__batch_sync_timer_op(
+            ((0 == strcmp(pcStatus, "OPEN")) && (i64TimeoutMs > 0)) ? 2u : 1u, i64BatchID,
+            ((0 == strcmp(pcStatus, "OPEN")) && (i64TimeoutMs > 0)) ? i64TimeoutMs : 0);
     }
   }
   dm_json_doc_free(pstDoc);
@@ -415,7 +343,8 @@ static int task_sync__item_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   iRc = dm_db_prep(pstDb,
                    "SELECT proj_id, batch_id, upstream_id, assignee_bot_id, stage, title, "
                    "description, accept_criteria, status, progress_pct, submit_note, "
-                   "reject_reason, reject_count, created_ms, updated_ms "
+                   "reject_reason, reject_count, created_ms, updated_ms, parent_task_id, "
+                   "verbatim_intent, ref_files_json, raw_metrics_json, blindspots_json "
                    "FROM task_item WHERE task_uid=?1;",
                    &pstS);
   if (DM_OK != iRc)
@@ -460,6 +389,9 @@ static int task_sync__item_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "reject_count", dm_db_col_int(pstS, 12));
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "created_ms", dm_db_col_int64(pstS, 13));
   (void)dm_json_mut_obj_add_int(pstDoc, pstO, "updated_ms", dm_db_col_int64(pstS, 14));
+  task__sync_add_handoff_fields_db(pstDb, pstDoc, pstO, dm_db_col_int64(pstS, 15),
+                                   dm_db_col_text(pstS, 16), dm_db_col_text(pstS, 17),
+                                   dm_db_col_text(pstS, 18), dm_db_col_text(pstS, 19));
   dm_db_finalize(pstS);
   return task_sync__write_mut(pstDoc, ppcOut);
 }
@@ -507,7 +439,10 @@ static int task_sync__item_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcU
       "accept_criteria=excluded.accept_criteria, status=excluded.status, "
       "progress_pct=excluded.progress_pct, submit_note=excluded.submit_note, "
       "reject_reason=excluded.reject_reason, reject_count=excluded.reject_count, "
-      "updated_ms=excluded.updated_ms;",
+      "updated_ms=excluded.updated_ms "
+      "WHERE excluded.updated_ms>=task_item.updated_ms "
+      "AND NOT (task_item.status IN ('ACCEPTED','DONE','CANCELED','CANCELLED') "
+      "AND excluded.status IN ('TODO','OPEN','DOING','IN_PROGRESS','REVIEW'));",
       &pstS);
   if (DM_OK == iRc)
   {
@@ -529,6 +464,8 @@ static int task_sync__item_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcU
     (void)dm_db_bind_int64(pstS, 16, dm_json_int(pstR, "/updated_ms", i64Now));
     iRc = dm_db_step(pstS);
     dm_db_finalize(pstS);
+    if ((DM_OK == iRc) && (dm_db_changes(pstDb) > 0))
+      iRc = task__sync_apply_handoff_db(pstDb, "task_item", "task_uid", pcUid, pstR, DM_TRUE);
   }
   dm_json_doc_free(pstDoc);
   return iRc;
@@ -774,6 +711,49 @@ static int task_sync__sched_ser_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
   return task_sync__write_mut(pstDoc, ppcOut);
 }
 
+static void task_sync__sched_push_row_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid)
+{
+  dm_stmt_st *pstQ = NULL;
+  bf_task_schedule_st *pstS = NULL;
+
+  if (DM_OK != dm_db_prep(pstDb,
+                          "SELECT id, sched_uid, proj_id, bot_id, expr, prompt, enabled, "
+                          "last_run_ms, next_run_ms, created_ms, updated_ms, timezone, "
+                          "last_status, last_error, run_count, skip_count "
+                          "FROM task_schedule WHERE sched_uid=?1;",
+                          &pstQ))
+  {
+    return;
+  }
+  (void)dm_db_bind_text(pstQ, 1, pcUid, -1);
+  if (DM_DB_ROW == dm_db_step(pstQ))
+  {
+    pstS = (bf_task_schedule_st *)dm_calloc_tag(1u, sizeof(*pstS), DM_MEM_TAG_SCENARIO);
+    if (NULL != pstS)
+    {
+      pstS->i64ID = dm_db_col_int64(pstQ, 0);
+      task__copy_str(pstS->acSchedUID, sizeof(pstS->acSchedUID), dm_db_col_text(pstQ, 1));
+      pstS->i64ProjID = dm_db_col_int64(pstQ, 2);
+      pstS->i64BotID = dm_db_col_int64(pstQ, 3);
+      task__copy_str(pstS->acExpr, sizeof(pstS->acExpr), dm_db_col_text(pstQ, 4));
+      task__copy_str(pstS->acPrompt, sizeof(pstS->acPrompt), dm_db_col_text(pstQ, 5));
+      pstS->bEnabled = (0 != dm_db_col_int(pstQ, 6)) ? DM_TRUE : DM_FALSE;
+      pstS->i64LastRunMs = dm_db_col_int64(pstQ, 7);
+      pstS->i64NextRunMs = dm_db_col_int64(pstQ, 8);
+      pstS->i64CreatedMs = dm_db_col_int64(pstQ, 9);
+      pstS->i64UpdatedMs = dm_db_col_int64(pstQ, 10);
+      task__copy_str(pstS->acTimezone, sizeof(pstS->acTimezone), dm_db_col_text(pstQ, 11));
+      task__copy_str(pstS->acLastStatus, sizeof(pstS->acLastStatus), dm_db_col_text(pstQ, 12));
+      task__copy_str(pstS->acLastError, sizeof(pstS->acLastError), dm_db_col_text(pstQ, 13));
+      pstS->u32RunCount = (uint32)dm_db_col_int(pstQ, 14);
+      pstS->u32SkipCount = (uint32)dm_db_col_int(pstQ, 15);
+      task__sched_sync_push_upsert(pstS);
+      dm_free_tag(pstS);
+    }
+  }
+  dm_db_finalize(pstQ);
+}
+
 static int task_sync__sched_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
                                      dm_in const char *pcJson, dm_io void *pvCtx)
 {
@@ -831,6 +811,10 @@ static int task_sync__sched_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pc
     (void)dm_db_bind_int(pstS, 15, (int)dm_json_int(pstR, "/skip_count", 0));
     iRc = dm_db_step(pstS);
     dm_db_finalize(pstS);
+    if (DM_OK == iRc)
+    {
+      task_sync__sched_push_row_db(pstDb, pcUid);
+    }
   }
   dm_json_doc_free(pstDoc);
   return iRc;
@@ -839,14 +823,28 @@ static int task_sync__sched_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pc
 static int task_sync__sched_del_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
                                    dm_io void *pvCtx)
 {
-  dm_stmt_st *pstS = NULL;
-  int iRc = dm_db_prep(pstDb, "DELETE FROM task_schedule WHERE sched_uid=?1;", &pstS);
+  int64 i64SchedID =
+      task_sync__id_by_uid_db(pstDb, "SELECT id FROM task_schedule WHERE sched_uid=?1;", pcUid);
+  int iRc = DM_OK;
   (void)pvCtx;
+  if (i64SchedID > 0)
+  {
+    dm_stmt_st *pstS = NULL;
+    iRc = dm_db_prep(pstDb, "DELETE FROM task_schedule WHERE sched_uid=?1;", &pstS);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+      iRc = dm_db_step(pstS);
+      dm_db_finalize(pstS);
+    }
+  }
   if (DM_OK == iRc)
   {
-    (void)dm_db_bind_text(pstS, 1, pcUid, -1);
-    iRc = dm_db_step(pstS);
-    dm_db_finalize(pstS);
+    if ((0 == i64SchedID) && (NULL != pcUid) && ('\0' != pcUid[0]))
+    {
+      DM_LOG_INFO("SCHED_SYNC_ORPHAN_TOMBSTONE_DISARM uid=%s", pcUid);
+    }
+    task__sched_sync_push_del(i64SchedID, pcUid);
   }
   return iRc;
 }
@@ -1515,6 +1513,8 @@ void task__sync_register(void)
   astRegs[3].pfApply = task_sync__sched_apply_db;
   astRegs[3].pfDelete = task_sync__sched_del_db;
   astRegs[3].pfDigest = task_sync__sched_dig_db;
+  astRegs[3].pfAfterCommit = task__sched_sync_after_commit;
+  astRegs[3].pvCtx = (void *)(uintptr_t)BF_TASK__TOPIC_TASK;
   astRegs[3].bProjectScoped = DM_TRUE;
   astRegs[3].pfResolveProjUid = task_sync__sched_resolve_proj_uid;
 
@@ -1531,4 +1531,41 @@ void task__sync_register(void)
   {
     (void)sync_register_entity(&astRegs[u32I]);
   }
+}
+
+bool_t bf_task_sync_ref_db(dm_in dm_db_st *pstDb, dm_in int iOp, dm_in int64 i64LocalID,
+                           dm_in const char *pcUid, dm_out char *pcUidOut, dm_in size_t uCap,
+                           dm_out int64 *pi64LocalIdOut)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bOk = DM_FALSE;
+  if (NULL == pstDb)
+    return DM_FALSE;
+  if (0 == iOp)
+    return task_sync__table_exists_db(pstDb, "task_item");
+  if (1 == iOp)
+  {
+    if ((i64LocalID <= 0) || (NULL == pcUidOut) || (0u == uCap))
+      return DM_FALSE;
+    task_sync__uid_by_id_db(pstDb, "SELECT task_uid FROM task_item WHERE id=?1;", i64LocalID,
+                            pcUidOut, uCap);
+    return ('\0' != pcUidOut[0]) ? DM_TRUE : DM_FALSE;
+  }
+  if (2 == iOp)
+  {
+    int64 i64Id = 0;
+    if ((NULL == pcUid) || ('\0' == pcUid[0]) || (NULL == pi64LocalIdOut))
+      return DM_FALSE;
+    i64Id = task_sync__id_by_uid_db(pstDb, "SELECT id FROM task_item WHERE task_uid=?1;", pcUid);
+    *pi64LocalIdOut = (i64Id > 0) ? i64Id : 0;
+    return (i64Id > 0) ? DM_TRUE : DM_FALSE;
+  }
+  if ((3 == iOp) && (i64LocalID > 0) &&
+      (DM_OK == dm_db_prep(pstDb, "SELECT 1 FROM task_item WHERE id=?1 AND task_uid!='';", &pstS)))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64LocalID);
+    bOk = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+    dm_db_finalize(pstS);
+  }
+  return bOk;
 }

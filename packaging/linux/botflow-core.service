@@ -30,8 +30,10 @@ Restart=on-failure
 RestartSec=3s
 StartLimitIntervalSec=60
 StartLimitBurst=5
+KillMode=mixed
 KillSignal=SIGTERM
-TimeoutStopSec=10s
+TimeoutStopSec=15s
+SuccessExitStatus=0 143
 StandardOutput=journal
 StandardError=journal
 

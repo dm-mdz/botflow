@@ -20,6 +20,7 @@
 
 #define BF_TASK_STALL_PERIOD_MS 60000u
 #define BF_TASK_STALL_IDLE_MIN_DEFAULT_MS 300000ULL
+#define BF_TASK_STALL_ACTIVE_WINDOW_MS (12LL * 3600LL * 1000LL)
 #define BF_TASK_STALL_DEDUP_DEFAULT_MS 900000ULL
 #define BF_TASK_STALL_SCAN_CAP 32u
 #define BF_TASK_STALL_DEDUP_CAP 128u
@@ -49,6 +50,7 @@ typedef struct bf__task_stall_row
 typedef struct bf__task_stall_job
 {
   int64 i64CutoffWallMs;
+  int64 i64MinActiveWallMs;
   uint32 u32Count;
   bf__task_stall_row_st astRows[BF_TASK_STALL_SCAN_CAP];
 } bf__task_stall_job_st;
@@ -202,6 +204,7 @@ static int bf__task_stall_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
                    "  AND t.assignee_bot_id > 0 "
                    "  AND b.retired_ms = 0 "
                    "  AND t.updated_ms <= ?1 "
+                   "  AND t.updated_ms >= ?2 "
                    "  AND (t.upstream_id <= 0 OR EXISTS ("
                    "       SELECT 1 FROM task_item u WHERE u.id = t.upstream_id "
                    "       AND u.status IN ('ACCEPTED', 'DONE'))) "
@@ -216,13 +219,14 @@ static int bf__task_stall_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
                    "         AND c.status IN ('TODO', 'DOING', 'REVIEW') "
                    "         AND (c.creator_bot_id = t.assignee_bot_id "
                    "              OR cb.wakeup_bot_id = t.assignee_bot_id)) "
-                   "ORDER BY t.updated_ms ASC LIMIT 32;",
+                   "ORDER BY t.updated_ms DESC LIMIT 32;",
                    &pstStmt);
   if (DM_OK != iRc)
   {
     return iRc;
   }
   (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64CutoffWallMs);
+  (void)dm_db_bind_int64(pstStmt, 2, pstJ->i64MinActiveWallMs);
   while ((DM_DB_ROW == dm_db_step(pstStmt)) && (pstJ->u32Count < BF_TASK_STALL_SCAN_CAP))
   {
     bf__task_stall_row_st *pstR = &pstJ->astRows[pstJ->u32Count++];
@@ -317,7 +321,13 @@ int bf_task_stall_sweep_now(void)
   {
     return DM_ALLOC;
   }
-  pstJ->i64CutoffWallMs = bf_now_utc_ms() - (int64)g_u64StallIdleMinMs;
+  {
+    int64 i64NowWall = bf_now_utc_ms();
+    pstJ->i64CutoffWallMs = i64NowWall - (int64)g_u64StallIdleMinMs;
+    pstJ->i64MinActiveWallMs = (i64NowWall > BF_TASK_STALL_ACTIVE_WINDOW_MS)
+                                   ? (i64NowWall - BF_TASK_STALL_ACTIVE_WINDOW_MS)
+                                   : 0;
+  }
   g_bStallScanInFlight = DM_TRUE;
   iRc = dm_db_submit(bf__task_stall_db_job, bf__task_stall_db_done, pstJ);
   if (DM_OK != iRc)

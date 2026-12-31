@@ -11,11 +11,12 @@
 #include "bf_biz_chat_priv.h"
 #include "bf_biz_chat_global_rules.h"
 #include "biz/cluster/bf_biz_cluster.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_svc_push.h"
 
 #include <dm.h>
-#include <dm/crypto.h>
+#include <dm/utf8.h>
+#include <dm/uuid.h>
 #include "common/bf_dfx_log.h"
 
 #include <stdio.h>
@@ -74,25 +75,7 @@ char *bf_chat__strdup(dm_in const char *pcSrc)
 
 void bf_chat__gen_uuid(dm_out char *pcOut, dm_in size_t uCap)
 {
-  uint8 au8[16];
-  if ((NULL == pcOut) || (uCap < 37u))
-  {
-    if ((NULL != pcOut) && (uCap > 0u))
-    {
-      pcOut[0] = '\0';
-    }
-    return;
-  }
-  memset(au8, 0, sizeof(au8));
-  (void)dm_crypto_random(au8, sizeof(au8));
-  au8[6] = (uint8)((au8[6] & 0x0Fu) | 0x40u);
-  au8[8] = (uint8)((au8[8] & 0x3Fu) | 0x80u);
-  (void)snprintf(pcOut, uCap,
-                 "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                 (unsigned)au8[0], (unsigned)au8[1], (unsigned)au8[2], (unsigned)au8[3],
-                 (unsigned)au8[4], (unsigned)au8[5], (unsigned)au8[6], (unsigned)au8[7],
-                 (unsigned)au8[8], (unsigned)au8[9], (unsigned)au8[10], (unsigned)au8[11],
-                 (unsigned)au8[12], (unsigned)au8[13], (unsigned)au8[14], (unsigned)au8[15]);
+  (void)dm_uuid_v4(pcOut, uCap);
 }
 
 bool_t bf_chat__str_blank(dm_in const char *pcStr)
@@ -154,9 +137,8 @@ bf_queue_state_en bf_chat__qstate_parse(dm_in const char *pcStr)
 int bf_chat_utf8_count_runes(dm_in const char *pcStr, dm_in size_t uByteLen,
                              dm_out uint32 *pu32Runes)
 {
-  const uint8 *pu = (const uint8 *)pcStr;
-  size_t uI = 0u;
-  uint32 u32Count = 0u;
+  size_t uCount = 0u;
+  int iRc = DM_OK;
 
   if (NULL == pu32Runes)
   {
@@ -171,84 +153,20 @@ int bf_chat_utf8_count_runes(dm_in const char *pcStr, dm_in size_t uByteLen,
   {
     return DM_OK;
   }
-
-  while (uI < uByteLen)
+  if (NULL != memchr(pcStr, '\0', uByteLen))
   {
-    uint8 b0 = pu[uI];
-    if (0x00u == b0)
-    {
-      return DM_INVALID;
-    }
-    if (b0 <= 0x7Fu)
-    {
-      uI += 1u;
-    }
-    else if ((b0 >= 0xC2u) && (b0 <= 0xDFu))
-    {
-      if ((uI + 1u >= uByteLen) || ((pu[uI + 1u] & 0xC0u) != 0x80u))
-      {
-        return DM_INVALID;
-      }
-      uI += 2u;
-    }
-    else if ((b0 >= 0xE0u) && (b0 <= 0xEFu))
-    {
-      uint8 b1 = 0u;
-      uint8 b2 = 0u;
-      if (uI + 2u >= uByteLen)
-      {
-        return DM_INVALID;
-      }
-      b1 = pu[uI + 1u];
-      b2 = pu[uI + 2u];
-      if (((b1 & 0xC0u) != 0x80u) || ((b2 & 0xC0u) != 0x80u))
-      {
-        return DM_INVALID;
-      }
-      if ((0xE0u == b0) && (b1 < 0xA0u))
-      {
-        return DM_INVALID;
-      }
-      if ((0xEDu == b0) && (b1 >= 0xA0u))
-      {
-        return DM_INVALID;
-      }
-      uI += 3u;
-    }
-    else if ((b0 >= 0xF0u) && (b0 <= 0xF4u))
-    {
-      uint8 b1 = 0u;
-      uint8 b2 = 0u;
-      uint8 b3 = 0u;
-      if (uI + 3u >= uByteLen)
-      {
-        return DM_INVALID;
-      }
-      b1 = pu[uI + 1u];
-      b2 = pu[uI + 2u];
-      b3 = pu[uI + 3u];
-      if (((b1 & 0xC0u) != 0x80u) || ((b2 & 0xC0u) != 0x80u) || ((b3 & 0xC0u) != 0x80u))
-      {
-        return DM_INVALID;
-      }
-      if ((0xF0u == b0) && (b1 < 0x90u))
-      {
-        return DM_INVALID;
-      }
-      if ((0xF4u == b0) && (b1 > 0x8Fu))
-      {
-        return DM_INVALID;
-      }
-      uI += 4u;
-    }
-    else
-    {
-      return DM_INVALID;
-    }
-    u32Count++;
+    return DM_INVALID;
   }
-
-  *pu32Runes = u32Count;
+  iRc = dm_utf8_count_codepoints(pcStr, uByteLen, &uCount);
+  if (DM_OK != iRc)
+  {
+    return iRc;
+  }
+  if (uCount > (size_t)0xFFFFFFFFu)
+  {
+    return DM_OVERFLOW;
+  }
+  *pu32Runes = (uint32)uCount;
   return DM_OK;
 }
 
@@ -722,20 +640,24 @@ void bf_chat__snap_capture(dm_out bf_chat_rt_snap_st *pstSnap, dm_in int64 i64Ex
     pstSnap->bHasLiveTurnSnap = DM_TRUE;
     pstSnap->u32LiveTurnCount = (u32Cnt <= u32Cap) ? u32Cnt : u32Cap;
   }
-
+  if (NULL != g_stBfChatMgr.stHooks.pfListRemoteLiveTurns)
+  {
+    uint32 u32Cap = (uint32)ARRAY_SIZE(pstSnap->ai64RemoteLiveTurnIDs);
+    uint32 u32Cnt = g_stBfChatMgr.stHooks.pfListRemoteLiveTurns(
+        pstSnap->ai64RemoteLiveTurnIDs, u32Cap, g_stBfChatMgr.stHooks.pvUser);
+    pstSnap->bHasRemoteLiveSnap = DM_TRUE;
+    pstSnap->bRemoteLiveSnapTruncated = (u32Cnt > u32Cap) ? DM_TRUE : DM_FALSE;
+    pstSnap->u32RemoteLiveTurnCount = (u32Cnt <= u32Cap) ? u32Cnt : u32Cap;
+  }
   /* BF-725 Priority 1: extra target + mailbox + M2(512) + retiring(256) + handoff(64) + devs(64) */
   bf_chat_mailbox_fill_snap(pstSnap, i64ExtraBotID);
-
-  /* Priority 2: fill remaining free slots from astExecCache[] */
   for (u32I = 0u; (u32I < BF_CHAT_BOT_CACHE_MAX) && (pstSnap->u32BotCount < BF_CHAT_BOT_CACHE_MAX);
        u32I++)
   {
     const bf_chat_bot_exec_cache_st *pstC = &g_stBfChatMgr.astExecCache[u32I];
     bool_t bDup = DM_FALSE;
     if (!pstC->bUsed)
-    {
       continue;
-    }
     for (u32J = 0u; u32J < pstSnap->u32BotCount; u32J++)
     {
       if (pstSnap->astBots[u32J].i64BotID == pstC->i64BotID)
@@ -805,9 +727,7 @@ bool_t bf_chat__snap_dev_online_ex(dm_in const bf_chat_rt_snap_st *pstSnap,
     }
   }
   if (NULL != pbFoundOut)
-  {
     *pbFoundOut = bFound;
-  }
   return bOnline;
 }
 
@@ -817,9 +737,7 @@ bool_t bf_chat__snap_dev_online(dm_in const bf_chat_rt_snap_st *pstSnap,
   bool_t bFound = DM_FALSE;
   bool_t bOnline = bf_chat__snap_dev_online_ex(pstSnap, pcDeviceID, &bFound);
   if ((DM_FALSE == bFound) && (NULL != pstSnap) && (DM_TRUE == pstSnap->bDevSnapTruncated))
-  {
     return DM_FALSE;
-  }
   return bOnline;
 }
 
@@ -827,20 +745,64 @@ bool_t bf_chat__snap_is_manager(dm_in const bf_chat_rt_snap_st *pstSnap, dm_in i
 {
   uint32 u32I = 0u;
   if ((NULL == pstSnap) || (i64BotID <= 0))
-  {
     return DM_FALSE;
-  }
   for (u32I = 0u; u32I < pstSnap->u32BotCount; u32I++)
   {
     if (pstSnap->astBots[u32I].i64BotID == i64BotID)
-    {
       return pstSnap->astBots[u32I].bIsManager;
-    }
   }
   return DM_FALSE;
 }
 
 /* ======================== 生命周期与迁移 ======================== */
+
+static int bf_chat__migrate_msg_timeline_idx_v14_init(dm_in dm_db_st *pstDb)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bHasTbl = DM_FALSE;
+  int iRc = dm_db_prep(
+      pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_msg' LIMIT 1;", &pstS);
+  if (DM_OK != iRc)
+    return iRc;
+  if (DM_DB_ROW == dm_db_step(pstS))
+    bHasTbl = DM_TRUE;
+  dm_db_finalize(pstS);
+  if (DM_FALSE == bHasTbl)
+    return DM_OK;
+  return dm_db_exec(pstDb, "CREATE INDEX IF NOT EXISTS idx_chat_msg_conv_ts_id "
+                           "ON chat_msg (conv_id, created_ms DESC, id DESC);");
+}
+
+static int bf_chat__migrate_role_mcp_v15_init(dm_in dm_db_st *pstDb)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bHasTbl = DM_FALSE;
+  bool_t bHasCol = DM_FALSE;
+  int iRc = dm_db_prep(
+      pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_role' LIMIT 1;", &pstS);
+  if (DM_OK != iRc)
+    return iRc;
+  if (DM_DB_ROW == dm_db_step(pstS))
+    bHasTbl = DM_TRUE;
+  dm_db_finalize(pstS);
+  pstS = NULL;
+  if (DM_FALSE == bHasTbl)
+    return DM_OK;
+  iRc = dm_db_prep(pstDb, "PRAGMA table_info(chat_role);", &pstS);
+  if (DM_OK != iRc)
+    return iRc;
+  while (DM_DB_ROW == dm_db_step(pstS))
+  {
+    const char *pcCol = dm_db_col_text(pstS, 1);
+    if ((NULL != pcCol) && (0 == strcmp(pcCol, "mcp_bindings_json")))
+      bHasCol = DM_TRUE;
+  }
+  dm_db_finalize(pstS);
+  if (DM_TRUE == bHasCol)
+    return DM_OK;
+  return dm_db_exec(
+      pstDb, "ALTER TABLE chat_role ADD COLUMN mcp_bindings_json TEXT NOT NULL DEFAULT '[]';");
+}
 
 static void bf_chat__load_cache_init(dm_in dm_db_st *pstDb)
 {
@@ -854,9 +816,7 @@ static void bf_chat__load_cache_init(dm_in dm_db_st *pstDb)
                           "  ON d.bot_id = b.id AND d.device_id = b.exec_device_id "
                           "WHERE NOT (b.ephemeral = 1 AND b.retired_ms > 0);",
                           &pstStmt))
-  {
     return;
-  }
   while (DM_DB_ROW == dm_db_step(pstStmt))
   {
     int64 i64ID = dm_db_col_int64(pstStmt, 0);
@@ -874,9 +834,7 @@ static void bf_chat__load_cache_init(dm_in dm_db_st *pstDb)
                           &pstStmt))
   {
     while (DM_DB_ROW == dm_db_step(pstStmt))
-    {
       bf_chat__conv_cache_upsert(dm_db_col_int64(pstStmt, 0), dm_db_col_text(pstStmt, 1));
-    }
     dm_db_finalize(pstStmt);
   }
 }
@@ -890,9 +848,7 @@ int bf_biz_chat_init(dm_in const bf_biz_chat_hooks_st *pstHooks)
 
   memset(&g_stBfChatMgr, 0, sizeof(g_stBfChatMgr));
   if (DM_OK == dm_mutex_init(&g_stBfChatMgr.stConvCacheMu))
-  {
     g_stBfChatMgr.bConvCacheMuInited = DM_TRUE;
-  }
   bf_chat__copy_str(g_stBfChatMgr.acLocalDeviceID, sizeof(g_stBfChatMgr.acLocalDeviceID), "local");
   g_stBfChatMgr.u32QueueMaxPerConv = BF_CHAT_DEFAULT_QUEUE_MAX;
   g_stBfChatMgr.stCompactCfg.u32PreCompactPct = BF_CHAT_PRECOMPACT_DEFAULT_PCT;
@@ -901,14 +857,10 @@ int bf_biz_chat_init(dm_in const bf_biz_chat_hooks_st *pstHooks)
   {
     g_stBfChatMgr.stHooks = *pstHooks;
     if ((NULL != pstHooks->pcLocalDeviceID) && ('\0' != pstHooks->pcLocalDeviceID[0]))
-    {
       bf_chat__copy_str(g_stBfChatMgr.acLocalDeviceID, sizeof(g_stBfChatMgr.acLocalDeviceID),
                         pstHooks->pcLocalDeviceID);
-    }
     if (pstHooks->u32QueueMaxPerConv > 0u)
-    {
       g_stBfChatMgr.u32QueueMaxPerConv = bf_chat__clamp_queue_limit(pstHooks->u32QueueMaxPerConv);
-    }
   }
 
   pstDb = dm_db_init_handle();
@@ -944,11 +896,23 @@ int bf_biz_chat_init(dm_in const bf_biz_chat_hooks_st *pstHooks)
       BF_DFX_ERROR((&(bf_dfx_ctx_st){.pcOp = "CHAT_MIGRATE_V13_FAIL", .i32Rc = iRc}), NULL);
       return iRc;
     }
-    iRc = bf_chat__backfill_default_avatar_init(pstDb, &pastBackfillUids, &u32BackfillCnt);
+    iRc = bf_chat__migrate_msg_timeline_idx_v14_init(pstDb);
     if (DM_OK != iRc)
     {
-      BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "CHAT_AVATAR_BACKFILL_SKIP", .i32Rc = iRc}), NULL);
+      BF_DFX_ERROR((&(bf_dfx_ctx_st){.pcOp = "CHAT_MIGRATE_V14_FAIL", .i32Rc = iRc}), NULL);
+      return iRc;
     }
+    iRc = bf_chat__migrate_role_mcp_v15_init(pstDb);
+    if (DM_OK != iRc)
+    {
+      BF_DFX_ERROR((&(bf_dfx_ctx_st){.pcOp = "CHAT_MIGRATE_V15_FAIL", .i32Rc = iRc}), NULL);
+      return iRc;
+    }
+    if (DM_OK != (iRc = bf_chat__repair_inverted_conv_seq_init(pstDb)))
+      BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "CHAT_SEQ_REPAIR_SKIP", .i32Rc = iRc}), NULL);
+    if (DM_OK !=
+        (iRc = bf_chat__backfill_default_avatar_init(pstDb, &pastBackfillUids, &u32BackfillCnt)))
+      BF_DFX_WARN((&(bf_dfx_ctx_st){.pcOp = "CHAT_AVATAR_BACKFILL_SKIP", .i32Rc = iRc}), NULL);
     bf_chat__recover_zombies_init(pstDb, g_stBfChatMgr.acLocalDeviceID);
     bf_chat__load_cache_init(pstDb);
   }
@@ -981,6 +945,7 @@ void bf_biz_chat_fini(void)
   bf_chat__handoff_reset_state();
   bf_chat__collab_reset_state();
   bf_chat__sync_bot_reset_state();
+  bf_chat_util_reset_state();
   bf_chat_global_rules_fini();
   if (DM_TRUE == g_stBfChatMgr.bConvCacheMuInited)
   {
@@ -1201,7 +1166,8 @@ int bf_chat__db_load_bot(dm_in dm_db_st *pstDb, dm_in int64 i64BotID, dm_out bf_
                    "                 WHERE t.bot_id = b.id AND t.status = 'done' "
                    "                 AND t.finished_ms > 0), 0), "
                    "       b.parent_bot_uid, b.ephemeral, b.retired_ms, COALESCE(p.id, 0), "
-                   "       COALESCE(b.org_role, 'worker'), COALESCE(b.vault_fill_mask, 0) "
+                   "       COALESCE(b.org_role, 'worker'), COALESCE(b.vault_fill_mask, 0), "
+                   "       COALESCE(r.mcp_bindings_json, '[]') "
                    "FROM chat_bot b "
                    "LEFT JOIN chat_bot_device_binding d "
                    "  ON d.bot_id = b.id AND d.device_id = b.exec_device_id "
@@ -1260,6 +1226,10 @@ int bf_chat__db_load_bot(dm_in dm_db_st *pstDb, dm_in int64 i64BotID, dm_out bf_
   bf_chat__copy_str(pstOut->acOrgRole, sizeof(pstOut->acOrgRole),
                     bf_chat__normalize_org_role(dm_db_col_text(pstStmt, 30)));
   pstOut->u32VaultFillMask = (uint32)dm_db_col_int(pstStmt, 31) & BF_VAULT_FILL_ALL;
+  bf_chat__copy_str(pstOut->acMcpBindingsJson, sizeof(pstOut->acMcpBindingsJson),
+                    dm_db_col_text(pstStmt, 32));
+  if ('\0' == pstOut->acMcpBindingsJson[0])
+    bf_chat__copy_str(pstOut->acMcpBindingsJson, sizeof(pstOut->acMcpBindingsJson), "[]");
   dm_db_finalize(pstStmt);
 
   pstPm = bf_cat_perm_mode_find(pstOut->acVendor, pstOut->acPermMode);
@@ -1267,33 +1237,6 @@ int bf_chat__db_load_bot(dm_in dm_db_st *pstDb, dm_in int64 i64BotID, dm_out bf_
   /* bPaused 仅在主线程 done 回调采样填充，严禁在后台 DB 线程直调主线程无锁钩子 */
   pstOut->bPaused = DM_FALSE;
   return DM_OK;
-}
-
-int bf_chat__db_alloc_conv_seq(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
-                               dm_out int64 *pi64NextSeq)
-{
-  dm_stmt_st *pstStmt = NULL;
-  int iRc = DM_OK;
-
-  if ((NULL == pstDb) || (NULL == pi64NextSeq) || (i64ConvID <= 0))
-  {
-    return DM_INVALID;
-  }
-  iRc = dm_db_prep(pstDb, "SELECT COALESCE(MAX(conv_seq), 0) + 1 FROM chat_msg WHERE conv_id=?1;",
-                   &pstStmt);
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  (void)dm_db_bind_int64(pstStmt, 1, i64ConvID);
-  if (DM_DB_ROW == dm_db_step(pstStmt))
-  {
-    *pi64NextSeq = dm_db_col_int64(pstStmt, 0);
-    dm_db_finalize(pstStmt);
-    return DM_OK;
-  }
-  dm_db_finalize(pstStmt);
-  return DM_FAILD;
 }
 
 int bf_chat__db_is_conv_dissolved(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,

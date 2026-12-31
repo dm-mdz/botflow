@@ -9,6 +9,7 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -475,9 +476,9 @@ static int verify_registry_matrix(void)
       u32All++;
     }
   }
-  ASSERT_EQ(u32Dir, 10u);
-  ASSERT_EQ(u32For, 8u);
-  ASSERT_EQ(u32All, 27u);
+  ASSERT_EQ(u32Dir, 12u);
+  ASSERT_EQ(u32For, 9u);
+  ASSERT_EQ(u32All, 33u);
 
   pcRpcOut = (char *)dm_calloc_tag(1u, 16384u, BF_MEM_TAG_HTTP);
   ASSERT_TRUE(NULL != pcRpcOut);
@@ -1401,10 +1402,8 @@ int main(void)
   memset(&g_stE, 0, sizeof(g_stE));
   g_stE.u64FakeMonoMs = 100000ull;
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_mcp_3tier_%llu",
-                 (unsigned long long)(dm_hrtime() % 1000000ull));
+  ASSERT_EQ(bf_test_db_fixture_make_dir("mcp_3tier", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDbPath, sizeof(acDbPath), "%s/mcp3tier.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755), DM_OK);
 
   ASSERT_EQ(dm_link_init(), DM_OK);
   ASSERT_EQ(dm_db_open(acDbPath), DM_OK);

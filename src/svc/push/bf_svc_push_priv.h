@@ -21,6 +21,7 @@ extern "C"
 #define BF_PUSH__TOPIC_BOT 2u
 #define BF_PUSH__TOPIC_TURN_STREAM 5u
 #define BF_PUSH__TOPIC_TERM_STREAM 10u
+#define BF_PUSH__TOPIC_VOICE 15u
 
 #define BF_PUSH__SUB_MAX 128u
 #define BF_PUSH__STREAM_HWM_BYTES (512u * 1024u)
@@ -41,6 +42,7 @@ typedef struct bf__push_bot_slot
 
 typedef struct bf__push_reliable_item
 {
+  uint64 u64GlobalSeq;
   uint16 u16TopicID;
   uint32 u32Len;
   uint8 *pu8Json;
@@ -85,6 +87,7 @@ typedef struct bf__push_mgr
   uint64 u64OverrideMonoMs;
   uint64 u64BootEpoch;
   uint64 u64GlobalSeq;
+  uint64 u64CurrentEmitSeq;
   uint64 u64GlobalPresenceSeq;
   uint32 u32SweepJobID;
   bf__push_bot_slot_st astBots[BF_PUSH_BOT_MAX];

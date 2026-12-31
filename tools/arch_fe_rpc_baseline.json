@@ -1,0 +1,11 @@
+{
+  "schema_version": 2,
+  "policy": "Train-2 hard-lock zero baseline for BF-ARCH-19 (forbid direct rpcClient in packages/ui/src/{components,shells}/**/*.{svelte,ts}). Both default and --strict-fe enforce 0 direct-RPC files and 0 direct-RPC calls.",
+  "max_count": 0,
+  "max_call_count": 0,
+  "max_direct_rpc_files": 0,
+  "max_direct_rpc_calls": 0,
+  "import_only_files": [],
+  "files": [],
+  "bf_arch_21_rpc_error_only_files": []
+}

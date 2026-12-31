@@ -34,6 +34,9 @@ from typing import Any
 # =============================================================================
 WHITELIST_FILES: tuple[str, ...] = (
     "CMakeLists.txt",
+    "package.json",
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
     "README.md",
     "README.zh-CN.md",
     "LICENSE",
@@ -50,20 +53,31 @@ WHITELIST_FILES: tuple[str, ...] = (
     ".github/workflows/release.yml",
     "oss/assets/hero.png",
     "oss/assets/showcase.png",
+    "third/cua-driver/LICENSE-MIT.txt",
+    "third/cua-driver/source-lock.json",
+    "third/afar-host/source-lock.json",
+    "third/afar-viewer/source-lock.json",
 )
 
 WHITELIST_DIRS: tuple[str, ...] = (
     "schema",
     "src",
     "public",
+    "packages",
     "clients",
     "packaging",
+    "third/miniaudio",
+    "third/afar-client",
     "tools",
     "test/unit",
     "test/gates",
     "test/cli",
     "test/e2e_desktop",
     "test/e2e_portable",
+)
+
+OPTIONAL_WHITELIST_DIRS: tuple[str, ...] = (
+    "test/contracts",
 )
 
 # =============================================================================
@@ -112,8 +126,10 @@ SKIP_DIR_NAMES: frozenset[str] = frozenset({
     ".dart_tool",
     "__pycache__",
     ".gradle",
+    ".cxx",
     "Pods",
     "oh_modules",
+    ".hvigor",
     "staging",
     ".staging",
     ".pytest_cache",
@@ -151,6 +167,9 @@ SKIP_EXACT_RELPATHS: frozenset[str] = frozenset({
 # =============================================================================
 RULE_GATE_EXEMPT_FILES: frozenset[str] = frozenset({
     "tools/check_arch.py",
+    "tools/test_check_arch.py",
+    "tools/check_client_reuse.py",
+    "tools/test_check_client_reuse.py",
     "tools/export_oss.py",
     "test/gates/test_check_arch.py",
 })
@@ -196,8 +215,10 @@ RE_WORKFLOW_CODESIGN_SAFE = re.compile(
     re.IGNORECASE,
 )
 RE_GH_RELEASE_CREATE = re.compile(r"\bgh\s+release\s+create\b")
-RE_SHA256SUM_VERIFY = re.compile(r"\bsha256sum\s+-c\b")
-RE_GH_RELEASE_MUTATE = re.compile(r"\bgh\s+release\s+(?:create|upload|edit)\b")
+RE_GH_RELEASE_VIEW_DRAFT = re.compile(r"\bgh\s+release\s+view\b[^\n]*\bisDraft\b")
+RE_DRAFT_NOT_TRUE = re.compile(r"!=\s*[\"']?true[\"']?")
+RE_EXIT_NONZERO = re.compile(r"\bexit\s+[1-9]\d*\b")
+RE_GH_RELEASE_MUTATE = re.compile(r"\bgh\s+release\s+(?:upload|edit)\b")
 PRIVATE_TERMS_ENV_VAR = "BOTFLOW_OSS_PRIVATE_TERMS_FILE"
 ALLOWED_PLACEHOLDER_PATHS: frozenset[str] = frozenset({
     "/Users/example/",
@@ -275,27 +296,49 @@ def scan_workflow_content(rel: str, text: str) -> list[str]:
             )
 
     if Path(rel).name == "release.yml":
-        has_release_create = any(
-            RE_GH_RELEASE_CREATE.search(line) for (_ln, line) in uncommented
-        )
-        if not has_release_create:
+        has_create_draft = False
+        for idx, (_ln, line) in enumerate(uncommented):
+            if RE_GH_RELEASE_CREATE.search(line):
+                cmd_parts = [line]
+                cur = idx
+                while cmd_parts[-1].rstrip().endswith("\\") and cur + 1 < len(uncommented):
+                    cur += 1
+                    cmd_parts.append(uncommented[cur][1])
+                if "--draft" in " ".join(cmd_parts):
+                    has_create_draft = True
+                    break
+        if not has_create_draft:
             findings.append(
-                f"[CONTENT_WORKFLOW_RELEASE_POLICY] {rel}: release.yml must run uncommented 'gh release create'"
+                f"[CONTENT_WORKFLOW_RELEASE_DRAFT] {rel}: release.yml must run uncommented 'gh release create ... --draft'"
             )
 
         first_mutate: int | None = None
-        first_sha_verify: int | None = None
         for idx, (_ln, line) in enumerate(uncommented):
-            if first_sha_verify is None and RE_SHA256SUM_VERIFY.search(line):
-                first_sha_verify = idx
-            if first_mutate is None and RE_GH_RELEASE_MUTATE.search(line):
+            if RE_GH_RELEASE_MUTATE.search(line):
                 first_mutate = idx
+                break
 
-        if first_sha_verify is None or (
-            first_mutate is not None and first_sha_verify >= first_mutate
-        ):
+        view_idx: int | None = None
+        cmp_idx: int | None = None
+        exit_idx: int | None = None
+        for idx, (_ln, line) in enumerate(uncommented):
+            if view_idx is None and RE_GH_RELEASE_VIEW_DRAFT.search(line):
+                view_idx = idx
+            if view_idx is not None and cmp_idx is None and RE_DRAFT_NOT_TRUE.search(line):
+                cmp_idx = idx
+            if cmp_idx is not None and exit_idx is None and RE_EXIT_NONZERO.search(line):
+                exit_idx = idx
+                break
+
+        guard_operative = (
+            view_idx is not None
+            and cmp_idx is not None
+            and exit_idx is not None
+            and (first_mutate is None or exit_idx < first_mutate)
+        )
+        if not guard_operative:
             findings.append(
-                f"[CONTENT_WORKFLOW_RELEASE_POLICY] {rel}: release.yml must verify artifacts via 'sha256sum -c' before gh release create/upload/edit"
+                f"[CONTENT_WORKFLOW_RELEASE_DRAFT] {rel}: release.yml must enforce operative 'gh release view ... isDraft' != true -> exit 1 guard before gh release upload/edit"
             )
     return findings
 
@@ -375,7 +418,7 @@ def is_whitelisted_relpath(rel_posix: str) -> bool:
     """Verify a relative POSIX path is strictly covered by the export whitelist."""
     if rel_posix in WHITELIST_FILES:
         return True
-    for d in WHITELIST_DIRS:
+    for d in (*WHITELIST_DIRS, *OPTIONAL_WHITELIST_DIRS):
         if rel_posix == d or rel_posix.startswith(d + "/"):
             return True
     return False
@@ -434,7 +477,12 @@ def collect_whitelist(
             continue
         files.append(rel)
 
-    for rel_dir in WHITELIST_DIRS:
+    active_dirs = list(WHITELIST_DIRS)
+    for opt_dir in OPTIONAL_WHITELIST_DIRS:
+        if (repo_root / opt_dir).exists():
+            active_dirs.append(opt_dir)
+
+    for rel_dir in active_dirs:
         base_dir = repo_root / rel_dir
         if os.path.islink(base_dir):
             violations.append(f"[SYMLINK_REJECTED] {rel_dir}/: symlink not allowed in open-source export")
@@ -545,13 +593,18 @@ def scan_content(base_root: Path, rel_files: list[str]) -> tuple[int, list[str]]
                     f"[CONTENT_BANNED_DEP] {rel}: contains forbidden dependency '{BANNED_MLKIT_TOKEN}'"
                 )
 
-        # 2) Portable client forbidden RPC (tool.cu.lease.release)
-        if rel.startswith("clients/portable/"):
-            code_only = strip_code_comments(text)
-            if PORTABLE_FORBIDDEN_RPC in code_only:
-                violations.append(
-                    f"[CONTENT_AUD15] {rel}: portable client references '{PORTABLE_FORBIDDEN_RPC}'"
-                )
+        # 2) Mobile/portable client forbidden RPC (tool.cu.lease.release)
+        if rel.startswith(("clients/portable/", "clients/mobile_shells/")):
+            is_mobile_test = any(
+                seg in ("test", "tests", "__tests__", "androidTest", "RunnerTests", "ohosTest")
+                for seg in rel.split("/")[:-1]
+            )
+            if not is_mobile_test:
+                code_only = strip_code_comments(text)
+                if PORTABLE_FORBIDDEN_RPC in code_only:
+                    violations.append(
+                        f"[CONTENT_AUD15] {rel}: mobile/portable client references '{PORTABLE_FORBIDDEN_RPC}'"
+                    )
 
         # 3) Plaintext private key material & verified public CA bundle assertion
         if rel in ALLOWLIST_PEM_RELPATHS:

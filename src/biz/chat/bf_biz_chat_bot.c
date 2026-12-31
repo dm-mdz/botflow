@@ -8,7 +8,7 @@
 #define DM_LOG_MOD "biz.chat.bot"
 
 #include "bf_biz_chat_priv.h"
-#include "svc/catalog/bf_catalog_gen.h"
+#include "svc/usage/bf_catalog_gen.h"
 #include "svc/push/bf_dfx_log.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
@@ -59,6 +59,7 @@ static int bf_chat__db_fork_prepare(dm_in dm_db_st *pstDb, dm_io bot_create_job_
   char acSrcRole[BF_CHAT_NAME_CAP] = "";
   char acRoleName[BF_CHAT_NAME_CAP] = "";
   char acRolePrompt[BF_CHAT_ROLE_PROMPT_CAP] = "";
+  char acMcpBindings[BF_CHAT_MCP_BINDINGS_CAP] = "";
   int iRc = DM_OK;
 
   iRc =
@@ -93,11 +94,12 @@ static int bf_chat__db_fork_prepare(dm_in dm_db_st *pstDb, dm_io bot_create_job_
     return DM_OK;
   }
 
-  iRc = dm_db_prep(pstDb, "SELECT name, role_prompt FROM chat_role WHERE id=?1;", &pstStmt);
+  iRc = dm_db_prep(pstDb,
+                   "SELECT name, role_prompt, COALESCE(mcp_bindings_json, '[]') "
+                   "FROM chat_role WHERE id=?1;",
+                   &pstStmt);
   if (DM_OK != iRc)
-  {
     return iRc;
-  }
   (void)dm_db_bind_int64(pstStmt, 1, i64SrcRoleID);
   iRc = dm_db_step(pstStmt);
   if (DM_DB_ROW != iRc)
@@ -107,23 +109,24 @@ static int bf_chat__db_fork_prepare(dm_in dm_db_st *pstDb, dm_io bot_create_job_
   }
   bf_chat__copy_str(acRoleName, sizeof(acRoleName), dm_db_col_text(pstStmt, 0));
   bf_chat__copy_str(acRolePrompt, sizeof(acRolePrompt), dm_db_col_text(pstStmt, 1));
+  bf_chat__copy_str(acMcpBindings, sizeof(acMcpBindings), dm_db_col_text(pstStmt, 2));
   dm_db_finalize(pstStmt);
   pstStmt = NULL;
 
   bf_chat__gen_uuid(pstJ->acClonedRoleUid, sizeof(pstJ->acClonedRoleUid));
   iRc = dm_db_prep(pstDb,
-                   "INSERT INTO chat_role (role_uid, proj_id, name, role_prompt, created_ms, "
-                   "updated_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?5);",
+                   "INSERT INTO chat_role (role_uid, proj_id, name, role_prompt, "
+                   "mcp_bindings_json, created_ms, updated_ms) "
+                   "VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6);",
                    &pstStmt);
   if (DM_OK != iRc)
-  {
     return iRc;
-  }
   (void)dm_db_bind_text(pstStmt, 1, pstJ->acClonedRoleUid, -1);
   (void)dm_db_bind_int64(pstStmt, 2, pstJ->i64ProjID);
   (void)dm_db_bind_text(pstStmt, 3, acRoleName, -1);
   (void)dm_db_bind_text(pstStmt, 4, acRolePrompt, -1);
-  (void)dm_db_bind_int64(pstStmt, 5, i64Now);
+  (void)dm_db_bind_text(pstStmt, 5, ('\0' != acMcpBindings[0]) ? acMcpBindings : "[]", -1);
+  (void)dm_db_bind_int64(pstStmt, 6, i64Now);
   iRc = dm_db_step(pstStmt);
   dm_db_finalize(pstStmt);
   if (DM_OK == iRc)
@@ -534,6 +537,7 @@ typedef struct bot_update_job
   bool_t bVaultFillTerm;
   bool_t bVaultFillBrowser;
   uint32 u32OldVaultFillMask;
+  int64 i64OldRoleID;
   bool_t bIsManagerSnap; /* 主线程预先采样，严禁 DB 线程调无锁钩子 */
   bf_bot_bind_patch_st stBindPatch;
   bf_chat_detached_bot_st astDetached[BF_CHAT_DETACH_NOTIFY_MAX];
@@ -665,6 +669,7 @@ static int bf_chat__bot_update_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
     return iRc;
   }
   pstJ->u32OldVaultFillMask = stCur.u32VaultFillMask & BF_VAULT_FILL_ALL;
+  pstJ->i64OldRoleID = stCur.i64RoleID;
 
   bIsMgr =
       bf_chat__db_is_proj_manager_bot(pstDb, stCur.i64ProjID, pstJ->i64BotID, pstJ->bIsManagerSnap);
@@ -791,6 +796,10 @@ static void bf_chat__bot_update_done(dm_in int iRc, dm_io void *pvUser)
                                      pstJ->stOut.u32VaultFillMask & BF_VAULT_FILL_ALL);
     bf_chat__bot_clear_error_presence(pstJ->stOut.i64ID, pstJ->stBindPatch.u32Mask);
     bf_chat__notify_sync_change("bot", pstJ->stOut.acBotUID, NULL);
+    if ((pstJ->stOut.i64RoleID != pstJ->i64OldRoleID) &&
+        (NULL != g_stBfChatMgr.stHooks.pfOnRoleMcpChanged))
+      g_stBfChatMgr.stHooks.pfOnRoleMcpChanged(pstJ->stOut.i64ProjID, pstJ->stOut.i64ID,
+                                               pstJ->stOut.i64RoleID, "bot_role_switch");
     bf_chat__emit_bot_updated_push(&pstJ->stOut);
     if (pstJ->u32DetachedCount > 0u)
     {
@@ -1211,6 +1220,7 @@ int bf_chat_bot_list(dm_in int64 i64ProjID, dm_in bool_t bIncludeHidden,
 typedef struct bind_dev_job
 {
   bf_bot_bind_patch_st stPatch;
+  char acBotUid[BF_CHAT_UID_CAP];
   bf_chat_rc_cb pfDone;
   void *pvUser;
 } bind_dev_job_st;
@@ -1228,6 +1238,11 @@ static int bf_chat__bind_dev_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   iRc = bf_chat__db_upsert_bind_masked(pstDb, &pstJ->stPatch, bf_now_utc_ms());
   if (DM_OK == iRc)
   {
+    bf_chat_bot_st stBot;
+    if (DM_OK == bf_chat__db_load_bot(pstDb, pstJ->stPatch.i64BotID, &stBot))
+    {
+      bf_chat__copy_str(pstJ->acBotUid, sizeof(pstJ->acBotUid), stBot.acBotUID);
+    }
     iRc = dm_db_commit(pstDb);
   }
   else
@@ -1243,6 +1258,10 @@ static void bf_chat__bind_dev_done(dm_in int iRc, dm_io void *pvUser)
   if (DM_OK == iRc)
   {
     bf_chat__bot_clear_error_presence(pstJ->stPatch.i64BotID, pstJ->stPatch.u32Mask);
+    if ('\0' != pstJ->acBotUid[0])
+    {
+      bf_chat__notify_sync_change("bot", pstJ->acBotUid, NULL);
+    }
   }
   if (NULL != pstJ->pfDone)
   {
@@ -1284,9 +1303,7 @@ int bf_chat_bot_get_exec_info(dm_in int64 i64BotID, dm_out char *pcExecDev, dm_i
 {
   uint32 u32I = 0u;
   if (i64BotID <= 0)
-  {
     return DM_INVALID;
-  }
   for (u32I = 0u; u32I < BF_CHAT_BOT_CACHE_MAX; u32I++)
   {
     if (g_stBfChatMgr.astExecCache[u32I].bUsed &&
@@ -1294,17 +1311,11 @@ int bf_chat_bot_get_exec_info(dm_in int64 i64BotID, dm_out char *pcExecDev, dm_i
     {
       const bf_chat_bot_exec_cache_st *pstC = &g_stBfChatMgr.astExecCache[u32I];
       if ((NULL != pcExecDev) && (uCap > 0u))
-      {
         bf_chat__copy_str(pcExecDev, uCap, pstC->acExecDeviceID);
-      }
       if (NULL != pi64BindEpoch)
-      {
         *pi64BindEpoch = pstC->i64BindEpoch;
-      }
       if ((NULL != pcVendor) && (uVCap > 0u))
-      {
         bf_chat__copy_str(pcVendor, uVCap, pstC->acVendor);
-      }
       return DM_OK;
     }
   }
@@ -1318,6 +1329,8 @@ typedef struct exec_switch_job
   char acNewDeviceID[BF_CHAT_DEV_CAP];
   int64 i64ExpectedEpoch;
   int64 i64NewEpoch;
+  bool_t bMirrorOnly;
+  bool_t bChanged;
   char acVendor[BF_CHAT_SHORT_CAP];
   char acPermMode[BF_CHAT_SHORT_CAP];
   char acBotUid[BF_CHAT_UID_CAP];
@@ -1377,25 +1390,57 @@ static int bf_chat__exec_switch_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
   bf_chat__copy_str(pstJ->acOldDeviceID, sizeof(pstJ->acOldDeviceID), stCur.acExecDeviceID);
   bf_chat__exec_switch_fill_bind_db(pstDb, &stCur);
 
-  iRc = dm_db_prep(pstDb,
+  if (DM_TRUE == pstJ->bMirrorOnly)
+  {
+    iRc = dm_db_prep(pstDb,
+                     "UPDATE chat_bot SET exec_device_id=?1, bind_epoch=?2, updated_ms=?3 "
+                     "WHERE id=?4 AND bind_epoch<?2;",
+                     &pstStmt);
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_text(pstStmt, 1, pstJ->acNewDeviceID, -1);
+      (void)dm_db_bind_int64(pstStmt, 2, pstJ->i64ExpectedEpoch);
+      (void)dm_db_bind_int64(pstStmt, 3, i64Now);
+      (void)dm_db_bind_int64(pstStmt, 4, pstJ->i64BotID);
+      iRc = dm_db_step(pstStmt);
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+    if ((DM_OK == iRc) && (0 == dm_db_changes(pstDb)))
+    {
+      pstJ->i64NewEpoch = stCur.i64BindEpoch;
+      bf_chat__copy_str(pstJ->acNewDeviceID, sizeof(pstJ->acNewDeviceID), stCur.acExecDeviceID);
+      bf_chat__copy_str(pstJ->acVendor, sizeof(pstJ->acVendor), stCur.acVendor);
+      bf_chat__copy_str(pstJ->acBotUid, sizeof(pstJ->acBotUid), stCur.acBotUID);
+      pstJ->bChanged = DM_FALSE;
+      iRc = dm_db_commit(pstDb);
+      return iRc;
+    }
+    pstJ->bChanged = DM_TRUE;
+  }
+  else
+  {
+    iRc =
+        dm_db_prep(pstDb,
                    "UPDATE chat_bot SET exec_device_id=?1, bind_epoch=bind_epoch+1, updated_ms=?2 "
                    "WHERE id=?3 AND bind_epoch=?4;",
                    &pstStmt);
-  if (DM_OK == iRc)
-  {
-    (void)dm_db_bind_text(pstStmt, 1, pstJ->acNewDeviceID, -1);
-    (void)dm_db_bind_int64(pstStmt, 2, i64Now);
-    (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64BotID);
-    (void)dm_db_bind_int64(pstStmt, 4, pstJ->i64ExpectedEpoch);
-    iRc = dm_db_step(pstStmt);
-    dm_db_finalize(pstStmt);
-    pstStmt = NULL;
-  }
-
-  if ((DM_OK == iRc) && (0 == dm_db_changes(pstDb)))
-  {
-    dm_db_rollback(pstDb);
-    return BF_CLUSTER_E_STALE_EPOCH;
+    if (DM_OK == iRc)
+    {
+      (void)dm_db_bind_text(pstStmt, 1, pstJ->acNewDeviceID, -1);
+      (void)dm_db_bind_int64(pstStmt, 2, i64Now);
+      (void)dm_db_bind_int64(pstStmt, 3, pstJ->i64BotID);
+      (void)dm_db_bind_int64(pstStmt, 4, pstJ->i64ExpectedEpoch);
+      iRc = dm_db_step(pstStmt);
+      dm_db_finalize(pstStmt);
+      pstStmt = NULL;
+    }
+    if ((DM_OK == iRc) && (0 == dm_db_changes(pstDb)))
+    {
+      dm_db_rollback(pstDb);
+      return BF_CLUSTER_E_STALE_EPOCH;
+    }
+    pstJ->bChanged = DM_TRUE;
   }
 
   /* 同步新设备绑定行（保留原厂商/模型/权限配置，仅当目标设备尚无绑定行时继承） */
@@ -1442,7 +1487,8 @@ static int bf_chat__exec_switch_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
 
   if (DM_OK == iRc)
   {
-    pstJ->i64NewEpoch = pstJ->i64ExpectedEpoch + 1;
+    pstJ->i64NewEpoch =
+        (DM_TRUE == pstJ->bMirrorOnly) ? pstJ->i64ExpectedEpoch : (pstJ->i64ExpectedEpoch + 1);
     bf_chat__copy_str(pstJ->acVendor, sizeof(pstJ->acVendor), stCur.acVendor);
     bf_chat__copy_str(pstJ->acPermMode, sizeof(pstJ->acPermMode), stCur.acPermMode);
     bf_chat__copy_str(pstJ->acBotUid, sizeof(pstJ->acBotUid), stCur.acBotUID);
@@ -1460,12 +1506,23 @@ static void bf_chat__exec_switch_done(dm_in int iRc, dm_io void *pvUser)
   exec_switch_job_st *pstJ = (exec_switch_job_st *)pvUser;
   if (DM_OK == iRc)
   {
+    int64 i64CurEp = 0;
+    int iGetRc = bf_chat_bot_get_exec_info(pstJ->i64BotID, NULL, 0u, &i64CurEp, NULL, 0u);
+    if ((DM_FALSE == pstJ->bMirrorOnly) || (DM_OK != iGetRc) || (i64CurEp < pstJ->i64NewEpoch))
+    {
+      bf_chat__cache_upsert(pstJ->i64BotID, pstJ->acBotUid, 0, pstJ->acNewDeviceID,
+                            pstJ->i64NewEpoch, pstJ->acVendor);
+    }
+  }
+  if ((DM_OK == iRc) && (DM_TRUE == pstJ->bChanged))
+  {
     bf_chat_strbuf_st stSb;
     char acHead[128];
     char acTail[64];
-    bf_chat__cache_upsert(pstJ->i64BotID, pstJ->acBotUid, 0, pstJ->acNewDeviceID, pstJ->i64NewEpoch,
-                          pstJ->acVendor);
-    bf_chat__notify_sync_change("bot", pstJ->acBotUid, NULL);
+    if (DM_FALSE == pstJ->bMirrorOnly)
+    {
+      bf_chat__notify_sync_change("bot", pstJ->acBotUid, NULL);
+    }
     bf_chat__sb_init(&stSb);
     (void)snprintf(acHead, sizeof(acHead),
                    "{\"event\":\"exec_device_switched\",\"bot_id\":%lld,\"exec_device_id\":\"",
@@ -1483,8 +1540,9 @@ static void bf_chat__exec_switch_done(dm_in int iRc, dm_io void *pvUser)
       memset(&stDfx, 0, sizeof(stDfx));
       stDfx.pcOp = "BOT_EXEC_SWITCH";
       stDfx.i64BotID = pstJ->i64BotID;
-      BF_DFX_INFO(&stDfx, "from_dev=%s to_dev=%s perm=%s epoch=%lld", pstJ->acOldDeviceID,
-                  pstJ->acNewDeviceID, pstJ->acPermMode, (long long)pstJ->i64NewEpoch);
+      BF_DFX_INFO(&stDfx, "from_dev=%s to_dev=%s perm=%s epoch=%lld mirror=%d", pstJ->acOldDeviceID,
+                  pstJ->acNewDeviceID, pstJ->acPermMode, (long long)pstJ->i64NewEpoch,
+                  (int)pstJ->bMirrorOnly);
     }
   }
   if (NULL != pstJ->pfDone)
@@ -1499,11 +1557,18 @@ int bf_chat_bot_commit_exec_switch(dm_in int64 i64BotID, dm_in const char *pcNew
                                    dm_io void *pvUser)
 {
   exec_switch_job_st *pstJ = NULL;
+  bool_t bMirror = DM_FALSE;
+  int64 i64EffEpoch = i64ExpectedEpoch;
   int iRc = DM_OK;
 
-  if ((i64BotID <= 0) || bf_chat__str_blank(pcNewDeviceID) || (i64ExpectedEpoch <= 0))
+  if ((i64BotID <= 0) || bf_chat__str_blank(pcNewDeviceID) || (0 == i64ExpectedEpoch))
   {
     return DM_INVALID;
+  }
+  if (i64ExpectedEpoch < 0)
+  {
+    bMirror = DM_TRUE;
+    i64EffEpoch = -i64ExpectedEpoch;
   }
   pstJ = (exec_switch_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
   if (NULL == pstJ)
@@ -1512,7 +1577,8 @@ int bf_chat_bot_commit_exec_switch(dm_in int64 i64BotID, dm_in const char *pcNew
   }
   pstJ->i64BotID = i64BotID;
   bf_chat__copy_str(pstJ->acNewDeviceID, sizeof(pstJ->acNewDeviceID), pcNewDeviceID);
-  pstJ->i64ExpectedEpoch = i64ExpectedEpoch;
+  pstJ->i64ExpectedEpoch = i64EffEpoch;
+  pstJ->bMirrorOnly = bMirror;
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
 

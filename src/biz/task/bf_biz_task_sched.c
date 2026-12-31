@@ -113,6 +113,7 @@ typedef struct task_sched_mark_job
   char acLastError[256];
   bool_t bWasRun;
   bool_t bWasSkip;
+  int32 i32Changes;
 } task_sched_mark_job_st;
 
 static int task__sched_mark_run_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
@@ -154,6 +155,10 @@ static int task__sched_mark_run_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
     (void)dm_db_bind_text(pstStmt, 4, pstJ->acLastError, -1);
     (void)dm_db_bind_int64(pstStmt, 5, pstJ->i64SchedID);
     iRc = dm_db_step(pstStmt);
+    if (DM_OK == iRc)
+    {
+      pstJ->i32Changes = dm_db_changes(pstDb);
+    }
     dm_db_finalize(pstStmt);
   }
   if (DM_OK == iRc)
@@ -170,7 +175,7 @@ static int task__sched_mark_run_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser
 static void task__sched_mark_run_done(dm_in int iRc, dm_io void *pvUser)
 {
   task_sched_mark_job_st *pstJ = (task_sched_mark_job_st *)pvUser;
-  if ((DM_OK == iRc) && (NULL != pstJ))
+  if ((DM_OK == iRc) && (NULL != pstJ) && (pstJ->i32Changes > 0))
   {
     if ('\0' != pstJ->acSchedUID[0])
     {
@@ -216,11 +221,18 @@ static void task__sched_advance_after_slot(dm_io bf__task_sched_ent_st *pstE, dm
 
 static void task__on_sched_timer_fire(dm_in const bf_sched_fire_ctx_st *pstCtx, dm_io void *pvUser)
 {
-  int64 i64SchedID = (int64)pstCtx->u64Tag;
+  int64 i64SchedID = (NULL != pstCtx) ? (int64)pstCtx->u64Tag : 0;
   uint32 u32I = 0u;
   int64 i64Now = bf_now_utc_ms();
 
   (void)pvUser;
+  if ((NULL == pstCtx) || (DM_TRUE != pstCtx->bIsPrimary) || (DM_TRUE != sched_is_primary()))
+  {
+    DM_LOG_WARN("SCHED_NON_PRIMARY_SKIP id=%lld ctx_primary=%d sched_primary=%d",
+                (long long)i64SchedID, (NULL != pstCtx) ? (int)pstCtx->bIsPrimary : 0,
+                (int)sched_is_primary());
+    return;
+  }
   for (u32I = 0u; u32I < BF_TASK__SCHED_CACHE_MAX; u32I++)
   {
     bf__task_sched_ent_st *pstE = &g_stTaskMgr.astScheds[u32I];
@@ -321,8 +333,13 @@ void task__sched_cache_upsert(dm_in const bf_task_schedule_st *pstS)
     bf__task_sched_ent_st *pstE = &g_stTaskMgr.astScheds[u32I];
     if (DM_TRUE == pstE->bUsed)
     {
-      if (pstE->i64ID == pstS->i64ID)
+      if ((pstE->i64ID == pstS->i64ID) ||
+          (('\0' != pstS->acSchedUID[0]) && (0 == strcmp(pstE->acSchedUID, pstS->acSchedUID))))
       {
+        if ((pstE->i64ID > 0) && (pstE->i64ID != pstS->i64ID))
+        {
+          task__sched_disarm_one(pstE->i64ID);
+        }
         i32Free = (int32)u32I;
         break;
       }
@@ -364,6 +381,25 @@ void task__sched_cache_remove(dm_in int64 i64SchedID)
   }
 }
 
+void task__sched_cache_remove_by_uid(dm_in const char *pcSchedUID)
+{
+  uint32 u32I = 0u;
+
+  if ((NULL == pcSchedUID) || ('\0' == pcSchedUID[0]))
+  {
+    return;
+  }
+  for (u32I = 0u; u32I < BF_TASK__SCHED_CACHE_MAX; u32I++)
+  {
+    if ((DM_TRUE == g_stTaskMgr.astScheds[u32I].bUsed) &&
+        (0 == strcmp(g_stTaskMgr.astScheds[u32I].acSchedUID, pcSchedUID)))
+    {
+      task__sched_disarm_one(g_stTaskMgr.astScheds[u32I].i64ID);
+      memset(&g_stTaskMgr.astScheds[u32I], 0, sizeof(g_stTaskMgr.astScheds[u32I]));
+    }
+  }
+}
+
 void task__sched_arm_one(dm_in const bf__task_sched_ent_st *pstS)
 {
   bf_sched_job_req_st stReq;
@@ -397,6 +433,11 @@ void task__sched_disarm_one(dm_in int64 i64SchedID)
 
   (void)snprintf(acKey, sizeof(acKey), "biz_task.sched.%lld", (long long)i64SchedID);
   (void)sched_cancel_key(acKey);
+}
+
+void task__sched_disarm_by_uid(dm_in const char *pcSchedUID)
+{
+  task__sched_cache_remove_by_uid(pcSchedUID);
 }
 
 static void task__on_dec_timeout_fire(dm_in const bf_sched_fire_ctx_st *pstCtx, dm_io void *pvUser)
@@ -958,6 +999,7 @@ typedef struct task_sched_del_job
   int64 i64ExpectedProjID;
   int64 i64ProjID;
   char acSchedUID[BF_TASK_UID_CAP];
+  char acExpectedProjUID[BF_TASK_UID_CAP];
   bf_task_op_cb pfDone;
   void *pvUser;
 } task_sched_del_job_st;
@@ -966,33 +1008,80 @@ static int task__sched_del_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
 {
   task_sched_del_job_st *pstJ = (task_sched_del_job_st *)pvUser;
   dm_stmt_st *pstStmt = NULL;
+  int64 i64EffExpectedProj = pstJ->i64ExpectedProjID;
+  bool_t bByUID = ('\0' != pstJ->acSchedUID[0]) ? DM_TRUE : DM_FALSE;
+  const char *pcSelSql =
+      (DM_TRUE == bByUID) ? "SELECT id, sched_uid, proj_id FROM task_schedule WHERE sched_uid=?1;"
+                          : "SELECT id, sched_uid, proj_id FROM task_schedule WHERE id=?1;";
   int iRc = dm_db_begin(pstDb);
 
   if (DM_OK != iRc)
   {
     return iRc;
   }
-  iRc = dm_db_prep(pstDb, "SELECT sched_uid, proj_id FROM task_schedule WHERE id=?1;", &pstStmt);
+  if ('\0' != pstJ->acExpectedProjUID[0])
+  {
+    int64 i64ProjByUID = 0;
+    iRc = dm_db_prep(pstDb, "SELECT id FROM chat_proj WHERE proj_uid=?1;", &pstStmt);
+    if (DM_OK != iRc)
+    {
+      dm_db_rollback(pstDb);
+      return iRc;
+    }
+    (void)dm_db_bind_text(pstStmt, 1, pstJ->acExpectedProjUID, -1);
+    if (DM_DB_ROW == dm_db_step(pstStmt))
+    {
+      i64ProjByUID = dm_db_col_int64(pstStmt, 0);
+    }
+    dm_db_finalize(pstStmt);
+    pstStmt = NULL;
+    if ((i64ProjByUID <= 0) || ((i64EffExpectedProj > 0) && (i64EffExpectedProj != i64ProjByUID)))
+    {
+      dm_db_rollback(pstDb);
+      return DM_PERM;
+    }
+    i64EffExpectedProj = i64ProjByUID;
+  }
+  iRc = dm_db_prep(pstDb, pcSelSql, &pstStmt);
   if (DM_OK != iRc)
   {
     dm_db_rollback(pstDb);
     return iRc;
   }
-  (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64SchedID);
+  if (DM_TRUE == bByUID)
+  {
+    (void)dm_db_bind_text(pstStmt, 1, pstJ->acSchedUID, -1);
+  }
+  else
+  {
+    (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64SchedID);
+  }
   iRc = dm_db_step(pstStmt);
   if (DM_DB_ROW == iRc)
   {
-    task__copy_str(pstJ->acSchedUID, sizeof(pstJ->acSchedUID), dm_db_col_text(pstStmt, 0));
-    pstJ->i64ProjID = dm_db_col_int64(pstStmt, 1);
+    pstJ->i64SchedID = dm_db_col_int64(pstStmt, 0);
+    task__copy_str(pstJ->acSchedUID, sizeof(pstJ->acSchedUID), dm_db_col_text(pstStmt, 1));
+    pstJ->i64ProjID = dm_db_col_int64(pstStmt, 2);
   }
   dm_db_finalize(pstStmt);
   pstStmt = NULL;
   if (DM_DB_ROW != iRc)
   {
+    if ((DM_OK == iRc) && (DM_TRUE == bByUID) && (pstJ->i64SchedID <= 0))
+    {
+      pstJ->i64ProjID = i64EffExpectedProj;
+      iRc = sync_record_delete_tombstone_db(pstDb, "task_schedule", pstJ->acSchedUID);
+      if (DM_OK == iRc)
+      {
+        return dm_db_commit(pstDb);
+      }
+      dm_db_rollback(pstDb);
+      return iRc;
+    }
     dm_db_rollback(pstDb);
     return (DM_OK == iRc) ? BF_TASK_E_NOT_FOUND : iRc;
   }
-  if ((pstJ->i64ExpectedProjID > 0) && (pstJ->i64ProjID != pstJ->i64ExpectedProjID))
+  if ((i64EffExpectedProj > 0) && (pstJ->i64ProjID != i64EffExpectedProj))
   {
     dm_db_rollback(pstDb);
     return DM_PERM;
@@ -1004,6 +1093,10 @@ static int task__sched_del_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
     (void)dm_db_bind_int64(pstStmt, 1, pstJ->i64SchedID);
     iRc = dm_db_step(pstStmt);
     dm_db_finalize(pstStmt);
+  }
+  if ((DM_OK == iRc) && ('\0' != pstJ->acSchedUID[0]))
+  {
+    iRc = sync_record_delete_tombstone_db(pstDb, "task_schedule", pstJ->acSchedUID);
   }
   if (DM_OK == iRc)
   {
@@ -1022,9 +1115,16 @@ static void task__sched_del_done(dm_in int iRc, dm_io void *pvUser)
 
   if (DM_OK == iRc)
   {
-    task__sched_disarm_one(pstJ->i64SchedID);
-    task__sched_cache_remove(pstJ->i64SchedID);
-    (void)sync_notify_delete("task_schedule", pstJ->acSchedUID);
+    if (pstJ->i64SchedID > 0)
+    {
+      task__sched_disarm_one(pstJ->i64SchedID);
+      task__sched_cache_remove(pstJ->i64SchedID);
+    }
+    if ('\0' != pstJ->acSchedUID[0])
+    {
+      task__sched_disarm_by_uid(pstJ->acSchedUID);
+      (void)sync_notify_delete("task_schedule", pstJ->acSchedUID);
+    }
     task__emit_event(BF_TASK__TOPIC_TASK, "schedule_deleted", pstJ->i64SchedID, pstJ->i64ProjID);
   }
   if (NULL != pstJ->pfDone)
@@ -1034,13 +1134,15 @@ static void task__sched_del_done(dm_in int iRc, dm_io void *pvUser)
   dm_free_tag(pstJ);
 }
 
-int bf_task_schedule_delete_scoped(dm_in int64 i64SchedID, dm_in int64 i64ExpectedProjID,
-                                   dm_in bf_task_op_cb pfDone, dm_io void *pvUser)
+int bf_task_schedule_delete_ex(dm_in int64 i64SchedID, dm_in const char *pcSchedUID,
+                               dm_in int64 i64ExpectedProjID, dm_in const char *pcExpectedProjUID,
+                               dm_in bf_task_op_cb pfDone, dm_io void *pvUser)
 {
   task_sched_del_job_st *pstJ = NULL;
+  bool_t bHasUID = ((NULL != pcSchedUID) && ('\0' != pcSchedUID[0])) ? DM_TRUE : DM_FALSE;
   int iRc = DM_OK;
 
-  if (i64SchedID <= 0)
+  if ((i64SchedID <= 0) && (DM_FALSE == bHasUID))
   {
     return DM_INVALID;
   }
@@ -1049,8 +1151,16 @@ int bf_task_schedule_delete_scoped(dm_in int64 i64SchedID, dm_in int64 i64Expect
   {
     return DM_ALLOC;
   }
-  pstJ->i64SchedID = i64SchedID;
+  pstJ->i64SchedID = (i64SchedID > 0) ? i64SchedID : 0;
   pstJ->i64ExpectedProjID = (i64ExpectedProjID > 0) ? i64ExpectedProjID : 0;
+  if (DM_TRUE == bHasUID)
+  {
+    task__copy_str(pstJ->acSchedUID, sizeof(pstJ->acSchedUID), pcSchedUID);
+  }
+  if ((NULL != pcExpectedProjUID) && ('\0' != pcExpectedProjUID[0]))
+  {
+    task__copy_str(pstJ->acExpectedProjUID, sizeof(pstJ->acExpectedProjUID), pcExpectedProjUID);
+  }
   pstJ->pfDone = pfDone;
   pstJ->pvUser = pvUser;
 
@@ -1060,11 +1170,6 @@ int bf_task_schedule_delete_scoped(dm_in int64 i64SchedID, dm_in int64 i64Expect
     dm_free_tag(pstJ);
   }
   return iRc;
-}
-
-int bf_task_schedule_delete(dm_in int64 i64SchedID, dm_in bf_task_op_cb pfDone, dm_io void *pvUser)
-{
-  return bf_task_schedule_delete_scoped(i64SchedID, 0, pfDone, pvUser);
 }
 
 typedef struct task_sched_list_job
@@ -1268,6 +1373,14 @@ static void task__sched_rearm_done(dm_in int iRc, dm_io void *pvUser)
 
   if ((DM_OK == iRc) && (DM_TRUE == g_stTaskMgr.bInited))
   {
+    for (u32I = 0u; u32I < BF_TASK__SCHED_CACHE_MAX; u32I++)
+    {
+      if (DM_TRUE == g_stTaskMgr.astScheds[u32I].bUsed)
+      {
+        task__sched_disarm_one(g_stTaskMgr.astScheds[u32I].i64ID);
+        memset(&g_stTaskMgr.astScheds[u32I], 0, sizeof(g_stTaskMgr.astScheds[u32I]));
+      }
+    }
     for (u32I = 0u; u32I < pstJ->u32SchedCnt; u32I++)
     {
       task__sched_cache_upsert(&pstJ->pastScheds[u32I]);

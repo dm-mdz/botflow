@@ -18,7 +18,7 @@
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_priv.h"
 #include "api/mcp_server/bf_api_mcp.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
 #include "bf_mem_tags.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/cluster/bf_biz_cluster.h"
@@ -38,7 +38,6 @@
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -523,7 +522,7 @@ static void test_rpc_meta_append_and_gates(void)
   int iErr = DM_OK;
 
   CHECK_EQ(bf_api_local_rpc_count(), BF_RPC_COUNT);
-  CHECK_EQ(BF_RPC_COUNT, 188u);
+  CHECK_EQ(BF_RPC_COUNT, 222u);
 
   pstM = bf_api_local_rpc_find(BF_RPC_CHAT_BOT_RETIRED_LIST);
   CHECK(NULL != pstM);

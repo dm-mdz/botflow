@@ -90,7 +90,7 @@ export function stageResourcesDir(repoRoot, coreBin, resourcesDir) {
   fs.mkdirSync(binDir, { recursive: true });
   const targetBin = path.join(binDir, process.platform === 'win32' ? 'botflow-core.exe' : 'botflow-core');
   try { fs.linkSync(coreBin, targetBin); } catch { fs.copyFileSync(coreBin, targetBin); }
-  const uiDist = path.join(repoRoot, 'clients', 'desktop', 'ui', 'dist');
+  const uiDist = path.join(repoRoot, 'packages', 'ui', 'dist');
   const uiIdx = path.join(uiDist, 'index.html');
   if (!fs.existsSync(uiIdx)) throw new BlockedError(`BLOCKED: missing built UI dist at ${uiIdx}`);
   const uiTarget = path.join(resourcesDir, 'ui');

@@ -10,7 +10,7 @@
 !include "FileFunc.nsh"
 
 !ifndef APP_VERSION
-  !define APP_VERSION "3.0.0"
+  !define APP_VERSION "3.1.0"
 !endif
 !ifndef STAGING_DIR
   !define STAGING_DIR "staging"
@@ -34,7 +34,11 @@ OutFile "${OUT_FILE}"
 InstallDir "$LOCALAPPDATA\Programs\${APP_NAME}"
 InstallDirRegKey HKCU "${APP_REG_KEY}" "InstallDir"
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+!ifdef FAST_PACK
+  SetCompressor zlib
+!else
+  SetCompressor /SOLID lzma
+!endif
 ShowInstDetails show
 ShowUninstDetails show
 
@@ -73,13 +77,26 @@ Function un.onInit
 FunctionEnd
 
 !macro StopTargetProcesses
-  ; Targeted close: ONLY stop BotFlow.exe / botflow-core.exe running from $INSTDIR.
+  ; Targeted close: ONLY stop BotFlow.exe / botflow-core.exe / afar-host.exe running from $INSTDIR (BF-823 GAP-07).
   ; Passes $INSTDIR via environment variable to avoid quoting/escaping hazards.
   ; Attempts graceful CloseMainWindow() first, waits briefly, then terminates ONLY matched PIDs.
   System::Call 'Kernel32::SetEnvironmentVariable(t "BOTFLOW_TARGET_DIR", t "$INSTDIR")'
-  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$$d=$$env:BOTFLOW_TARGET_DIR;if(-not $$d){exit 0};$$d=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\';$$ps=@(Get-CimInstance Win32_Process -EA 0|?{($$_.Name -ieq '${APP_EXE}' -or $$_.Name -ieq 'botflow-core.exe') -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d,[StringComparison]::OrdinalIgnoreCase)});if(!$$ps){exit 0};$$s=$$false;foreach($$w in $$ps){if($$w.Name -ieq '${APP_EXE}'){$$p=Get-Process -Id $$w.ProcessId -EA 0;if($$p -and $$p.MainWindowHandle -ne 0 -and $$p.CloseMainWindow()){$$s=$$true}}};if($$s){for($$i=0;$$i -lt 15;$$i++){Start-Sleep -Milliseconds 150;if(-not($$ps|?{Get-Process -Id $$_.ProcessId -EA 0})){exit 0}}};$$ps|%{Stop-Process -Id $$_.ProcessId -Force -EA 0}"`
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$$d=$$env:BOTFLOW_TARGET_DIR;if(-not $$d){exit 0};$$d=[IO.Path]::GetFullPath($$d).TrimEnd('\')+'\';$$ps=@(Get-CimInstance Win32_Process -EA 0|?{($$_.Name -ieq '${APP_EXE}' -or $$_.Name -ieq 'botflow-core.exe' -or $$_.Name -ieq 'afar-host.exe') -and $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d,[StringComparison]::OrdinalIgnoreCase)});if(!$$ps){exit 0};$$s=$$false;foreach($$w in $$ps){if($$w.Name -ieq '${APP_EXE}'){$$p=Get-Process -Id $$w.ProcessId -EA 0;if($$p -and $$p.MainWindowHandle -ne 0 -and $$p.CloseMainWindow()){$$s=$$true}}};if($$s){for($$i=0;$$i -lt 15;$$i++){Start-Sleep -Milliseconds 150;if(-not($$ps|?{Get-Process -Id $$_.ProcessId -EA 0})){exit 0}}};$$ps|%{Stop-Process -Id $$_.ProcessId -Force -EA 0}"`
   System::Call 'Kernel32::SetEnvironmentVariable(t "BOTFLOW_TARGET_DIR", p 0)'
   Sleep 250
+!macroend
+
+!macro EnsureAfarHostFirewall
+  ; BF-1146: Best-effort Windows Defender Firewall inbound UDP Allow rule for afar-host.exe.
+  ; Passes $INSTDIR via env var to avoid quoting hazards; skips cleanly when non-elevated (HKCU user install).
+  System::Call 'Kernel32::SetEnvironmentVariable(t "BOTFLOW_TARGET_DIR", t "$INSTDIR")'
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$$d=$$env:BOTFLOW_TARGET_DIR;if(-not $$d){exit 0};$$isAdm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);if(-not $$isAdm){exit 0};$$p=Join-Path $$d 'resources\bin\afar-host.exe';if(-not(Test-Path -LiteralPath $$p -PathType Leaf)){exit 0};$$n='BotFlow Afar Host Inbound UDP';Get-NetFirewallRule -DisplayName $$n -EA 0|Remove-NetFirewallRule -EA 0;New-NetFirewallRule -DisplayName $$n -Direction Inbound -Action Allow -Protocol UDP -Program $$p -Profile Any -Enabled True -Description 'Allow BotFlow afar-host.exe inbound UDP (BF-1146)'|Out-Null"`
+  System::Call 'Kernel32::SetEnvironmentVariable(t "BOTFLOW_TARGET_DIR", p 0)'
+!macroend
+
+!macro RemoveAfarHostFirewall
+  ; BF-1146: Remove afar-host.exe firewall rule on uninstall when running elevated (0 leftovers).
+  nsExec::ExecToLog `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -Command "$$isAdm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator);if(-not $$isAdm){exit 0};Get-NetFirewallRule -DisplayName 'BotFlow Afar Host Inbound UDP' -EA 0|Remove-NetFirewallRule -EA 0"`
 !macroend
 
 ; ---------------------------------------------------------------------------
@@ -93,6 +110,9 @@ Section "BotFlow 核心程序（必选）" SecCore
 
   SetOutPath "$INSTDIR"
   File /r "${STAGING_DIR}\*.*"
+
+  ; Best-effort inbound UDP Allow rule for afar-host.exe when elevated (BF-1146)
+  !insertmacro EnsureAfarHostFirewall
 
   ; Start Menu shortcut
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
@@ -133,6 +153,9 @@ SectionEnd
 Section "Uninstall"
   ; Stop only BotFlow processes running from $INSTDIR before file removal
   !insertmacro StopTargetProcesses
+
+  ; Remove afar-host.exe firewall rule when elevated (BF-1146)
+  !insertmacro RemoveAfarHostFirewall
 
   ; Remove shortcuts
   Delete "$DESKTOP\${APP_NAME}.lnk"

@@ -103,7 +103,10 @@ static const char *const g_apcTaskMigSqls[] = {
     "SELECT 1;",
     /* Migration #3 (BF-639): keyset covering index for paginated task_item sync */
     ("CREATE INDEX IF NOT EXISTS idx_task_item_created_uid"
-     "  ON task_item (created_ms ASC, task_uid ASC);")};
+     "  ON task_item (created_ms ASC, task_uid ASC);"),
+    /* Migration #4 (BE-AUD-02): covering index for per-project ACCEPTED throughput windows */
+    ("CREATE INDEX IF NOT EXISTS idx_task_item_proj_status_upd"
+     "  ON task_item (proj_id, status, updated_ms DESC);")};
 
 static bool_t task__ddl_table_exists_init(dm_in dm_db_st *pstDb, dm_in const char *pcTable)
 {

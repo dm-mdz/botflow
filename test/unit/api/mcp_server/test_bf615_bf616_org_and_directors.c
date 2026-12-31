@@ -14,6 +14,7 @@
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/link.h>
@@ -357,9 +358,8 @@ int main(void)
   memset(&g_stE, 0, sizeof(g_stE));
   g_stE.u64FakeMonoMs = 300000ull;
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf615_616_%llu", (unsigned long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf615_616", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/t.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
 
   ASSERT_EQ(dm_link_init(), DM_OK);
   ASSERT_EQ(dm_db_open(acDb), DM_OK);

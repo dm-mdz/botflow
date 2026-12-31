@@ -57,9 +57,10 @@ HARDCODED_BEARER_RE = re.compile(
 )
 
 FILE_URL_GUARD_TARGETS: Tuple[str, ...] = (
+    "packages/ui/src/components/workbench/MediaPreviewTab.svelte",
+    "packages/ui/src/components/chat/ComposerAttachmentsBar.svelte",
     "clients/desktop/ui/src/view/workbench/MediaPreviewTab.svelte",
     "clients/desktop/ui/src/view/chat/ComposerAttachmentsBar.svelte",
-    "clients/portable/lib/shared/widgets/chat_attachment_card.dart",
 )
 
 FORBIDDEN_EXTS: Tuple[str, ...] = (".pem", ".p8", ".p12")
@@ -123,12 +124,17 @@ def check_static_redlines(repo: Path) -> List[str]:
     if err:
         return [f"FAIL_CLOSED: {err}"]
 
-    # (a) 0 Emoji in production UI/Portable code
+    # (a) 0 Emoji in production packages/{core,ui} & clients/mobile_shells code
     for rel in files:
         if _is_test_path(rel):
             continue
-        is_ui_prod = rel.startswith("clients/desktop/ui/src/") and rel.endswith((".ts", ".svelte", ".js"))
-        is_mob_prod = rel.startswith("clients/portable/lib/") and rel.endswith(".dart")
+        is_ui_prod = (
+            rel.startswith(("packages/core/", "packages/ui/src/", "clients/desktop/ui/src/"))
+            and rel.endswith((".ts", ".svelte", ".js"))
+        )
+        is_mob_prod = rel.startswith("clients/mobile_shells/") and rel.endswith(
+            (".ts", ".js", ".swift", ".kt", ".java", ".ets")
+        )
         if not (is_ui_prod or is_mob_prod):
             continue
         fp = repo / rel
@@ -162,13 +168,13 @@ def check_static_redlines(repo: Path) -> List[str]:
             if code and RAW_FILE_URL_RE.search(code):
                 findings.append(f"RAW_FILE_URL: {rel}:{idx}")
 
-    # (c) 0 PROD_FAKE_STUB & 0 BF-ARCH-15 test hooks in prod src/ & clients/
+    # (c) 0 PROD_FAKE_STUB & 0 BF-ARCH-15 test hooks in prod src/, packages/ & clients/ (incl. .ets)
     for rel in files:
         if _is_test_path(rel):
             continue
-        if not (rel.startswith("src/") or rel.startswith("clients/")):
+        if not (rel.startswith("src/") or rel.startswith("packages/") or rel.startswith("clients/")):
             continue
-        if not rel.endswith((".c", ".h", ".ts", ".svelte", ".js", ".dart", ".swift", ".kt")):
+        if not rel.endswith((".c", ".h", ".ts", ".svelte", ".js", ".dart", ".swift", ".kt", ".ets")):
             continue
         fp = repo / rel
         if not fp.is_file():

@@ -886,6 +886,47 @@ bool_t bf__rpc_try_proxy_remote_policy(dm_in const char *pcReqJson, dm_in size_t
   return DM_FALSE;
 }
 
+bool_t bf__rpc_try_proxy_remote_desk(dm_in uint32 u32Role, dm_in uint8 u8FrameFlags,
+                                     dm_in uint32 u32LinkID, dm_in const char *pcReqJson,
+                                     dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
+                                     dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                     dm_out int *piRcOut)
+{
+  const char *pcTarget =
+      dm_json_str(pstRoot, "/target_device_id", dm_json_str(pstRoot, "/device_id", ""));
+
+  if ((BF_RPC_DEV_REMOTE_SESSION_CLOSE == u32LinkID) && (0u != (u32Role & DM_ROLE_MOBILE)))
+  {
+    const char *pcSid = dm_json_str(pstRoot, "/session_id", "");
+    const char *pcViewer = dm_json_str(pstRoot, "/viewer_device_id", "");
+    if (('\0' == pcSid[0]) && ('\0' == pcViewer[0]))
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_PERM,
+                       "mobile close requires session_id or viewer_device_id");
+      *piRcOut = DM_PERM;
+      return DM_TRUE;
+    }
+  }
+  if (DM_TRUE == bf__px_is_remote_dev(pcTarget))
+  {
+    uint8 u8FwdFlags = 0u;
+    /* R-3: 严禁 DM_ROLE_PEER 再次跨机转发形成 re-proxy 环路 */
+    if (0u != (u32Role & DM_ROLE_PEER))
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_PERM, "peer re-proxy loop rejected");
+      *piRcOut = DM_PERM;
+      return DM_TRUE;
+    }
+    u8FwdFlags = (DM_TRUE == bf_rpc_is_sensitive(u32LinkID))
+                     ? (uint8)(u8FrameFlags | (uint8)DM_FRAME_F_SENSITIVE)
+                     : u8FrameFlags;
+    *piRcOut = bf__px_forward(pcTarget, u32LinkID, u8FwdFlags, pcReqJson, uReqLen, DM_FALSE, 8000u,
+                              pfDone, pvUser);
+    return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
 bool_t bf__rpc_try_proxy_cua_lease_release(dm_in uint32 u32Role, dm_in const char *pcReqJson,
                                            dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
                                            dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
@@ -902,6 +943,22 @@ bool_t bf__rpc_try_proxy_cua_lease_release(dm_in uint32 u32Role, dm_in const cha
   {
     *piRcOut = bf__px_forward(pcTarget, BF_RPC_TOOL_CU_LEASE_RELEASE, 0u, pcReqJson, uReqLen,
                               DM_FALSE, BF_RPC_PEER_TIMEOUT_MS, pfDone, pvUser);
+    return DM_TRUE;
+  }
+  return DM_FALSE;
+}
+
+bool_t bf__rpc_try_proxy_cua_mgr(dm_in uint32 u32LinkID, dm_in const char *pcReqJson,
+                                 dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
+                                 dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                 dm_out int *piRcOut)
+{
+  const char *pcTarget =
+      dm_json_str(pstRoot, "/target_device_id", dm_json_str(pstRoot, "/device_id", ""));
+  if (DM_TRUE == bf__px_is_remote_dev(pcTarget))
+  {
+    *piRcOut = bf__px_forward(pcTarget, u32LinkID, 0u, pcReqJson, uReqLen, DM_FALSE,
+                              BF_RPC_PEER_TIMEOUT_MS, pfDone, pvUser);
     return DM_TRUE;
   }
   return DM_FALSE;
@@ -954,12 +1011,25 @@ int bf__rpc_handle_dev_turn_dispatch(dm_in const char *pcReqJson, dm_in size_t u
     bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
     return DM_OK;
   }
-  if ((NULL != g_stLocalRpc.stOpt.pfOnRemoteTurnDispatch) && (i64Turn > 0) &&
-      ((i64Bot > 0) || ('\0' != pcBotUid[0])))
+  if ((i64Turn > 0) && ((i64Bot > 0) || ('\0' != pcBotUid[0])))
   {
-    g_stLocalRpc.stOpt.pfOnRemoteTurnDispatch(pcOriginDev, i64Turn, i64Conv, i64Bot, pcBotUid,
-                                              pcConvUid, pcPrompt, pcAttach,
-                                              g_stLocalRpc.stOpt.pvRemoteTurnUser);
+    if (NULL != g_stLocalRpc.stOpt.pfOnRemoteTurnDispatchEpoch)
+    {
+      iRc = g_stLocalRpc.stOpt.pfOnRemoteTurnDispatchEpoch(
+          pcOriginDev, i64Turn, i64Conv, i64Bot, i64Epoch, pcBotUid, pcConvUid, pcPrompt, pcAttach,
+          g_stLocalRpc.stOpt.pvRemoteTurnUser);
+      if (DM_OK != iRc)
+      {
+        bf__rpc_emit_err(pfDone, pvUser, iRc, "remote turn inbound capacity full");
+        return iRc;
+      }
+    }
+    else if (NULL != g_stLocalRpc.stOpt.pfOnRemoteTurnDispatch)
+    {
+      g_stLocalRpc.stOpt.pfOnRemoteTurnDispatch(pcOriginDev, i64Turn, i64Conv, i64Bot, pcBotUid,
+                                                pcConvUid, pcPrompt, pcAttach,
+                                                g_stLocalRpc.stOpt.pvRemoteTurnUser);
+    }
   }
   bf__jbuf_init(&stB, 192u);
   bf__jbuf_append(&stB, "{");
@@ -1070,6 +1140,35 @@ static bool_t bf__px_check_inbound_remote_control(dm_in const char *pcSrcPeerID,
       (void)bf_svc_sync_rpc_reply(pcSrcPeerID, u32ReqID, DM_PERM, s_acPaused,
                                   sizeof(s_acPaused) - 1u);
       return DM_FALSE;
+    }
+  }
+  if ((u32LinkID >= 6436u) && (u32LinkID <= 6440u) &&
+      (BF_RPC_DEV_REMOTE_SESSION_CLOSE != u32LinkID) && (BF_RPC_DEV_REMOTE_STATUS != u32LinkID))
+  {
+    bool_t bNeedGate = DM_TRUE;
+    if ((BF_RPC_DEV_REMOTE_INPUT_POLICY == u32LinkID) && (NULL != pcReqJson) && (uReqLen > 0u))
+    {
+      int iErr = DM_OK;
+      dm_json_doc_t *pstD = dm_json_read(pcReqJson, uReqLen, 4096u, &iErr);
+      if (NULL != pstD)
+      {
+        if (0 == strcmp(dm_json_str(dm_json_doc_root(pstD), "/input_mode", ""), "view_only"))
+        {
+          bNeedGate = DM_FALSE;
+        }
+        dm_json_doc_free(pstD);
+      }
+    }
+    if (DM_TRUE == bNeedGate)
+    {
+      memset(&stCst, 0, sizeof(stCst));
+      if ((DM_OK != bf_cluster_status_get(&stCst)) || (DM_FALSE == stCst.bAllowDesktopTakeover))
+      {
+        bf__rpc_sec_deny_log("REMOTE_DESK_POLICY_DENY", DM_PERM, "peer_proxy", DM_ROLE_PEER,
+                             u32LinkID, DM_CONN_ID_INVALID, "peer_remote_desk_disabled");
+        (void)bf_svc_sync_rpc_reply(pcSrcPeerID, u32ReqID, DM_PERM, s_acDis, sizeof(s_acDis) - 1u);
+        return DM_FALSE;
+      }
     }
   }
   return DM_TRUE;

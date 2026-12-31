@@ -27,7 +27,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define BF_CLI_VERSION "3.0.0"
+#define BF_CLI_VERSION "3.1.0"
 #define BF_CLI_SECRET_CAP 4096u
 #define BF_CLI_CONTENT_STDIN_MAX (256u * 1024u)      /* >= 64KiB 记忆/消息正文上限 */
 #define BF_CLI_FILE_IMPORT_MAX (16u * 1024u * 1024u) /* <= 16MiB 快照/规格导入上限 */

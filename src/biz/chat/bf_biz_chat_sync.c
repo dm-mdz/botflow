@@ -10,6 +10,7 @@
 
 #include "bf_biz_chat_priv.h"
 #include "common/bf_jbuf.h"
+#include "common/bf_sync_ref_resolver.h"
 #include "svc/push/bf_dfx_log.h"
 #include "svc/sync/bf_svc_sync.h"
 
@@ -23,9 +24,11 @@
 #ifndef BF_SYNC_DIGEST_UID_CAP
 #define BF_SYNC_DIGEST_UID_CAP 500u
 #endif
+#define BF_CHAT_SYNC_QUEUED_MAX_AGE_MS 300000LL
 
 static bf_dfx_rl_bucket_st g_stConvUidEvictRlBkt;
 static bf_dfx_rl_bucket_st g_stBotUidEvictRlBkt;
+static bf_dfx_rl_bucket_st g_stStaleQueuedRlBkt;
 
 /* ======================== 通用 UID <-> 本地 ID 查询 ======================== */
 
@@ -591,54 +594,6 @@ static bool_t chat_sync__is_valid_json_obj(dm_in const char *pcText)
   return DM_TRUE;
 }
 
-static int64 chat_sync__msg_resolve_seq_db(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
-                                           dm_in const char *pcUid, dm_in int64 i64WantSeq)
-{
-  dm_stmt_st *pstS = NULL;
-  int64 i64Seq = i64WantSeq;
-  int64 i64Clash = 0;
-
-  if (i64Seq <= 0)
-  {
-    (void)bf_chat__db_alloc_conv_seq(pstDb, i64ConvID, &i64Seq);
-    return i64Seq;
-  }
-  if (DM_OK == dm_db_prep(pstDb,
-                          "SELECT id FROM chat_msg WHERE conv_id=?1 AND conv_seq=?2 "
-                          "AND msg_uid!=?3;",
-                          &pstS))
-  {
-    (void)dm_db_bind_int64(pstS, 1, i64ConvID);
-    (void)dm_db_bind_int64(pstS, 2, i64Seq);
-    (void)dm_db_bind_text(pstS, 3, pcUid, -1);
-    if (DM_DB_ROW == dm_db_step(pstS))
-    {
-      i64Clash = dm_db_col_int64(pstS, 0);
-    }
-    dm_db_finalize(pstS);
-  }
-  if (i64Clash <= 0)
-  {
-    return i64Seq;
-  }
-  if (DM_OK == dm_db_prep(pstDb, "SELECT conv_seq FROM chat_msg WHERE msg_uid=?1;", &pstS))
-  {
-    int64 i64CurSeq = 0;
-    (void)dm_db_bind_text(pstS, 1, pcUid, -1);
-    if (DM_DB_ROW == dm_db_step(pstS))
-    {
-      i64CurSeq = dm_db_col_int64(pstS, 0);
-    }
-    dm_db_finalize(pstS);
-    if (i64CurSeq > 0)
-    {
-      return i64CurSeq;
-    }
-  }
-  (void)bf_chat__db_alloc_conv_seq(pstDb, i64ConvID, &i64Seq);
-  return i64Seq;
-}
-
 static const char *chat_sync__msg_resolve_card_db(dm_in dm_db_st *pstDb,
                                                   dm_in const dm_json_val_t *pstR,
                                                   dm_out char *pcMappedCard, dm_in size_t uCardCap,
@@ -678,6 +633,79 @@ static const char *chat_sync__msg_resolve_card_db(dm_in dm_db_st *pstDb,
   return (DM_TRUE == *pbCardValidOut) ? pcCardUse : "{}";
 }
 
+static const char *chat_sync__msg_clamp_queued_db(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                                  dm_in int64 i64Seq, dm_in int64 i64Created,
+                                                  dm_in int64 i64Now, dm_in const char *pcOriginDev,
+                                                  dm_in const char *pcQueueState,
+                                                  dm_in const char *pcUid)
+{
+  bool_t bHasHigher = DM_FALSE;
+  bool_t bTooOld = DM_FALSE;
+  dm_stmt_st *pstQ = NULL;
+
+  if ((NULL == pcQueueState) || (0 != strcmp(pcQueueState, "QUEUED")) || (NULL == pcOriginDev) ||
+      ('\0' == pcOriginDev[0]) || (0 == strcmp(pcOriginDev, g_stBfChatMgr.acLocalDeviceID)))
+  {
+    return (NULL != pcQueueState) ? pcQueueState : "SENT";
+  }
+  bTooOld = ((i64Now - i64Created) > BF_CHAT_SYNC_QUEUED_MAX_AGE_MS) ? DM_TRUE : DM_FALSE;
+  if ((DM_FALSE == bTooOld) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "SELECT 1 FROM chat_msg WHERE conv_id=?1 AND conv_seq>?2 "
+                           "AND queue_state IN ('DISPATCHED','SENT') LIMIT 1;",
+                           &pstQ)))
+  {
+    (void)dm_db_bind_int64(pstQ, 1, i64ConvID);
+    (void)dm_db_bind_int64(pstQ, 2, i64Seq);
+    if (DM_DB_ROW == dm_db_step(pstQ))
+      bHasHigher = DM_TRUE;
+    dm_db_finalize(pstQ);
+  }
+  if ((DM_TRUE == bTooOld) || (DM_TRUE == bHasHigher))
+  {
+    bf_dfx_ctx_st stDfx;
+    memset(&stDfx, 0, sizeof(stDfx));
+    stDfx.pcOp = "SYNC_STALE_QUEUED_CLAMPED";
+    stDfx.i64ConvID = i64ConvID;
+    bf_dfx_log_emit_rl(DM_LOG_LEVEL_WARN, DM_LOG_MOD, __FILE__, __LINE__, &g_stStaleQueuedRlBkt,
+                       BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx,
+                       "uid=%s origin=%s age_ms=%lld higher_seq=%d", (NULL != pcUid) ? pcUid : "",
+                       pcOriginDev, (long long)(i64Now - i64Created),
+                       (DM_TRUE == bHasHigher) ? 1 : 0);
+    return "SENT";
+  }
+  return pcQueueState;
+}
+
+static void chat_sync__msg_post_upsert_db(dm_in dm_db_st *pstDb, dm_in int64 i64ConvID,
+                                          dm_in int64 i64ProjID, dm_in int64 i64Seq,
+                                          dm_in int64 i64Created, dm_in int64 i64Now,
+                                          dm_in const char *pcSenderType, dm_in int iMsgChanged,
+                                          dm_in bool_t bShifted)
+{
+  dm_stmt_st *pstS = NULL;
+
+  if (((iMsgChanged > 0) || (DM_TRUE == bShifted)) &&
+      (DM_OK == dm_db_prep(pstDb,
+                           "UPDATE chat_conv SET last_seq=MAX(last_seq, ?1), "
+                           "last_msg_ms=MAX(last_msg_ms, ?2) "
+                           "WHERE id=?3 AND (last_seq < ?1 OR last_msg_ms < ?2);",
+                           &pstS)))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64Seq);
+    (void)dm_db_bind_int64(pstS, 2, i64Created);
+    (void)dm_db_bind_int64(pstS, 3, i64ConvID);
+    (void)dm_db_step(pstS);
+    dm_db_finalize(pstS);
+  }
+  if ((iMsgChanged > 0) && (i64ProjID > 0) && (NULL != pcSenderType) &&
+      (0 == strcmp(pcSenderType, "human")) &&
+      ((i64Now - i64Created) < BF_CHAT_PAIR_PINGPONG_TTL_MS))
+  {
+    bf_chat__collab_on_human_activity(i64ProjID);
+  }
+}
+
 static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUid,
                                    dm_in const char *pcJson, dm_io void *pvCtx)
 {
@@ -694,6 +722,7 @@ static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
   const char *pcCardUse = NULL;
   const char *pcSenderType = NULL;
   bool_t bCardValid = DM_FALSE;
+  bool_t bShifted = DM_FALSE;
   int64 i64Now = bf_now_utc_ms();
   int64 i64Created = 0;
   int iMsgChanged = 0;
@@ -730,8 +759,13 @@ static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
                                              &i64ReplyToLocal, &bCardValid);
   pcSenderType = dm_json_str(pstR, "/sender_type", "human");
   i64Created = dm_json_int(pstR, "/created_ms", i64Now);
-  i64Seq =
-      chat_sync__msg_resolve_seq_db(pstDb, i64ConvID, pcUid, dm_json_int(pstR, "/conv_seq", 0));
+  iRc = bf_chat__sync_resolve_msg_seq_db(pstDb, i64ConvID, pcUid, dm_json_int(pstR, "/conv_seq", 0),
+                                         i64Created, &i64Seq, &bShifted);
+  if (DM_OK != iRc)
+  {
+    dm_json_doc_free(pstDoc);
+    return iRc;
+  }
   iRc = dm_db_prep(
       pstDb,
       "INSERT INTO chat_msg(msg_uid, conv_id, conv_seq, client_msg_id, sender_type, "
@@ -742,7 +776,9 @@ static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
       "ON CONFLICT(msg_uid) DO UPDATE SET conv_seq=excluded.conv_seq, "
       "body_text=excluded.body_text, "
       "card_json=CASE WHEN ?24!=0 THEN excluded.card_json ELSE chat_msg.card_json END, "
-      "attachments_json=excluded.attachments_json, queue_state=excluded.queue_state, "
+      "attachments_json=excluded.attachments_json, "
+      "queue_state=CASE WHEN chat_msg.queue_state IN ('DISPATCHED','SENT','WITHDRAWN') "
+      "AND excluded.queue_state='QUEUED' THEN chat_msg.queue_state ELSE excluded.queue_state END, "
       "fed_turn_id=excluded.fed_turn_id, status=excluded.status, "
       "thinking_text=excluded.thinking_text, thinking_ms=excluded.thinking_ms, "
       "blocks_json=excluded.blocks_json, finished_at_ms=excluded.finished_at_ms, "
@@ -761,11 +797,17 @@ static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
       "OR chat_msg.fed_turn_uid!=excluded.fed_turn_uid "
       "OR excluded.updated_ms>chat_msg.updated_ms) "
       "AND NOT (chat_msg.status IN ('done','aborted','interrupted','error') "
-      "AND excluded.status='streaming');",
+      "AND excluded.status='streaming') "
+      "AND NOT (chat_msg.queue_state IN ('DISPATCHED','SENT','WITHDRAWN') "
+      "AND excluded.queue_state='QUEUED');",
       &pstS);
   if (DM_OK == iRc)
   {
     const char *pcThink = dm_json_str(pstR, "/thinking_text", NULL);
+    const char *pcOriginDev = dm_json_str(pstR, "/origin_device_id", "");
+    const char *pcQState =
+        chat_sync__msg_clamp_queued_db(pstDb, i64ConvID, i64Seq, i64Created, i64Now, pcOriginDev,
+                                       dm_json_str(pstR, "/queue_state", "SENT"), pcUid);
     int64 i64ThinkMs = dm_json_int(pstR, "/thinking_ms", 0);
     if (NULL == pcThink)
       pcThink = dm_json_str(pstR, "/thinking", "");
@@ -779,10 +821,10 @@ static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
     (void)dm_db_bind_text(pstS, 8, dm_json_str(pstR, "/body_text", ""), -1);
     (void)dm_db_bind_text(pstS, 9, pcCardUse, -1);
     (void)dm_db_bind_text(pstS, 10, dm_json_str(pstR, "/attachments_json", "[]"), -1);
-    (void)dm_db_bind_text(pstS, 11, dm_json_str(pstR, "/queue_state", "SENT"), -1);
+    (void)dm_db_bind_text(pstS, 11, pcQState, -1);
     (void)dm_db_bind_int64(pstS, 12, dm_json_int(pstR, "/fed_turn_id", 0));
     (void)dm_db_bind_text(pstS, 13, dm_json_str(pstR, "/status", "done"), -1);
-    (void)dm_db_bind_text(pstS, 14, dm_json_str(pstR, "/origin_device_id", ""), -1);
+    (void)dm_db_bind_text(pstS, 14, pcOriginDev, -1);
     (void)dm_db_bind_int64(pstS, 15, i64Created);
     (void)dm_db_bind_int64(pstS, 16, dm_json_int(pstR, "/updated_ms", i64Created));
     (void)dm_db_bind_text(pstS, 17, (NULL != pcThink) ? pcThink : "", -1);
@@ -797,22 +839,10 @@ static int chat_sync__msg_apply_db(dm_in dm_db_st *pstDb, dm_in const char *pcUi
     dm_db_finalize(pstS);
     iMsgChanged = (DM_OK == iRc) ? dm_db_changes(pstDb) : 0;
   }
-  if ((DM_OK == iRc) && (DM_OK == dm_db_prep(pstDb,
-                                             "UPDATE chat_conv SET last_seq=MAX(last_seq, ?1), "
-                                             "last_msg_ms=MAX(last_msg_ms, ?2) WHERE id=?3;",
-                                             &pstS)))
+  if (DM_OK == iRc)
   {
-    (void)dm_db_bind_int64(pstS, 1, i64Seq);
-    (void)dm_db_bind_int64(pstS, 2, i64Created);
-    (void)dm_db_bind_int64(pstS, 3, i64ConvID);
-    (void)dm_db_step(pstS);
-    dm_db_finalize(pstS);
-  }
-  if ((DM_OK == iRc) && (iMsgChanged > 0) && (i64ProjID > 0) && (NULL != pcSenderType) &&
-      (0 == strcmp(pcSenderType, "human")) &&
-      ((i64Now - i64Created) < BF_CHAT_PAIR_PINGPONG_TTL_MS))
-  {
-    bf_chat__collab_on_human_activity(i64ProjID);
+    chat_sync__msg_post_upsert_db(pstDb, i64ConvID, i64ProjID, i64Seq, i64Created, i64Now,
+                                  pcSenderType, iMsgChanged, bShifted);
   }
   dm_json_doc_free(pstDoc);
   return iRc;
@@ -992,6 +1022,105 @@ void bf_chat__sync_register(void)
   }
 
   bf_chat__sync_register_org_mem();
+}
+
+bool_t bf_chat_sync_ref_db(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind, dm_in int iOp,
+                           dm_in int64 i64LocalID, dm_in const char *pcUid, dm_out char *pcUidOut,
+                           dm_in size_t uCap, dm_out int64 *pi64LocalIdOut)
+{
+  const char *pcTbl = NULL;
+  const char *pcSqlUid = NULL;
+  const char *pcSqlId = NULL;
+  const char *pcSqlEx = NULL;
+  dm_stmt_st *pstS = NULL;
+  bool_t bOk = DM_FALSE;
+
+  if (NULL == pstDb)
+  {
+    return DM_FALSE;
+  }
+  if (BF_SYNC_REF_CONV == eKind)
+  {
+    pcTbl = "chat_conv";
+    pcSqlUid = "SELECT conv_uid FROM chat_conv WHERE id=?1;";
+    pcSqlId = "SELECT id FROM chat_conv WHERE conv_uid=?1;";
+    pcSqlEx = "SELECT 1 FROM chat_conv WHERE id=?1 AND conv_uid!='';";
+  }
+  else if (BF_SYNC_REF_BOT == eKind)
+  {
+    pcTbl = "chat_bot";
+    pcSqlUid = "SELECT bot_uid FROM chat_bot WHERE id=?1;";
+    pcSqlId = "SELECT id FROM chat_bot WHERE bot_uid=?1;";
+    pcSqlEx = "SELECT 1 FROM chat_bot WHERE id=?1 AND bot_uid!='';";
+  }
+  else
+  {
+    return DM_FALSE;
+  }
+  if (0 == iOp)
+  {
+    if (DM_OK ==
+        dm_db_prep(pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1;", &pstS))
+    {
+      (void)dm_db_bind_text(pstS, 1, pcTbl, -1);
+      bOk = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+      dm_db_finalize(pstS);
+    }
+    return bOk;
+  }
+  if (1 == iOp)
+  {
+    if ((i64LocalID <= 0) || (NULL == pcUidOut) || (0u == uCap))
+    {
+      return DM_FALSE;
+    }
+    pcUidOut[0] = '\0';
+    if (DM_OK == dm_db_prep(pstDb, pcSqlUid, &pstS))
+    {
+      (void)dm_db_bind_int64(pstS, 1, i64LocalID);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        const char *pcU = dm_db_col_text(pstS, 0);
+        if ((NULL != pcU) && ('\0' != pcU[0]))
+        {
+          bf_str_copy(pcUidOut, uCap, pcU);
+          bOk = DM_TRUE;
+        }
+      }
+      dm_db_finalize(pstS);
+    }
+    return bOk;
+  }
+  if (2 == iOp)
+  {
+    if ((NULL == pcUid) || ('\0' == pcUid[0]) || (NULL == pi64LocalIdOut))
+    {
+      return DM_FALSE;
+    }
+    *pi64LocalIdOut = 0;
+    if (DM_OK == dm_db_prep(pstDb, pcSqlId, &pstS))
+    {
+      (void)dm_db_bind_text(pstS, 1, pcUid, -1);
+      if (DM_DB_ROW == dm_db_step(pstS))
+      {
+        int64 i64Id = dm_db_col_int64(pstS, 0);
+        if (i64Id > 0)
+        {
+          *pi64LocalIdOut = i64Id;
+          bOk = DM_TRUE;
+        }
+      }
+      dm_db_finalize(pstS);
+    }
+    return bOk;
+  }
+  if ((3 == iOp) && (i64LocalID > 0) && (DM_OK == dm_db_prep(pstDb, pcSqlEx, &pstS)))
+  {
+    (void)dm_db_bind_int64(pstS, 1, i64LocalID);
+    bOk = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+    dm_db_finalize(pstS);
+  }
+  return bOk;
 }
 
 void bf_chat__sync_fallback_notify(dm_in const char *pcEntityType, dm_in const char *pcUid,

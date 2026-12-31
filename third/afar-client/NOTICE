@@ -1,0 +1,26 @@
+BotFlow Shared Mobile Afar Client Core (third/afar-client)
+==========================================================
+
+This directory combines:
+
+1. Afar_C Direct Protocol & iPad Touch/Layout Core (Apache-2.0)
+   - Upstream repository: Afar_C (commit 348fc572abe87b625d5329964a2d9a81242319c3, v0.6.4)
+   - Files:
+     * include/af_direct_proto.h, src/af_direct_proto.c
+     * include/af_vid_udp.h, src/af_vid_udp.c
+     * include/af_aud_udp.h, src/af_aud_udp.c
+     * include/af_ipad_touch.h, src/af_ipad_touch.c
+     * include/af_ipad_layout.h, src/af_ipad_layout.c
+   - License: Apache License, Version 2.0 (see LICENSE in this directory)
+
+2. BotFlow Mobile Core C11 Transport/Session Runner (Apache-2.0)
+   - Files:
+     * include/af_mob_client.h
+     * src/af_mob_internal.h, src/af_mob_crypto.c, src/af_mob_session.c,
+       src/af_mob_vid_rx.c, src/af_mob_in_tx.c, src/af_mob_aud.c
+   - License: Apache License, Version 2.0
+
+3. Monocypher Cryptographic Primitives (CC0-1.0 OR BSD-2-Clause)
+   - Source: ../../public/ext/third_party/monocypher/monocypher.{h,c}
+   - Copyright (c) 2017-2023 Loup Vaillant
+   - Dual-licensed under CC0 1.0 Universal (Public Domain) and 2-Clause BSD.

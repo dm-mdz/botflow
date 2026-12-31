@@ -1,4 +1,4 @@
-name: Release
+name: Release Draft
 
 on:
   push:
@@ -19,9 +19,6 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  ELECTRON_VERSION: '33.4.11'
-
 jobs:
   preflight:
     name: Preflight & Version Lock
@@ -35,6 +32,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Build Shared UI dist for BF-ARCH-31 gate
+        run: |
+          PNPM_VER="$(pnpm --version 2>/dev/null || true)"
+          if [[ "${PNPM_VER}" != 10.* ]]; then
+            corepack enable && corepack prepare pnpm@10 --activate || true
+            hash -r
+            PNPM_VER="$(pnpm --version 2>/dev/null || true)"
+          fi
+          if [[ "${PNPM_VER}" != 10.* ]]; then
+            npm install -g pnpm@10 --force
+            hash -r
+          fi
+          pnpm install --frozen-lockfile
+          pnpm --filter @botflow/ui run build
 
       - name: Run schema, architecture, OSS export & redline gates
         run: |
@@ -66,13 +78,14 @@ jobs:
           else
             TAG="v${CMAKE_VER}"
           fi
-          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "ERROR: invalid release tag '${TAG}' (expected vX.Y.Z)" >&2
+          if [[ ! "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "ERROR: invalid release tag '${TAG}' (expected vX.Y.Z or vX.Y.Z-rc.N)" >&2
             exit 1
           fi
           TAG_VER="${TAG#v}"
-          if [ "${TAG_VER}" != "${CMAKE_VER}" ]; then
-            echo "ERROR: tag version '${TAG_VER}' does not match CMakeLists.txt VERSION '${CMAKE_VER}'" >&2
+          TAG_BASE_VER="${TAG_VER%%-*}"
+          if [ "${TAG_BASE_VER}" != "${CMAKE_VER}" ]; then
+            echo "ERROR: tag base version '${TAG_BASE_VER}' does not match CMakeLists.txt VERSION '${CMAKE_VER}'" >&2
             exit 1
           fi
           echo "Verified release tag=${TAG} version=${CMAKE_VER}"
@@ -80,44 +93,21 @@ jobs:
           echo "version=${CMAKE_VER}" >> "${GITHUB_OUTPUT}"
 
   package-linux:
-    name: Package Linux Desktop AppImage & Headless Core (x64)
+    name: Package Linux Headless Core (x64 tar.gz)
     needs: preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install Linux build & AppImage dependencies
+      - name: Install Linux build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build pkg-config python3 \
-            squashfs-tools file desktop-file-utils curl unzip zsync
-          sudo apt-get install -y --no-install-recommends libfuse2t64 \
-            || sudo apt-get install -y --no-install-recommends libfuse2 \
-            || true
-
-      - name: Enable pnpm v10
-        run: |
-          PNPM_VER="$(pnpm --version 2>/dev/null || true)"
-          if [[ "${PNPM_VER}" != 10.* ]]; then
-            corepack enable && corepack prepare pnpm@10 --activate || true
-            hash -r
-            PNPM_VER="$(pnpm --version 2>/dev/null || true)"
-          fi
-          if [[ "${PNPM_VER}" != 10.* ]]; then
-            npm install -g pnpm@10 --force
-            hash -r
-            PNPM_VER="$(pnpm --version 2>/dev/null || true)"
-          fi
-          echo "Active pnpm: ${PNPM_VER} ($(command -v pnpm || true))"
-          if [[ "${PNPM_VER}" != 10.* ]]; then
-            echo "ERROR: expected pnpm 10.*, got '${PNPM_VER}'" >&2
-            exit 1
-          fi
+            build-essential cmake ninja-build pkg-config python3
 
       - name: Build C11 Core & CLI (Release)
         run: |
@@ -125,93 +115,39 @@ jobs:
           cmake --build build-linux-release --target botflow-core botflow-cli -j
           ./build-linux-release/botflow-cli --help
 
-      - name: Download & verify Electron Linux x64 runtime
-        run: |
-          mkdir -p /tmp/electron-dl
-          BASE_URL="https://github.com/electron/electron/releases/download/v${ELECTRON_VERSION}"
-          ZIP_NAME="electron-v${ELECTRON_VERSION}-linux-x64.zip"
-          curl -fsSL --retry 3 -o /tmp/electron-dl/SHASUMS256.txt "${BASE_URL}/SHASUMS256.txt"
-          curl -fsSL --retry 3 -o "/tmp/electron-dl/${ZIP_NAME}" "${BASE_URL}/${ZIP_NAME}"
-          python3 - "/tmp/electron-dl/SHASUMS256.txt" "/tmp/electron-dl/${ZIP_NAME}" "${ZIP_NAME}" <<'PY'
-          import hashlib, sys
-          from pathlib import Path
-          sums_path, zip_path, target = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
-          expected = None
-          for line in sums_path.read_text(encoding="utf-8").splitlines():
-              parts = line.strip().split()
-              if len(parts) == 2 and parts[1].lstrip("*") == target:
-                  expected = parts[0].lower()
-                  break
-          if not expected:
-              raise SystemExit(f"ERROR: {target} not found in SHASUMS256.txt")
-          actual = hashlib.sha256(zip_path.read_bytes()).hexdigest().lower()
-          if actual != expected:
-              raise SystemExit(f"ERROR: SHA-256 mismatch for {target}: got {actual}, expected {expected}")
-          print(f"Verified {target}: {actual}")
-          PY
-
-      - name: Install appimagetool (FUSE-free extraction)
-        run: |
-          curl -fsSL --retry 3 -o /tmp/appimagetool.AppImage \
-            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-          chmod +x /tmp/appimagetool.AppImage
-          rm -rf /tmp/appimagetool-extracted
-          mkdir -p /tmp/appimagetool-extracted
-          (cd /tmp/appimagetool-extracted && /tmp/appimagetool.AppImage --appimage-extract >/dev/null)
-          sudo tee /usr/local/bin/appimagetool >/dev/null <<'EOF'
-          #!/usr/bin/env bash
-          exec /tmp/appimagetool-extracted/squashfs-root/AppRun --no-appstream "$@"
-          EOF
-          sudo chmod +x /usr/local/bin/appimagetool
-          appimagetool --version
-
-      - name: Package Linux AppImage & headless tarball + SHA-256 checksums
+      - name: Build headless tarball & SHA-256 checksum
         env:
           VER: ${{ needs.preflight.outputs.version }}
           BOTFLOW_BASELINE_REF: HEAD
-          APPIMAGE_EXTRACT_AND_RUN: '1'
         run: |
-          set -o pipefail
           export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           echo "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}"
-          if ! ./packaging/linux/build_linux.sh \
+          ./packaging/linux/build_linux.sh \
+            --headless-only \
             --version "${VER}" \
             --core-build-dir build-linux-release \
-            --electron-dist "/tmp/electron-dl/electron-v${ELECTRON_VERSION}-linux-x64.zip" \
-            --out-dir dist-linux 2>&1 | tee /tmp/linux-pkg.log; then
-            TAIL_MSG="$(tail -n 25 /tmp/linux-pkg.log | tr '\n' ' ' | sed 's/  */ /g')"
-            echo "::error title=Linux packaging failed::${TAIL_MSG}"
-            exit 1
-          fi
+            --out-dir dist-linux
           TAR_NAME="botflow-core-${VER}-linux-x64.tar.gz"
-          APPIMAGE_NAME="BotFlow-${VER}-x86_64.AppImage"
           test -f "dist-linux/${TAR_NAME}"
-          test -f "dist-linux/${APPIMAGE_NAME}"
           rm -rf dist-linux/headless-staging dist-linux/BotFlow.AppDir
-          (
-            cd dist-linux
-            sha256sum "${TAR_NAME}" > "${TAR_NAME}.sha256"
-            sha256sum "${APPIMAGE_NAME}" > "${APPIMAGE_NAME}.sha256"
-          )
-          cat "dist-linux/${TAR_NAME}.sha256" "dist-linux/${APPIMAGE_NAME}.sha256"
+          (cd dist-linux && sha256sum "${TAR_NAME}" > "${TAR_NAME}.sha256")
+          cat "dist-linux/${TAR_NAME}.sha256"
 
-      - name: Upload Linux release artifacts
+      - name: Upload Linux headless artifact
         uses: actions/upload-artifact@v4
         with:
-          name: linux-release
+          name: linux-headless
           path: |
             dist-linux/botflow-core-*-linux-x64.tar.gz
             dist-linux/botflow-core-*-linux-x64.tar.gz.sha256
-            dist-linux/BotFlow-*-x86_64.AppImage
-            dist-linux/BotFlow-*-x86_64.AppImage.sha256
           retention-days: 7
           if-no-files-found: error
 
   package-windows:
-    name: Package Windows Desktop Setup & Core (x64)
+    name: Package Windows Core (x64 zip)
     needs: preflight
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
     defaults:
       run:
         shell: pwsh
@@ -227,7 +163,7 @@ jobs:
           cmake -S . -B build-win-release -DCMAKE_BUILD_TYPE=Release -DBF_BUILD_TESTS=OFF
           cmake --build build-win-release --config Release --target botflow-core botflow-cli --parallel
 
-      - name: Assemble deterministic-metadata Windows core archive & SHA-256
+      - name: Assemble deterministic-metadata Windows archive & SHA-256 checksum
         env:
           VER: ${{ needs.preflight.outputs.version }}
           GIT_SHA: ${{ github.sha }}
@@ -302,235 +238,21 @@ jobs:
           '@
           $packScript | python - $coreExe $cliExe $env:VER $env:GIT_SHA
 
-      - name: Enable pnpm v10, install @electron/asar & Desktop dependencies
-        run: |
-          $pnpmVer = ""
-          try { $pnpmVer = (& pnpm --version 2>$null).Trim() } catch {}
-          if ($pnpmVer -notlike "10.*") {
-            try {
-              & corepack enable
-              & corepack prepare pnpm@10 --activate
-              $pnpmVer = (& pnpm --version 2>$null).Trim()
-            } catch {}
-          }
-          if ($pnpmVer -notlike "10.*") {
-            & npm install -g pnpm@10 --force
-            $pnpmVer = (& pnpm --version 2>$null).Trim()
-          }
-          Write-Host "Active pnpm: $pnpmVer"
-          if ($pnpmVer -notlike "10.*") {
-            throw "Expected pnpm 10.*, got '$pnpmVer'"
-          }
-          & npm install -g @electron/asar
-          if ($LASTEXITCODE -ne 0) { throw "Failed to install @electron/asar" }
-
-          Push-Location clients\desktop\shell
-          try {
-            & pnpm install --frozen-lockfile
-            if ($LASTEXITCODE -ne 0) { throw "pnpm install failed in clients/desktop/shell" }
-          } finally { Pop-Location }
-
-          Push-Location clients\desktop\ui
-          try {
-            & pnpm install --frozen-lockfile
-            if ($LASTEXITCODE -ne 0) { throw "pnpm install failed in clients/desktop/ui" }
-          } finally { Pop-Location }
-
-      - name: Download & verify Electron Windows x64 runtime
-        run: |
-          $ver = $env:ELECTRON_VERSION
-          $baseUrl = "https://github.com/electron/electron/releases/download/v$ver"
-          $zipName = "electron-v$ver-win32-x64.zip"
-          $dlDir = Join-Path (Get-Location).Path "_electron_dl"
-          $distDir = Join-Path (Get-Location).Path "electron-dist-win"
-          New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
-          if (Test-Path $distDir) { Remove-Item -Recurse -Force $distDir }
-          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-
-          & curl.exe -fsSL --retry 3 -o (Join-Path $dlDir "SHASUMS256.txt") "$baseUrl/SHASUMS256.txt"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download Electron SHASUMS256.txt" }
-          & curl.exe -fsSL --retry 3 -o (Join-Path $dlDir $zipName) "$baseUrl/$zipName"
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download $zipName" }
-
-          $verifyScript = @'
-          import hashlib, sys, zipfile
-          from pathlib import Path
-          sums_path, zip_path, target, out_dir = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
-          expected = None
-          for line in sums_path.read_text(encoding="utf-8").splitlines():
-              parts = line.strip().split()
-              if len(parts) == 2 and parts[1].lstrip("*") == target:
-                  expected = parts[0].lower()
-                  break
-          if not expected:
-              raise SystemExit(f"ERROR: {target} not found in SHASUMS256.txt")
-          actual = hashlib.sha256(zip_path.read_bytes()).hexdigest().lower()
-          if actual != expected:
-              raise SystemExit(f"ERROR: SHA-256 mismatch for {target}: got {actual}, expected {expected}")
-          print(f"Verified {target}: {actual}")
-          with zipfile.ZipFile(zip_path, "r") as zf:
-              zf.extractall(out_dir)
-          '@
-          $verifyScript | python - (Join-Path $dlDir "SHASUMS256.txt") (Join-Path $dlDir $zipName) $zipName $distDir
-          if ($LASTEXITCODE -ne 0) { throw "Electron Windows archive verification/extraction failed" }
-          if (-not (Test-Path (Join-Path $distDir "electron.exe"))) {
-            throw "electron.exe not found after extraction"
-          }
-
-      - name: Ensure NSIS & 7-Zip are available
-        run: |
-          $nsis = @(
-            (Get-Command makensis.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }),
-            'C:\Program Files (x86)\NSIS\makensis.exe',
-            'C:\Program Files\NSIS\makensis.exe'
-          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if (-not $nsis) {
-            & choco install nsis -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw "Failed to install NSIS" }
-          }
-          $sz = @(
-            (Get-Command 7z -ErrorAction SilentlyContinue | ForEach-Object { $_.Source }),
-            'C:\Program Files\7-Zip\7z.exe',
-            'C:\Program Files (x86)\7-Zip\7z.exe'
-          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if (-not $sz) {
-            & choco install 7zip -y --no-progress
-            if ($LASTEXITCODE -ne 0) { throw "Failed to install 7-Zip" }
-          }
-
-      - name: Build & verify Windows Desktop NSIS installer via build_win.ps1 (PowerShell 5.1)
-        shell: powershell
-        env:
-          VER: ${{ needs.preflight.outputs.version }}
-          BOTFLOW_BASELINE_REF: HEAD
-        run: |
-          $ErrorActionPreference = "Stop"
-          & ".\packaging\win\build_win.ps1" `
-            -Version $env:VER `
-            -SkipCoreBuild `
-            -CoreBuildDir "build-win-release" `
-            -ElectronDistDir "electron-dist-win" `
-            -StagingDir "dist-win-staging" `
-            -OutDir "dist-win"
-          if ($LASTEXITCODE -ne 0) {
-            throw "packaging/win/build_win.ps1 failed with exit code $LASTEXITCODE"
-          }
-          $setupName = "BotFlow-Setup-$($env:VER)-x64.exe"
-          $setupPath = Join-Path "dist-win" $setupName
-          if (-not (Test-Path -LiteralPath $setupPath)) {
-            throw "Missing built Windows installer: $setupPath"
-          }
-          $shaScript = @'
-          import hashlib, sys
-          from pathlib import Path
-          p = Path(sys.argv[1])
-          sha = hashlib.sha256(p.read_bytes()).hexdigest().lower()
-          out = p.with_name(p.name + ".sha256")
-          out.write_text(f"{sha}  {p.name}\n", encoding="utf-8", newline="\n")
-          print(f"{sha}  {p.name}")
-          '@
-          $shaScript | python - $setupPath
-          if ($LASTEXITCODE -ne 0) {
-            throw "Failed to generate SHA-256 for $setupName"
-          }
-
-      - name: Upload Windows release artifacts
+      - name: Upload Windows core artifact
         uses: actions/upload-artifact@v4
         with:
-          name: windows-release
+          name: windows-core
           path: |
             dist-win/botflow-core-*-win-x64.zip
             dist-win/botflow-core-*-win-x64.zip.sha256
-            dist-win/BotFlow-Setup-*-x64.exe
-            dist-win/BotFlow-Setup-*-x64.exe.sha256
           retention-days: 7
           if-no-files-found: error
 
-  package-android:
-    name: Package Android Portable APK (arm64-v8a, Unsigned CI Build)
-    needs: preflight
+  draft-release:
+    name: Create or Update Draft Release
+    needs: [preflight, package-linux, package-windows]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-    continue-on-error: true
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          submodules: recursive
-
-      - name: Install Flutter stable SDK & Android SDK 36 / NDK 27
-        run: |
-          if [ -n "${JAVA_HOME_21_X64:-}" ] && [ -d "${JAVA_HOME_21_X64}" ]; then
-            echo "JAVA_HOME=${JAVA_HOME_21_X64}" >> "${GITHUB_ENV}"
-            echo "${JAVA_HOME_21_X64}/bin" >> "${GITHUB_PATH}"
-          elif [ -n "${JAVA_HOME_17_X64:-}" ] && [ -d "${JAVA_HOME_17_X64}" ]; then
-            echo "JAVA_HOME=${JAVA_HOME_17_X64}" >> "${GITHUB_ENV}"
-            echo "${JAVA_HOME_17_X64}/bin" >> "${GITHUB_PATH}"
-          fi
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMGR="${SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
-          test -x "${SDKMGR}"
-          yes | "${SDKMGR}" --licenses >/dev/null || true
-          "${SDKMGR}" "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
-          echo "${SDK_ROOT}/build-tools/36.0.0" >> "${GITHUB_PATH}"
-
-          python3 - <<'PY'
-          import hashlib, json, urllib.request
-          from pathlib import Path
-
-          meta_url = "https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json"
-          with urllib.request.urlopen(meta_url, timeout=60) as resp:
-              data = json.loads(resp.read().decode("utf-8"))
-          base_url = data["base_url"].rstrip("/")
-          stable_hash = data["current_release"]["stable"]
-          rel = next(r for r in data["releases"] if r["hash"] == stable_hash)
-          archive_url = f"{base_url}/{rel['archive']}"
-          expected_sha = rel["sha256"].lower()
-          dst = Path("/tmp/flutter_sdk.tar.xz")
-          print(f"Downloading Flutter {rel['version']} from {archive_url}...")
-          urllib.request.urlretrieve(archive_url, dst)
-          actual_sha = hashlib.sha256(dst.read_bytes()).hexdigest().lower()
-          if actual_sha != expected_sha:
-              raise SystemExit(f"Flutter archive SHA-256 mismatch: {actual_sha} != {expected_sha}")
-          print(f"Verified Flutter {rel['version']} SHA-256: {actual_sha}")
-          PY
-          rm -rf /tmp/flutter-sdk
-          mkdir -p /tmp/flutter-sdk
-          tar -xf /tmp/flutter_sdk.tar.xz -C /tmp/flutter-sdk
-          echo "/tmp/flutter-sdk/flutter/bin" >> "${GITHUB_PATH}"
-
-      - name: Build & verify Android APK via build_android.sh (zero private keys)
-        env:
-          VER: ${{ needs.preflight.outputs.version }}
-          BOTFLOW_BASELINE_REF: HEAD
-        run: |
-          flutter --version
-          flutter config --no-analytics
-          ./packaging/android/build_android.sh \
-            --version "${VER}" \
-            --out-dir dist-android
-          APK_NAME="BotFlow-${VER}-android.apk"
-          test -f "dist-android/${APK_NAME}"
-          rm -rf dist-android/staging
-          (cd dist-android && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
-          cat "dist-android/${APK_NAME}.sha256"
-
-      - name: Upload Android APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: android-apk
-          path: |
-            dist-android/BotFlow-*-android.apk
-            dist-android/BotFlow-*-android.apk.sha256
-          retention-days: 7
-          if-no-files-found: error
-
-  publish-release:
-    name: Publish Public GitHub Release
-    needs: [preflight, package-linux, package-windows, package-android]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: write
     steps:
@@ -547,63 +269,48 @@ jobs:
           ls -la dist-all
           (
             cd dist-all
-            REQUIRED_SHAS=(
-              "BotFlow-Setup-${VER}-x64.exe.sha256"
-              "botflow-core-${VER}-win-x64.zip.sha256"
-              "BotFlow-${VER}-x86_64.AppImage.sha256"
-              "botflow-core-${VER}-linux-x64.tar.gz.sha256"
-            )
-            ALL_SHAS=("${REQUIRED_SHAS[@]}")
-            if [ -f "BotFlow-${VER}-android.apk.sha256" ]; then
-              ALL_SHAS+=("BotFlow-${VER}-android.apk.sha256")
-            fi
-            for sf in "${ALL_SHAS[@]}"; do
-              test -f "${sf}"
-              sha256sum -c "${sf}"
-            done
-            cat "${ALL_SHAS[@]}" | sort -k2 > SHA256SUMS.txt
+            sha256sum -c "botflow-core-${VER}-linux-x64.tar.gz.sha256"
+            sha256sum -c "botflow-core-${VER}-win-x64.zip.sha256"
+            cat "botflow-core-${VER}-linux-x64.tar.gz.sha256" \
+                "botflow-core-${VER}-win-x64.zip.sha256" | sort -k2 > SHA256SUMS.txt
             sha256sum -c SHA256SUMS.txt
           )
           cat dist-all/SHA256SUMS.txt
 
-      - name: Generate Public Release notes
+      - name: Generate Draft Release notes
         env:
           TAG: ${{ needs.preflight.outputs.tag }}
           VER: ${{ needs.preflight.outputs.version }}
         run: |
           SUMS="$(cat dist-all/SHA256SUMS.txt)"
-          ANDROID_LINE="- **Android Portable APK (arm64-v8a)**: built locally or via optional CI job when included."
-          if [ -f "dist-all/BotFlow-${VER}-android.apk" ]; then
-            ANDROID_LINE="- **Android Portable APK (arm64-v8a, unsigned CI build)**: \`BotFlow-${VER}-android.apk\` (and \`.sha256\`) — built with zero private keys in GitHub Actions."
-          fi
           cat > release_notes.md <<EOF
-          ## BotFlow ${TAG}
+          ## BotFlow ${TAG} (Draft Release)
 
-          BotFlow ${TAG} open-source stable release (Apache-2.0) / BotFlow ${TAG} 开源稳定版发布。
+          > This draft release was assembled automatically by zero-certificate GitHub Actions CI without any signing keys, private certificates, or custom tokens.
 
-          ### Automatically Built CI Assets / GitHub Actions 自动构建产物
-          - **Windows Desktop Installer (x64 NSIS)**: \`BotFlow-Setup-${VER}-x64.exe\` (and \`.sha256\`)
-          - **Windows Headless Core & CLI (x64, deterministic archive metadata)**: \`botflow-core-${VER}-win-x64.zip\` (and \`.sha256\`)
-          - **Linux Desktop AppImage (x86_64)**: \`BotFlow-${VER}-x86_64.AppImage\` (and \`.sha256\`)
+          ### Automatically Built CI Assets
           - **Linux Headless Core & CLI (x64, deterministic archive metadata via \`SOURCE_DATE_EPOCH\`)**: \`botflow-core-${VER}-linux-x64.tar.gz\` (and \`.sha256\`)
-          ${ANDROID_LINE}
+          - **Windows Core & CLI (x64, deterministic archive metadata)**: \`botflow-core-${VER}-win-x64.zip\` (and \`.sha256\`)
           - **Merged Checksums**: \`SHA256SUMS.txt\`
 
-          ### macOS Apple Silicon (arm64) Desktop Release
-          - **macOS Desktop (\`BotFlow-${VER}-*-mac-arm64.dmg\` / \`.zip\`)**: Built and Developer ID signed locally on macOS (zero Apple certificates or private keys stored in GitHub Actions) and attached separately to this release.
-          - **macOS 桌面端**：在本地 macOS 环境构建并完成 Developer ID 签名（GitHub 仓库与 Actions 中零苹果证书/私钥），单独上传附加至本 Release。
-
           ### Code Signing Notice (SignPath Foundation)
-          - Windows artifacts produced by this zero-certificate GitHub Actions workflow are prepared for free open-source Windows Authenticode code signing through [SignPath Foundation](https://signpath.org/) (powered by [SignPath.io](https://signpath.io/)) once enrolled.
-          - All CI archives include \`SHA256SUMS.txt\` integrity manifests and can be rebuilt from source at \`https://github.com/dm-mdz/botflow\`.
+          - Windows artifacts produced by this GitHub Actions workflow are prepared for free open-source Windows Authenticode code signing through [SignPath Foundation](https://signpath.org/) (powered by [SignPath.io](https://signpath.io/)) once enrolled.
+          - All CI archives include deterministic packaging metadata and \`SHA256SUMS.txt\` integrity manifests, and can be rebuilt from source at \`https://github.com/dm-mdz/botflow\`.
 
           ### Checksums (CI Assets)
           \`\`\`text
           ${SUMS}
           \`\`\`
+
+          ### Maintainer Pre-Publish Checklist
+          - [ ] Build, sign, and notarize the macOS Desktop release (\`BotFlow-${VER}-*-mac-arm64.dmg\` / \`.zip\`) locally and attach it to this draft.
+          - [ ] Build the full Windows Desktop installer (and submit CI-built Windows artifacts to SignPath Foundation once enrolled) and attach verified assets.
+          - [ ] Build the Linux Desktop AppImage (\`BotFlow-${VER}-x86_64.AppImage\`) and Portable client artifacts (Android APK / iOS IPA) locally if included in this release.
+          - [ ] Update and upload the final merged \`SHA256SUMS.txt\` covering every published release asset.
+          - [ ] Review release notes and manually publish this draft release.
           EOF
 
-      - name: Create or update Public GitHub Release
+      - name: Create or update GitHub Draft Release (refuse published releases)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -611,33 +318,29 @@ jobs:
           VER: ${{ needs.preflight.outputs.version }}
         run: |
           ASSETS=(
-            "dist-all/BotFlow-Setup-${VER}-x64.exe"
-            "dist-all/BotFlow-Setup-${VER}-x64.exe.sha256"
-            "dist-all/botflow-core-${VER}-win-x64.zip"
-            "dist-all/botflow-core-${VER}-win-x64.zip.sha256"
-            "dist-all/BotFlow-${VER}-x86_64.AppImage"
-            "dist-all/BotFlow-${VER}-x86_64.AppImage.sha256"
             "dist-all/botflow-core-${VER}-linux-x64.tar.gz"
             "dist-all/botflow-core-${VER}-linux-x64.tar.gz.sha256"
+            "dist-all/botflow-core-${VER}-win-x64.zip"
+            "dist-all/botflow-core-${VER}-win-x64.zip.sha256"
+            "dist-all/SHA256SUMS.txt"
           )
-          if [ -f "dist-all/BotFlow-${VER}-android.apk" ] && [ -f "dist-all/BotFlow-${VER}-android.apk.sha256" ]; then
-            ASSETS+=(
-              "dist-all/BotFlow-${VER}-android.apk"
-              "dist-all/BotFlow-${VER}-android.apk.sha256"
-            )
+          PRERELEASE_ARGS=()
+          if [[ "${TAG}" == *-rc.* ]]; then
+            PRERELEASE_ARGS=(--prerelease)
           fi
-          ASSETS+=("dist-all/SHA256SUMS.txt")
-
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "Updating and publishing existing release ${TAG}..."
+          if DRAFT_FLAG="$(gh release view "${TAG}" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [ "${DRAFT_FLAG}" != "true" ]; then
+              echo "ERROR: release '${TAG}' is already published (isDraft=${DRAFT_FLAG}); refusing to modify." >&2
+              exit 1
+            fi
+            echo "Updating existing draft release ${TAG}..."
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
-            gh release edit "${TAG}" \
-              --draft=false \
-              --title "BotFlow ${TAG}" \
-              --notes-file release_notes.md
+            gh release edit "${TAG}" --draft "${PRERELEASE_ARGS[@]}" --notes-file release_notes.md
           else
-            echo "Creating public release ${TAG}..."
+            echo "Creating new draft release ${TAG}..."
             gh release create "${TAG}" "${ASSETS[@]}" \
+              --draft \
+              "${PRERELEASE_ARGS[@]}" \
               --target "${GITHUB_SHA}" \
               --title "BotFlow ${TAG}" \
               --notes-file release_notes.md

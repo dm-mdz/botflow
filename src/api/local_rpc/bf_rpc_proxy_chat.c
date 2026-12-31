@@ -12,6 +12,7 @@
 #include "bf_rpc_proxy_chat.h"
 #include "biz/chat/bf_biz_chat_uid.h"
 #include "biz/cluster/bf_biz_cluster.h"
+#include "biz/workspace/bf_biz_workspace.h"
 #include "svc/push/bf_dfx_log.h"
 #include "svc/sync/bf_svc_sync.h"
 
@@ -249,6 +250,9 @@ typedef struct bf__rpc_chat_uid_patch
   const char *pcReplyMsgUid;
   const char *pcMsgUid;
   const char *pcOriginDev;
+  int64 i64TargetTurnStartedMs;
+  bool_t bDropId;
+  bool_t bDropTargetStartedMs;
 } bf__rpc_chat_uid_patch_st;
 
 static bool_t bf__rpc_chat_key_eq(dm_in const char *pcKey, dm_in size_t uKeyLen,
@@ -261,6 +265,10 @@ static bool_t bf__rpc_chat_key_eq(dm_in const char *pcKey, dm_in size_t uKeyLen,
 static bool_t bf__rpc_chat_should_drop_key(dm_in const char *pcKey, dm_in size_t uKeyLen,
                                            dm_in const bf__rpc_chat_uid_patch_st *pstPatch)
 {
+  if ((DM_TRUE == pstPatch->bDropId) && (DM_TRUE == bf__rpc_chat_key_eq(pcKey, uKeyLen, "id")))
+  {
+    return DM_TRUE;
+  }
   if ((DM_TRUE == bf__rpc_chat_key_eq(pcKey, uKeyLen, "conv_id")) ||
       (DM_TRUE == bf__rpc_chat_key_eq(pcKey, uKeyLen, "bot_id")) ||
       (DM_TRUE == bf__rpc_chat_key_eq(pcKey, uKeyLen, "sender_bot_id")) ||
@@ -297,6 +305,11 @@ static bool_t bf__rpc_chat_should_drop_key(dm_in const char *pcKey, dm_in size_t
   }
   if ((NULL != pstPatch->pcOriginDev) && ('\0' != pstPatch->pcOriginDev[0]) &&
       (DM_TRUE == bf__rpc_chat_key_eq(pcKey, uKeyLen, "origin_device_id")))
+  {
+    return DM_TRUE;
+  }
+  if (((DM_TRUE == pstPatch->bDropTargetStartedMs) || (pstPatch->i64TargetTurnStartedMs > 0)) &&
+      (DM_TRUE == bf__rpc_chat_key_eq(pcKey, uKeyLen, "target_turn_started_ms")))
   {
     return DM_TRUE;
   }
@@ -394,6 +407,11 @@ static bool_t bf__rpc_chat_rewrite_proxy_json(dm_in const char *pcReqJson, dm_in
   if ((NULL != pstPatch->pcOriginDev) && ('\0' != pstPatch->pcOriginDev[0]))
   {
     bf__jbuf_kv_str(pstOut, bComma, "origin_device_id", pstPatch->pcOriginDev);
+    bComma = DM_TRUE;
+  }
+  if (pstPatch->i64TargetTurnStartedMs > 0)
+  {
+    bf__jbuf_kv_i64(pstOut, bComma, "target_turn_started_ms", pstPatch->i64TargetTurnStartedMs);
   }
   bf__jbuf_append(pstOut, "}");
   if ((DM_TRUE == pstOut->bOom) || (NULL == pstOut->pcBuf) || (0u == pstOut->uLen))
@@ -656,6 +674,88 @@ bool_t bf__rpc_try_proxy_chat_msg_send(dm_in uint32 u32Role, dm_in const char *p
   }
 }
 
+static bool_t bf__rpc_chat_is_canonical_turn_uid(dm_in const char *pcUid)
+{
+  const char *pcC1 = NULL;
+  const char *pcC2 = NULL;
+  const char *pcC3 = NULL;
+
+  if ((NULL == pcUid) || ('\0' == pcUid[0]))
+  {
+    return DM_FALSE;
+  }
+  pcC1 = strchr(pcUid, ':');
+  if ((NULL == pcC1) || (pcC1 == pcUid))
+  {
+    return DM_FALSE;
+  }
+  pcC2 = strchr(pcC1 + 1, ':');
+  if ((NULL == pcC2) || (pcC2 == pcC1 + 1))
+  {
+    return DM_FALSE;
+  }
+  pcC3 = strchr(pcC2 + 1, ':');
+  if ((NULL == pcC3) || (pcC3 == pcC2 + 1) || (36u != strlen(pcC3 + 1)))
+  {
+    return DM_FALSE;
+  }
+  return DM_TRUE;
+}
+
+typedef struct bf__rpc_continue_wait
+{
+  char acPrimary[BF_CLUSTER_DEV_ID_CAP];
+  char acConvUid[BF_CHAT_UID_CAP];
+  char acBotUid[BF_CHAT_UID_CAP];
+  char acOriginDev[BF_CLUSTER_DEV_ID_CAP];
+  char *pcReqJson;
+  size_t uReqLen;
+  bf_api_rpc_done_cb pfDone;
+  void *pvUser;
+} bf__rpc_continue_wait_st;
+
+static void bf__rpc_chat_on_continue_ts_done(dm_in int iRc, dm_in int64 i64StartedMs,
+                                             dm_in const char *pcUnused, dm_io void *pvUser)
+{
+  bf__rpc_continue_wait_st *pstW = (bf__rpc_continue_wait_st *)pvUser;
+  bf__rpc_chat_uid_patch_st stPatch;
+  bf_jbuf_st stFwd;
+  int iFwdRc = DM_OK;
+
+  (void)pcUnused;
+  if (NULL == pstW)
+  {
+    return;
+  }
+  memset(&stPatch, 0, sizeof(stPatch));
+  stPatch.pcConvUid = pstW->acConvUid;
+  stPatch.pcBotUid = pstW->acBotUid;
+  stPatch.pcOriginDev = ('\0' != pstW->acOriginDev[0]) ? pstW->acOriginDev : NULL;
+  stPatch.bDropTargetStartedMs = DM_TRUE;
+  if ((DM_OK == iRc) && (i64StartedMs > 0))
+  {
+    stPatch.i64TargetTurnStartedMs = i64StartedMs;
+  }
+  memset(&stFwd, 0, sizeof(stFwd));
+  if (DM_FALSE == bf__rpc_chat_rewrite_proxy_json(pstW->pcReqJson, pstW->uReqLen, &stPatch, &stFwd))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, DM_INVALID, "invalid json");
+  }
+  else
+  {
+    if (DM_FALSE == bf__rpc_chat_forward_to_primary(BF_RPC_CHAT_MSG_CONTINUE, pstW->acPrimary,
+                                                    stFwd.pcBuf, stFwd.uLen, pstW->pfDone,
+                                                    pstW->pvUser, &iFwdRc))
+    {
+      bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, BF_CLUSTER_E_STALE_EPOCH,
+                       "cluster role changed during chat forward; retry");
+    }
+    bf__jbuf_fini(&stFwd);
+  }
+  dm_free_tag(pstW->pcReqJson);
+  dm_free_tag(pstW);
+}
+
 bool_t bf__rpc_try_proxy_chat_continue(dm_in uint32 u32Role, dm_in const char *pcReqJson,
                                        dm_in size_t uReqLen, dm_in const dm_json_val_t *pstRoot,
                                        dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
@@ -668,8 +768,11 @@ bool_t bf__rpc_try_proxy_chat_continue(dm_in uint32 u32Role, dm_in const char *p
   const char *pcReqConvUid = NULL;
   const char *pcReqBotUid = NULL;
   const char *pcReqOriginDev = NULL;
+  const char *pcTargetTurnUid = NULL;
+  const char *pcEffOriginDev = NULL;
   int64 i64ConvID = 0;
   int64 i64BotID = 0;
+  int64 i64LookupCid = 0;
   bf__rpc_chat_uid_patch_st stPatch;
   bf_jbuf_st stFwd;
 
@@ -683,6 +786,7 @@ bool_t bf__rpc_try_proxy_chat_continue(dm_in uint32 u32Role, dm_in const char *p
   pcReqConvUid = dm_json_str(pstRoot, "/conv_uid", "");
   pcReqBotUid = dm_json_str(pstRoot, "/bot_uid", "");
   pcReqOriginDev = dm_json_str(pstRoot, "/origin_device_id", "");
+  pcTargetTurnUid = dm_json_str(pstRoot, "/target_turn_uid", "");
   i64ConvID = dm_json_int(pstRoot, "/conv_id", 0);
   i64BotID = dm_json_int(pstRoot, "/bot_id", 0);
   bf_str_copy(acConvUid, sizeof(acConvUid), pcReqConvUid);
@@ -701,11 +805,46 @@ bool_t bf__rpc_try_proxy_chat_continue(dm_in uint32 u32Role, dm_in const char *p
     *piRcOut = DM_NOT_FOUND;
     return DM_TRUE;
   }
+  pcEffOriginDev =
+      ('\0' != pcReqOriginDev[0]) ? pcReqOriginDev : (('\0' != acLocal[0]) ? acLocal : NULL);
+  i64LookupCid = (i64ConvID > 0) ? i64ConvID : bf_chat_conv_find_id_by_uid_cached(acConvUid);
+  if ((DM_TRUE == bf__rpc_chat_is_canonical_turn_uid(pcTargetTurnUid)) && (i64LookupCid > 0))
+  {
+    bf__rpc_continue_wait_st *pstW =
+        (bf__rpc_continue_wait_st *)dm_calloc_tag(1u, sizeof(*pstW), BF_RPC_MEM_TAG);
+    if (NULL != pstW)
+    {
+      pstW->pcReqJson = (char *)dm_malloc_tag(uReqLen + 1u, BF_RPC_MEM_TAG);
+      if (NULL != pstW->pcReqJson)
+      {
+        memcpy(pstW->pcReqJson, pcReqJson, uReqLen);
+        pstW->pcReqJson[uReqLen] = '\0';
+        pstW->uReqLen = uReqLen;
+        bf_str_copy(pstW->acPrimary, sizeof(pstW->acPrimary), acPrimary);
+        bf_str_copy(pstW->acConvUid, sizeof(pstW->acConvUid), acConvUid);
+        bf_str_copy(pstW->acBotUid, sizeof(pstW->acBotUid), acBotUid);
+        if (NULL != pcEffOriginDev)
+        {
+          bf_str_copy(pstW->acOriginDev, sizeof(pstW->acOriginDev), pcEffOriginDev);
+        }
+        pstW->pfDone = pfDone;
+        pstW->pvUser = pvUser;
+        if (DM_OK == bf_chat_turn_get_started_ms_async(i64LookupCid, pcTargetTurnUid,
+                                                       bf__rpc_chat_on_continue_ts_done, pstW))
+        {
+          *piRcOut = DM_OK;
+          return DM_TRUE;
+        }
+        dm_free_tag(pstW->pcReqJson);
+      }
+      dm_free_tag(pstW);
+    }
+  }
   memset(&stPatch, 0, sizeof(stPatch));
   stPatch.pcConvUid = acConvUid;
   stPatch.pcBotUid = acBotUid;
-  stPatch.pcOriginDev =
-      ('\0' != pcReqOriginDev[0]) ? pcReqOriginDev : (('\0' != acLocal[0]) ? acLocal : NULL);
+  stPatch.pcOriginDev = pcEffOriginDev;
+  stPatch.bDropTargetStartedMs = DM_TRUE;
   memset(&stFwd, 0, sizeof(stFwd));
   if (DM_FALSE == bf__rpc_chat_rewrite_proxy_json(pcReqJson, uReqLen, &stPatch, &stFwd))
   {
@@ -989,6 +1128,254 @@ int bf__rpc_proxy_chat_resolve_continue(dm_in uint32 u32Role, dm_in const dm_jso
   *pi64ConvOut = i64Cid;
   *pi64BotOut = i64Bid;
   return DM_OK;
+}
+
+typedef struct bf__rpc_bot_write_wait
+{
+  char acPrimary[BF_CLUSTER_DEV_ID_CAP];
+  uint32 u32LinkID;
+  char *pcReqJson;
+  size_t uReqLen;
+  bf_api_rpc_done_cb pfDone;
+  void *pvUser;
+} bf__rpc_bot_write_wait_st;
+
+static void bf__rpc_chat_on_bot_write_uid_done(dm_in int iRc, dm_in const char *pcUid,
+                                               dm_io void *pvUser)
+{
+  bf__rpc_bot_write_wait_st *pstW = (bf__rpc_bot_write_wait_st *)pvUser;
+  bf__rpc_chat_uid_patch_st stPatch;
+  bf_jbuf_st stFwd;
+  int iFwdRc = DM_OK;
+  if (NULL == pstW)
+    return;
+  if ((DM_OK != iRc) || (NULL == pcUid) || ('\0' == pcUid[0]))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, DM_NOT_FOUND, "bot_uid not found");
+    dm_free_tag(pstW->pcReqJson);
+    dm_free_tag(pstW);
+    return;
+  }
+  memset(&stPatch, 0, sizeof(stPatch));
+  stPatch.pcBotUid = pcUid;
+  stPatch.bDropId = DM_TRUE;
+  memset(&stFwd, 0, sizeof(stFwd));
+  if (DM_FALSE == bf__rpc_chat_rewrite_proxy_json(pstW->pcReqJson, pstW->uReqLen, &stPatch, &stFwd))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, DM_INVALID, "invalid json");
+  }
+  else
+  {
+    (void)bf__rpc_chat_forward_to_primary(pstW->u32LinkID, pstW->acPrimary, stFwd.pcBuf, stFwd.uLen,
+                                          pstW->pfDone, pstW->pvUser, &iFwdRc);
+    bf__jbuf_fini(&stFwd);
+  }
+  dm_free_tag(pstW->pcReqJson);
+  dm_free_tag(pstW);
+}
+
+bool_t bf__rpc_try_proxy_chat_bot_write(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                        dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                        dm_in const dm_json_val_t *pstRoot,
+                                        dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                        dm_out int *piRcOut);
+
+bool_t bf__rpc_try_proxy_chat_bot_write(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                        dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                        dm_in const dm_json_val_t *pstRoot,
+                                        dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                        dm_out int *piRcOut)
+{
+  char acPrimary[BF_CLUSTER_DEV_ID_CAP] = "";
+  char acLocal[BF_CLUSTER_DEV_ID_CAP] = "";
+  char acBotUid[BF_CHAT_UID_CAP] = "";
+  const char *pcReqBotUid = NULL;
+  int64 i64BotID = 0;
+  bf__rpc_chat_uid_patch_st stPatch;
+  bf_jbuf_st stFwd;
+
+  *piRcOut = DM_OK;
+  if ((0u != (u32Role & DM_ROLE_PEER)) ||
+      (DM_FALSE ==
+       bf__rpc_chat_is_follower(acPrimary, sizeof(acPrimary), acLocal, sizeof(acLocal))))
+  {
+    return DM_FALSE;
+  }
+  if (('\0' == acPrimary[0]) ||
+      ((bf_svc_sync_transport_port() > 0u) && (DM_FALSE == bf_svc_sync_has_authed_peer(acPrimary))))
+  {
+    bf__rpc_emit_err(pfDone, pvUser, BF_CLUSTER_E_DEVICE_OFFLINE, "primary offline");
+    *piRcOut = BF_CLUSTER_E_DEVICE_OFFLINE;
+    return DM_TRUE;
+  }
+  pcReqBotUid = dm_json_str(pstRoot, "/bot_uid", "");
+  i64BotID = dm_json_int(pstRoot, "/bot_id", dm_json_int(pstRoot, "/id", 0));
+  bf_str_copy(acBotUid, sizeof(acBotUid), pcReqBotUid);
+  if ('\0' == acBotUid[0])
+  {
+    if (i64BotID <= 0)
+    {
+      bf__rpc_emit_err(pfDone, pvUser, DM_NOT_FOUND, "bot_uid not found");
+      *piRcOut = DM_NOT_FOUND;
+      return DM_TRUE;
+    }
+    if (DM_OK != bf_chat_bot_get_uid_cached(i64BotID, acBotUid, sizeof(acBotUid)))
+    {
+      bf__rpc_bot_write_wait_st *pstW =
+          (bf__rpc_bot_write_wait_st *)dm_calloc_tag(1u, sizeof(*pstW), BF_RPC_MEM_TAG);
+      int iSubRc = DM_OK;
+      if (NULL == pstW)
+      {
+        bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+        *piRcOut = DM_ALLOC;
+        return DM_TRUE;
+      }
+      pstW->pcReqJson = (char *)dm_malloc_tag(uReqLen + 1u, BF_RPC_MEM_TAG);
+      if (NULL == pstW->pcReqJson)
+      {
+        dm_free_tag(pstW);
+        bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+        *piRcOut = DM_ALLOC;
+        return DM_TRUE;
+      }
+      memcpy(pstW->pcReqJson, pcReqJson, uReqLen);
+      pstW->pcReqJson[uReqLen] = '\0';
+      pstW->uReqLen = uReqLen;
+      pstW->u32LinkID = u32LinkID;
+      bf_str_copy(pstW->acPrimary, sizeof(pstW->acPrimary), acPrimary);
+      pstW->pfDone = pfDone;
+      pstW->pvUser = pvUser;
+      iSubRc = bf_chat_bot_get_uid_async(i64BotID, bf__rpc_chat_on_bot_write_uid_done, pstW);
+      if (DM_OK != iSubRc)
+      {
+        dm_free_tag(pstW->pcReqJson);
+        dm_free_tag(pstW);
+        bf__rpc_emit_err(pfDone, pvUser, iSubRc, "bot_uid lookup failed");
+      }
+      *piRcOut = iSubRc;
+      return DM_TRUE;
+    }
+  }
+  memset(&stPatch, 0, sizeof(stPatch));
+  stPatch.pcBotUid = acBotUid;
+  stPatch.bDropId = DM_TRUE;
+  memset(&stFwd, 0, sizeof(stFwd));
+  if (DM_FALSE == bf__rpc_chat_rewrite_proxy_json(pcReqJson, uReqLen, &stPatch, &stFwd))
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_INVALID, "invalid json");
+    *piRcOut = DM_INVALID;
+    return DM_TRUE;
+  }
+  {
+    bool_t bHandled = bf__rpc_chat_forward_to_primary(u32LinkID, acPrimary, stFwd.pcBuf, stFwd.uLen,
+                                                      pfDone, pvUser, piRcOut);
+    bf__jbuf_fini(&stFwd);
+    return bHandled;
+  }
+}
+
+static void bf__rpc_on_pgrp_remap_done(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                                       dm_io void *pvUser)
+{
+  bf__rpc_chat_px_ctx_st *pstW = (bf__rpc_chat_px_ctx_st *)pvUser;
+  if (NULL == pstW)
+    return;
+  if ((DM_OK == iRc) && (NULL != pcJson) && (uLen > 0u))
+    bf__rpc_emit_done(pstW->pfDone, pstW->pvUser, DM_OK, pcJson, uLen);
+  else
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, (DM_OK != iRc) ? iRc : DM_FAILD, NULL);
+  dm_free_tag(pstW);
+}
+
+static void bf__rpc_on_pgrp_primary_done(dm_in int iRc, dm_in const char *pcRespJson,
+                                         dm_in size_t uRespLen, dm_io void *pvUser)
+{
+  bf__rpc_chat_px_ctx_st *pstW = (bf__rpc_chat_px_ctx_st *)pvUser;
+  if (NULL == pstW)
+    return;
+  if ((DM_OK != iRc) || (NULL == pcRespJson) || (0u == uRespLen))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, (DM_OK != iRc) ? iRc : DM_FAILD, NULL);
+    dm_free_tag(pstW);
+    return;
+  }
+  if (DM_OK !=
+      bf_ws_proj_groups_remap_resp_async(pcRespJson, uRespLen, bf__rpc_on_pgrp_remap_done, pstW))
+  {
+    bf__rpc_emit_done(pstW->pfDone, pstW->pvUser, DM_OK, pcRespJson, uRespLen);
+    dm_free_tag(pstW);
+  }
+}
+
+static void bf__rpc_on_pgrp_rewrite_done(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                                         dm_io void *pvUser)
+{
+  bf__rpc_chat_px_ctx_st *pstW = (bf__rpc_chat_px_ctx_st *)pvUser;
+  int iCallRc = DM_OK;
+  if (NULL == pstW)
+    return;
+  if ((DM_OK != iRc) || (NULL == pcJson) || (0u == uLen))
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser, (DM_OK != iRc) ? iRc : DM_INVALID, NULL);
+    dm_free_tag(pstW);
+    return;
+  }
+  iCallRc = bf_svc_sync_rpc_call_primary(BF_RPC_WORKSPACE_PROJ_GROUPS_SET, 0u, pcJson, uLen,
+                                         BF_RPC_CHAT_PROXY_TIMEOUT_MS, bf__rpc_on_pgrp_primary_done,
+                                         pstW);
+  if (DM_OK != iCallRc)
+  {
+    bf__rpc_emit_err(pstW->pfDone, pstW->pvUser,
+                     ((DM_BUSY == iCallRc) || (DM_ALLOC == iCallRc)) ? iCallRc
+                                                                     : BF_CLUSTER_E_DEVICE_OFFLINE,
+                     "primary unreachable");
+    dm_free_tag(pstW);
+  }
+}
+
+bool_t bf__rpc_try_proxy_proj_groups_set(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                         dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                         dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                         dm_out int *piRcOut);
+bool_t bf__rpc_try_proxy_proj_groups_set(dm_in uint32 u32Role, dm_in uint32 u32LinkID,
+                                         dm_in const char *pcReqJson, dm_in size_t uReqLen,
+                                         dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser,
+                                         dm_out int *piRcOut)
+{
+  char acPrimary[BF_CLUSTER_DEV_ID_CAP] = "";
+  char acLocal[BF_CLUSTER_DEV_ID_CAP] = "";
+  bf__rpc_chat_px_ctx_st *pstW = NULL;
+  (void)u32LinkID;
+  *piRcOut = DM_OK;
+  if ((0u != (u32Role & DM_ROLE_PEER)) ||
+      (DM_FALSE ==
+       bf__rpc_chat_is_follower(acPrimary, sizeof(acPrimary), acLocal, sizeof(acLocal))))
+    return DM_FALSE;
+  if (('\0' == acPrimary[0]) ||
+      ((bf_svc_sync_transport_port() > 0u) && (DM_FALSE == bf_svc_sync_has_authed_peer(acPrimary))))
+  {
+    bf__rpc_emit_err(pfDone, pvUser, BF_CLUSTER_E_DEVICE_OFFLINE, "primary offline");
+    *piRcOut = BF_CLUSTER_E_DEVICE_OFFLINE;
+    return DM_TRUE;
+  }
+  pstW = (bf__rpc_chat_px_ctx_st *)dm_calloc_tag(1u, sizeof(*pstW), BF_RPC_MEM_TAG);
+  if (NULL == pstW)
+  {
+    bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+    *piRcOut = DM_ALLOC;
+    return DM_TRUE;
+  }
+  bf_str_copy(pstW->acPrimaryDev, sizeof(pstW->acPrimaryDev), acPrimary);
+  pstW->pfDone = pfDone;
+  pstW->pvUser = pvUser;
+  *piRcOut = bf_ws_proj_groups_rewrite_for_primary_async(pcReqJson, uReqLen,
+                                                         bf__rpc_on_pgrp_rewrite_done, pstW);
+  if (DM_OK != *piRcOut)
+  {
+    dm_free_tag(pstW);
+    bf__rpc_emit_err(pfDone, pvUser, *piRcOut, "proj_groups rewrite failed");
+  }
+  return DM_TRUE;
 }
 
 void bf__rpc_proxy_chat_emit_history_ex(dm_in const bf_chat_msg_st *pastMsgs, dm_in uint32 u32Count,

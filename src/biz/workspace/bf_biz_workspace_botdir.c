@@ -997,3 +997,117 @@ int bf_ws_bot_work_dir_get_db(dm_in dm_db_st *pstDb, dm_in const char *pcBotUID,
   dm_db_finalize(pstS);
   return iRc;
 }
+
+static void ws__norm_prefix_slashes(dm_in const char *pcIn, dm_out char *pcOut, dm_in size_t uCap)
+{
+  size_t uLen = 0u;
+  size_t uI = 0u;
+  if ((NULL == pcOut) || (0u == uCap))
+    return;
+  pcOut[0] = '\0';
+  if (NULL == pcIn)
+    return;
+  bf_str_copy(pcOut, uCap, pcIn);
+  for (uI = 0u; '\0' != pcOut[uI]; uI++)
+    if ('\\' == pcOut[uI])
+      pcOut[uI] = '/';
+  uLen = strlen(pcOut);
+  while ((uLen > 1u) && ('/' == pcOut[uLen - 1u]))
+  {
+    if ((3u == uLen) && (':' == pcOut[1]))
+      break;
+    pcOut[--uLen] = '\0';
+  }
+}
+
+static bool_t ws__mig_table_exists_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable)
+{
+  dm_stmt_st *pstS = NULL;
+  bool_t bExists = DM_FALSE;
+  if (DM_OK ==
+      dm_db_prep(pstDb, "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1;", &pstS))
+  {
+    (void)dm_db_bind_text(pstS, 1, pcTable, -1);
+    bExists = (DM_DB_ROW == dm_db_step(pstS)) ? DM_TRUE : DM_FALSE;
+    dm_db_finalize(pstS);
+  }
+  return bExists;
+}
+
+static int ws__rewrite_table_prefix_db(dm_in dm_db_st *pstDb, dm_in const char *pcTable,
+                                       dm_in const char *pcCol, dm_in const char *pcOldNorm,
+                                       dm_in const char *pcNewNorm)
+{
+  static const char *const s_apcSubs[] = {"workspaces", "files", "attachments"};
+  uint32 u32I = 0u;
+  int iRc = DM_OK;
+
+  if (DM_FALSE == ws__mig_table_exists_db(pstDb, pcTable))
+    return DM_OK;
+
+  for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(s_apcSubs); u32I++)
+  {
+    char acOldSub[BF_WS_PATH_CAP];
+    char acNewSub[BF_WS_PATH_CAP];
+    char acLike[BF_WS_PATH_CAP];
+    char acNewLike[BF_WS_PATH_CAP];
+    char acSql[512];
+    dm_stmt_st *pstS = NULL;
+    int iN1 = snprintf(acOldSub, sizeof(acOldSub), "%s/%s", pcOldNorm, s_apcSubs[u32I]);
+    int iN2 = snprintf(acNewSub, sizeof(acNewSub), "%s/%s", pcNewNorm, s_apcSubs[u32I]);
+    int iN3 = snprintf(acLike, sizeof(acLike), "%s/%%", acOldSub);
+    int iN4 = snprintf(acNewLike, sizeof(acNewLike), "%s/%%", acNewSub);
+    if ((iN1 <= 0) || ((size_t)iN1 >= sizeof(acOldSub)) || (iN2 <= 0) ||
+        ((size_t)iN2 >= sizeof(acNewSub)) || (iN3 <= 0) || ((size_t)iN3 >= sizeof(acLike)) ||
+        (iN4 <= 0) || ((size_t)iN4 >= sizeof(acNewLike)))
+      return DM_OVERFLOW;
+
+    (void)snprintf(acSql, sizeof(acSql),
+                   "UPDATE %s SET %s = ?1 || substr(replace(%s, '\\', '/'), length(?2) + 1) "
+                   "WHERE (replace(%s, '\\', '/') = ?2 OR replace(%s, '\\', '/') LIKE ?3) "
+                   "AND replace(%s, '\\', '/') != ?1 AND replace(%s, '\\', '/') NOT LIKE ?4;",
+                   pcTable, pcCol, pcCol, pcCol, pcCol, pcCol, pcCol);
+    if (DM_OK != (iRc = dm_db_prep(pstDb, acSql, &pstS)))
+      return iRc;
+    (void)dm_db_bind_text(pstS, 1, acNewSub, -1);
+    (void)dm_db_bind_text(pstS, 2, acOldSub, -1);
+    (void)dm_db_bind_text(pstS, 3, acLike, -1);
+    (void)dm_db_bind_text(pstS, 4, acNewLike, -1);
+    iRc = dm_db_step(pstS);
+    dm_db_finalize(pstS);
+    if ((DM_OK != iRc) && (DM_DB_DONE != iRc))
+      return iRc;
+    iRc = DM_OK;
+  }
+  return DM_OK;
+}
+
+int bf_ws_rewrite_migrated_paths_db(dm_in dm_db_st *pstDb, dm_in const char *pcOldRoot,
+                                    dm_in const char *pcNewAcctDir)
+{
+  char acOldNorm[BF_WS_PATH_CAP];
+  char acNewNorm[BF_WS_PATH_CAP];
+  int iRc = DM_OK;
+
+  if ((NULL == pstDb) || (NULL == pcOldRoot) || ('\0' == pcOldRoot[0]) || (NULL == pcNewAcctDir) ||
+      ('\0' == pcNewAcctDir[0]))
+    return DM_INVALID;
+  ws__norm_prefix_slashes(pcOldRoot, acOldNorm, sizeof(acOldNorm));
+  ws__norm_prefix_slashes(pcNewAcctDir, acNewNorm, sizeof(acNewNorm));
+  if (0 == strcmp(acOldNorm, acNewNorm))
+    return DM_OK;
+
+  if (DM_OK != (iRc = dm_db_begin(pstDb)))
+    return iRc;
+  iRc = ws__rewrite_table_prefix_db(pstDb, "dev_proj_workspace", "local_work_dir", acOldNorm,
+                                    acNewNorm);
+  if (DM_OK == iRc)
+    iRc = ws__rewrite_table_prefix_db(pstDb, "ws_bot_work_dir", "local_work_dir", acOldNorm,
+                                      acNewNorm);
+  if (DM_OK == iRc)
+    iRc = ws__rewrite_table_prefix_db(pstDb, "bot_extra_dir", "dir_path", acOldNorm, acNewNorm);
+  if (DM_OK == iRc)
+    return dm_db_commit(pstDb);
+  dm_db_rollback(pstDb);
+  return iRc;
+}

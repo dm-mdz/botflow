@@ -9,6 +9,7 @@
 #define DM_LOG_MOD "svc.quota.parse"
 
 #include "bf_svc_usage_priv.h"
+#include "common/bf_common_util.h"
 
 #include <dm/json.h>
 
@@ -131,37 +132,6 @@ static int64 quota__agy_parse_bucket_reset(dm_in const dm_json_val_t *pstRoot,
   return i64Reset;
 }
 
-static bool_t quota__str_contains_ci(dm_in const char *pcHay, dm_in const char *pcNeedle)
-{
-  size_t uNLen = 0u;
-  size_t uI = 0u;
-
-  if ((NULL == pcHay) || (NULL == pcNeedle) || ('\0' == pcNeedle[0]))
-  {
-    return DM_FALSE;
-  }
-  uNLen = strlen(pcNeedle);
-  for (; '\0' != *pcHay; pcHay++)
-  {
-    for (uI = 0u; uI < uNLen; uI++)
-    {
-      if ('\0' == pcHay[uI])
-      {
-        return DM_FALSE;
-      }
-      if (tolower((unsigned char)pcHay[uI]) != tolower((unsigned char)pcNeedle[uI]))
-      {
-        break;
-      }
-    }
-    if (uI == uNLen)
-    {
-      return DM_TRUE;
-    }
-  }
-  return DM_FALSE;
-}
-
 static bool_t quota__agy_bucket_is_tighter(dm_in const bf_quota_bucket_st *pstCand,
                                            dm_in const bf_quota_bucket_st *pstWin)
 {
@@ -180,8 +150,8 @@ static bool_t quota__agy_bucket_is_tighter(dm_in const bf_quota_bucket_st *pstCa
   {
     return DM_FALSE;
   }
-  bCandGem = quota__str_contains_ci(pstCand->acGroup, "gemini");
-  bWinGem = quota__str_contains_ci(pstWin->acGroup, "gemini");
+  bCandGem = bf_contains_ci(pstCand->acGroup, "gemini");
+  bWinGem = bf_contains_ci(pstWin->acGroup, "gemini");
   if (bCandGem != bWinGem)
   {
     return bCandGem;
@@ -415,8 +385,71 @@ static void quota__format_window_mins(dm_in int64 i64Mins, dm_out char *pcOut, d
   }
 }
 
+static bool_t quota__codex_plan_no_5h(dm_in const char *pcPlan)
+{
+  if ((NULL == pcPlan) || ('\0' == pcPlan[0]))
+  {
+    return DM_FALSE;
+  }
+  return ((DM_TRUE == bf_contains_ci(pcPlan, "pro")) ||
+          (DM_TRUE == bf_contains_ci(pcPlan, "10x")) ||
+          (DM_TRUE == bf_contains_ci(pcPlan, "20x")) || (DM_TRUE == bf_contains_ci(pcPlan, "50x")))
+             ? DM_TRUE
+             : DM_FALSE;
+}
+
+static const char *quota__codex_find_base(dm_in const dm_json_val_t *pstRoot)
+{
+  static const char *const s_apcBases[] = {"/result/rateLimits", "/result/rate_limits",
+                                           "/rateLimits", "/rate_limits", ""};
+  static const char *const s_apcProbes[] = {"primary/usedPercent", "secondary/usedPercent",
+                                            "primary/used_percent", "secondary/used_percent"};
+  uint32 u32B = 0u;
+  uint32 u32P = 0u;
+
+  for (u32B = 0u; u32B < (uint32)ARRAY_SIZE(s_apcBases); u32B++)
+  {
+    for (u32P = 0u; u32P < (uint32)ARRAY_SIZE(s_apcProbes); u32P++)
+    {
+      char acPtr[128];
+      (void)snprintf(acPtr, sizeof(acPtr), "%s/%s", s_apcBases[u32B], s_apcProbes[u32P]);
+      if (dm_json_double(pstRoot, acPtr, -1.0) >= 0.0)
+      {
+        return s_apcBases[u32B];
+      }
+    }
+  }
+  return NULL;
+}
+
+static const char *quota__codex_read_plan(dm_in const dm_json_val_t *pstRoot,
+                                          dm_in const char *pcBase)
+{
+  static const char *const s_apcFallbacks[] = {"/result/planType", "/result/plan_type", "/planType",
+                                               "/plan_type"};
+  char acPtr[128];
+  const char *pcPlan = NULL;
+  uint32 u32I = 0u;
+
+  (void)snprintf(acPtr, sizeof(acPtr), "%s/planType", pcBase);
+  pcPlan = dm_json_str(pstRoot, acPtr, NULL);
+  if ((NULL == pcPlan) || ('\0' == pcPlan[0]))
+  {
+    (void)snprintf(acPtr, sizeof(acPtr), "%s/plan_type", pcBase);
+    pcPlan = dm_json_str(pstRoot, acPtr, NULL);
+  }
+  for (u32I = 0u;
+       ((NULL == pcPlan) || ('\0' == pcPlan[0])) && (u32I < (uint32)ARRAY_SIZE(s_apcFallbacks));
+       u32I++)
+  {
+    pcPlan = dm_json_str(pstRoot, s_apcFallbacks[u32I], NULL);
+  }
+  return pcPlan;
+}
+
 static void quota__parse_codex_bucket(dm_in const dm_json_val_t *pstRoot, dm_in const char *pcBase,
-                                      dm_in const char *pcSlotKey, dm_io bf_quota_info_st *pstOut,
+                                      dm_in const char *pcSlotKey, dm_in bool_t bSkipSubDaily,
+                                      dm_in bool_t bForceOverall, dm_io bf_quota_info_st *pstOut,
                                       dm_io double *pdMinRatio, dm_io int64 *pi64EarliestReset)
 {
   char acPtr[128];
@@ -450,6 +483,17 @@ static void quota__parse_codex_bucket(dm_in const dm_json_val_t *pstRoot, dm_in 
     (void)snprintf(acPtr, sizeof(acPtr), "%s/%s/window_minutes", pcBase, pcSlotKey);
     i64Mins = dm_json_int(pstRoot, acPtr, 0);
   }
+  if (i64Mins <= 0)
+  {
+    (void)snprintf(acPtr, sizeof(acPtr), "%s/%s/window_duration_mins", pcBase, pcSlotKey);
+    i64Mins = dm_json_int(pstRoot, acPtr, 0);
+  }
+
+  /* BF-766: Pro / 10x / 20x / 50x 账号无 5h 滚动窗限制，过滤亚日级 (<1440m) 窗口 */
+  if ((DM_TRUE == bSkipSubDaily) && (i64Mins > 0) && (i64Mins < 1440LL))
+  {
+    return;
+  }
 
   (void)snprintf(acPtr, sizeof(acPtr), "%s/%s/resetsAt", pcBase, pcSlotKey);
   i64Reset = quota__normalize_epoch_ms(dm_json_int(pstRoot, acPtr, 0));
@@ -460,10 +504,14 @@ static void quota__parse_codex_bucket(dm_in const dm_json_val_t *pstRoot, dm_in 
   }
 
   dRemain = quota__clamp_ratio((100.0 - dUsedPct) / 100.0);
-  quota__format_window_mins(i64Mins, acWin, sizeof(acWin));
+  acWin[0] = '\0';
+  if (DM_FALSE == bForceOverall)
+  {
+    quota__format_window_mins(i64Mins, acWin, sizeof(acWin));
+  }
   pstB = &pstOut->astBuckets[pstOut->u32BucketCount++];
   bf_str_copy(pstB->acGroup, sizeof(pstB->acGroup), "Codex");
-  bf_str_copy(pstB->acWindow, sizeof(pstB->acWindow), ('\0' != acWin[0]) ? acWin : pcSlotKey);
+  bf_str_copy(pstB->acWindow, sizeof(pstB->acWindow), ('\0' != acWin[0]) ? acWin : "overall");
   pstB->dRemainingRatio = dRemain;
   pstB->i64ResetMs = i64Reset;
 
@@ -480,14 +528,13 @@ static void quota__parse_codex_bucket(dm_in const dm_json_val_t *pstRoot, dm_in 
 int usage_quota_parse_codex_app_server_json(dm_in const char *pcJson, dm_in size_t uLen,
                                             dm_out bf_quota_info_st *pstOut)
 {
-  static const char *const s_apcBases[] = {"/result/rateLimits", "/rateLimits", ""};
   dm_json_doc_t *pstDoc = NULL;
   const dm_json_val_t *pstRoot = NULL;
   const char *pcBase = NULL;
   const char *pcPlan = NULL;
+  bool_t bNo5hPlan = DM_FALSE;
   double dMinRatio = 2.0;
   int64 i64EarliestReset = 0;
-  uint32 u32I = 0u;
 
   if ((NULL == pcJson) || (0u == uLen) || (NULL == pstOut))
   {
@@ -504,49 +551,30 @@ int usage_quota_parse_codex_app_server_json(dm_in const char *pcJson, dm_in size
   }
   pstRoot = dm_json_doc_root(pstDoc);
 
-  for (u32I = 0u; u32I < (uint32)ARRAY_SIZE(s_apcBases); u32I++)
-  {
-    char acPtr[128];
-    (void)snprintf(acPtr, sizeof(acPtr), "%s/primary/usedPercent", s_apcBases[u32I]);
-    if (dm_json_double(pstRoot, acPtr, -1.0) >= 0.0)
-    {
-      pcBase = s_apcBases[u32I];
-      break;
-    }
-    (void)snprintf(acPtr, sizeof(acPtr), "%s/secondary/usedPercent", s_apcBases[u32I]);
-    if (dm_json_double(pstRoot, acPtr, -1.0) >= 0.0)
-    {
-      pcBase = s_apcBases[u32I];
-      break;
-    }
-    (void)snprintf(acPtr, sizeof(acPtr), "%s/primary/used_percent", s_apcBases[u32I]);
-    if (dm_json_double(pstRoot, acPtr, -1.0) >= 0.0)
-    {
-      pcBase = s_apcBases[u32I];
-      break;
-    }
-  }
+  pcBase = quota__codex_find_base(pstRoot);
   if (NULL == pcBase)
   {
     dm_json_doc_free(pstDoc);
     return DM_INVALID;
   }
 
-  quota__parse_codex_bucket(pstRoot, pcBase, "primary", pstOut, &dMinRatio, &i64EarliestReset);
-  quota__parse_codex_bucket(pstRoot, pcBase, "secondary", pstOut, &dMinRatio, &i64EarliestReset);
-
-  {
-    char acPlanPtr[96];
-    (void)snprintf(acPlanPtr, sizeof(acPlanPtr), "%s/planType", pcBase);
-    pcPlan = dm_json_str(pstRoot, acPlanPtr, NULL);
-    if ((NULL == pcPlan) || ('\0' == pcPlan[0]))
-    {
-      (void)snprintf(acPlanPtr, sizeof(acPlanPtr), "%s/plan_type", pcBase);
-      pcPlan = dm_json_str(pstRoot, acPlanPtr, NULL);
-    }
-  }
+  pcPlan = quota__codex_read_plan(pstRoot, pcBase);
+  bNo5hPlan = quota__codex_plan_no_5h(pcPlan);
   bf_str_copy(pstOut->acPlan, sizeof(pstOut->acPlan),
               ((NULL != pcPlan) && ('\0' != pcPlan[0])) ? pcPlan : "Codex");
+
+  quota__parse_codex_bucket(pstRoot, pcBase, "primary", bNo5hPlan, DM_FALSE, pstOut, &dMinRatio,
+                            &i64EarliestReset);
+  quota__parse_codex_bucket(pstRoot, pcBase, "secondary", bNo5hPlan, DM_FALSE, pstOut, &dMinRatio,
+                            &i64EarliestReset);
+  /* BF-766: 若 Pro/10x-50x 仅下发单槽且无 >=1440m 槽，保底以 overall 展示，绝不合成 5h */
+  if ((DM_TRUE == bNo5hPlan) && (0u == pstOut->u32BucketCount))
+  {
+    quota__parse_codex_bucket(pstRoot, pcBase, "primary", DM_FALSE, DM_TRUE, pstOut, &dMinRatio,
+                              &i64EarliestReset);
+    quota__parse_codex_bucket(pstRoot, pcBase, "secondary", DM_FALSE, DM_TRUE, pstOut, &dMinRatio,
+                              &i64EarliestReset);
+  }
   dm_json_doc_free(pstDoc);
 
   if (0u == pstOut->u32BucketCount)

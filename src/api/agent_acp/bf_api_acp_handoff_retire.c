@@ -568,6 +568,7 @@ static void bf_acp__handoff_fire_trigger_ex(dm_io bf_acp_slot_st *pstSlot,
                                       pstSlot->acNativeSessID);
   }
   bf_acp__slot_revoke_mcp_token(pstSlot);
+  bf_acp__mcp_bind_on_retire(pstSlot);
   pstSlot->eState = BF_ACP_ST_DRAINING;
   bf_acp__watermark_reset_slot(pstSlot);
   bf_acp__telemetry_on_compaction_done(pstSlot, 0u);

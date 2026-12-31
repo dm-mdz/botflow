@@ -17,6 +17,8 @@ param(
     [string]$Remote = "origin",
     [string]$Ref = "",
     [string]$ExpectedSha = "",
+    [string]$PackageLabel = "",
+    [int]$RcNum = 1,
     [string]$CacheDir = "",
     [string]$OutDir = "",
     [switch]$DryRun,
@@ -28,6 +30,18 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+if (-not $PSBoundParameters.ContainsKey("RcNum")) {
+    $rawRcNum = if ($null -ne $env:BOTFLOW_RC_NUM) { $env:BOTFLOW_RC_NUM.Trim() } else { "" }
+    if (-not [string]::IsNullOrWhiteSpace($rawRcNum)) {
+        $parsedRc = 0
+        if (-not [int]::TryParse($rawRcNum, [ref]$parsedRc) -or $parsedRc -lt 1) {
+            Write-Error "[rc-local] FAIL_CLOSED ([DAO-148]): invalid BOTFLOW_RC_NUM='$rawRcNum'; must be integer >= 1."
+            exit 1
+        }
+        $RcNum = $parsedRc
+    }
+}
 
 if ($NoVerify) {
     $ForbiddenFlag = '--no-' + 'verify'
@@ -91,10 +105,39 @@ print(f'[rc-local] Lock 1 PASS: {len(lines)} private push URL(s) verified')
 
 function Test-Lock2Refspec([string]$TargetRef) {
     if ([string]::IsNullOrWhiteSpace($TargetRef) -or $TargetRef -notmatch '^refs/heads/(rc/[a-z0-9]+-[a-z0-9._-]+|feat/bf-[0-9]+-rc[0-9]+)$') {
-        Write-Error "[rc-local] FAIL_CLOSED (Lock 2): forbidden refspec '$TargetRef'"
+        Write-Error "[rc-local] FAIL_CLOSED (Lock 2): forbidden refspec '$TargetRef' (proj/*, temp/*, main, trunk, release/*, tags forbidden)"
         exit 1
     }
     Write-Host "[rc-local] Lock 2 PASS: approved refspec '$TargetRef'"
+}
+
+function Test-Dao148RcPolicy([string]$PyCmd, [string]$TargetRef, [bool]$IsPush) {
+    if ($IsPush) {
+        $localBranch = (& git -C $RepoRoot symbolic-ref -q HEAD 2>$null)
+        if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($localBranch) -and $localBranch.Trim().StartsWith("refs/heads/proj/")) {
+            Write-Error "[rc-local] FAIL_CLOSED ([DAO-148]): proj/* branch ('$($localBranch.Trim())') is internal dev only and forbidden from pushing RC refs; merge to trunk first"
+            exit 1
+        }
+    }
+    $vlTool = Join-Path $RepoRoot "packaging\common\version_label.py"
+    if (-not (Test-Path -LiteralPath $vlTool -PathType Leaf)) {
+        Write-Error "[rc-local] FAIL_CLOSED ([DAO-148]): missing version SSOT resolver '$vlTool'"
+        exit 1
+    }
+    $vlArgs = @($vlTool, "--repo", $RepoRoot, "--ref", $TargetRef, "--mode", "rc", "--check-no-semver-bump", "--rc-num", "$RcNum", "--format", "json")
+    if (-not [string]::IsNullOrWhiteSpace($PackageLabel)) {
+        $vlArgs += @("--label", $PackageLabel)
+    }
+    $vlRaw = (& $PyCmd @vlArgs) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($vlRaw)) {
+        Write-Error "[rc-local] FAIL_CLOSED ([DAO-148]): version_label.py validation failed."
+        exit 1
+    }
+    $vlObj = $vlRaw | ConvertFrom-Json
+    $script:BaseVersion = [string]$vlObj.base_version
+    $script:ResolvedPackageLabel = [string]$vlObj.package_label
+    $script:BranchTier = [string]$vlObj.branch_tier
+    Write-Host "[rc-local] DAO-148 PASS: tier=$($script:BranchTier) ref=$TargetRef base=$($script:BaseVersion) package_label=$($script:ResolvedPackageLabel)"
 }
 
 function Test-Lock3PrepushHygiene([string]$PyCmd) {
@@ -230,6 +273,7 @@ switch ($Action) {
     "push" {
         Test-Lock1PrivatePushUrls -PyCmd $py
         Test-Lock2Refspec -TargetRef $Ref
+        Test-Dao148RcPolicy -PyCmd $py -TargetRef $Ref -IsPush $true
         Test-Lock3PrepushHygiene -PyCmd $py
         Test-Lock4SingleActiveRc -TargetRef $Ref
         if ($DryRun) {
@@ -252,6 +296,7 @@ switch ($Action) {
     }
     "build" {
         Test-Lock2Refspec -TargetRef $Ref
+        Test-Dao148RcPolicy -PyCmd $py -TargetRef $Ref -IsPush $false
         if ([string]::IsNullOrWhiteSpace($ExpectedSha)) {
             Write-Error "[rc-local] FAIL_CLOSED: -ExpectedSha is required for build"
             exit 1
@@ -305,7 +350,7 @@ switch ($Action) {
         }
 
         $stagingDir = Join-Path $OutDir "staging"
-        & (Join-Path $RepoRoot "packaging\win\build_win.ps1") -StagingDir $stagingDir -OutDir $OutDir -FingerprintCacheDir $CacheDir
+        & (Join-Path $RepoRoot "packaging\win\build_win.ps1") -Version $script:BaseVersion -PackageLabel $script:ResolvedPackageLabel -BranchRef $Ref -StagingDir $stagingDir -OutDir $OutDir -FingerprintCacheDir $CacheDir
         if ($LASTEXITCODE -ne 0) { exit 1 }
 
         & $py (Join-Path $RepoRoot "tools\gate_fast_4piece.py") --repo $RepoRoot --mode post-stage --artifact-dir $stagingDir --expected-sha $actualSha --os win

@@ -83,6 +83,38 @@ typedef struct bf_proxy_json_slice
   size_t uLen;
 } bf_proxy_json_slice_st;
 
+typedef struct bf_proxy_fwd_hdrs
+{
+  char acAnthropicVer[64];
+  char acAnthropicBeta[256];
+  char acHttpReferer[256];
+  char acXTitle[128];
+  char acAccept[128];
+} bf_proxy_fwd_hdrs_st;
+
+typedef struct bf_proxy_wire_extra
+{
+  const bf_proxy_fwd_hdrs_st *pstFwd;
+  bool_t bIsAnthropicCompat;
+} bf_proxy_wire_extra_st;
+
+typedef enum bf_proxy_route_kind
+{
+  BF_PROXY_ROUTE_NONE = 0,
+  BF_PROXY_ROUTE_UPSTREAM_ID = 1,
+  BF_PROXY_ROUTE_PROTOCOL = 2,
+  BF_PROXY_ROUTE_VENDOR = 3
+} bf_proxy_route_kind_et;
+
+typedef struct bf_proxy_route_info
+{
+  bf_proxy_route_kind_et eKind;
+  int64 i64TargetUpstreamID;
+  char acRouteVendor[32];
+  char acReqProtocol[32];
+  char acInnerPath[BF_PROXY_PATH_MAX];
+} bf_proxy_route_info_st;
+
 typedef struct bf_proxy_http_req_hdr
 {
   char acMethod[16];
@@ -95,6 +127,7 @@ typedef struct bf_proxy_http_req_hdr
   uint64 u64ContentLen;
   bool_t bChunked;
   bool_t bUnsupportedTe;
+  bf_proxy_fwd_hdrs_st stFwd;
 } bf_proxy_http_req_hdr_st;
 
 typedef struct bf_proxy_http_resp_hdr
@@ -109,6 +142,7 @@ typedef struct bf_proxy_http_resp_hdr
 
 /* Global state accessor (defined in bf_api_proxy.c) */
 bf_proxy_state_st *bf__proxy_state(void);
+uint32 bf__proxy_epoch_get(void);
 
 /* Utility helpers (bf_api_proxy.c) */
 char bf__proxy_ascii_lower(dm_in char cCh);
@@ -187,7 +221,21 @@ bool_t bf__jscan_obj_get(dm_in bf_proxy_json_slice_st stObj, dm_in const char *p
 bool_t bf__jscan_arr_get(dm_in bf_proxy_json_slice_st stArr, dm_in uint32 u32Idx,
                          dm_out bf_proxy_json_slice_st *pstValOut);
 
+typedef struct bf_proxy_chunk_dec
+{
+  uint8 u8State; /* 0=size, 1=data, 2=data_crlf, 3=done */
+  size_t uChunkRem;
+  bf_jbuf_st stLine;
+} bf_proxy_chunk_dec_st;
+
+typedef int (*bf_proxy_chunk_data_cb)(dm_io void *pvUser, dm_in const char *pcData,
+                                      dm_in size_t uLen);
+
 /* HTTP header & chunk parsing helpers (bf_api_proxy_wire.c) */
+void bf__proxy_chunk_dec_reset(dm_io bf_proxy_chunk_dec_st *pstDec);
+int bf__proxy_chunk_dec_feed(dm_io bf_proxy_chunk_dec_st *pstDec, dm_in const char *pcData,
+                             dm_in size_t uLen, dm_in bf_proxy_chunk_data_cb pfOnData,
+                             dm_io void *pvUser);
 bool_t bf__proxy_chunk_parse_hex(dm_in const char *pcLine, dm_out size_t *puOut);
 bool_t bf__proxy_is_safe_http_target(dm_in const char *pcTarget);
 /* Decode complete chunked body slice: returns 1=complete, 0=need more, <0=error
@@ -198,12 +246,47 @@ bool_t bf__proxy_parse_client_headers(dm_in const char *pcHdr, dm_in size_t uHdr
                                       dm_out bf_proxy_http_req_hdr_st *pstOut);
 bool_t bf__proxy_parse_up_headers(dm_in const char *pcHdr, dm_in size_t uHdrLen,
                                   dm_out bf_proxy_http_resp_hdr_st *pstOut);
-int bf__proxy_build_up_wire_req(dm_in const char *pcMethod, dm_in const char *pcOutPath,
-                                dm_in const bf_proxy_url_parts_st *pstUrl,
-                                dm_in bool_t bPrependBasePath, dm_in const char *pcContentType,
-                                dm_in bf_proxy_auth_mode_et eAuthMode, dm_in const char *pcSecret,
-                                dm_in const char *pcBody, dm_in size_t uBodyLen,
-                                dm_io bf_jbuf_st *pstWire);
+int bf__proxy_build_up_wire_req_ex(dm_in const char *pcMethod, dm_in const char *pcOutPath,
+                                   dm_in const bf_proxy_url_parts_st *pstUrl,
+                                   dm_in bool_t bPrependBasePath, dm_in const char *pcContentType,
+                                   dm_in bf_proxy_auth_mode_et eAuthMode,
+                                   dm_in const char *pcSecret, dm_in const char *pcBody,
+                                   dm_in size_t uBodyLen,
+                                   dm_in const bf_proxy_wire_extra_st *pstExtraOpt,
+                                   dm_io bf_jbuf_st *pstWire);
+
+/* BF-794 GAP-B1..B7 routing, path join, model_map, probe & OpenCode helpers (bf_api_proxy_route.c)
+ */
+int bf__proxy_join_upstream_path(dm_in const char *pcBasePath, dm_in const char *pcReqPath,
+                                 dm_in const char *pcQueryOpt, dm_out char *pcOut,
+                                 dm_in size_t uOutCap);
+bool_t bf__proxy_parse_auth_mode_strict(dm_in const char *pcStr,
+                                        dm_out bf_proxy_auth_mode_et *peOut);
+bool_t bf__proxy_normalize_protocol_strict(dm_in const char *pcStr, dm_out char *pcOut,
+                                           dm_in size_t uOutCap);
+const char *bf__proxy_infer_protocol(dm_in const bf_proxy_upstream_st *pstUp);
+bool_t bf__proxy_is_anthropic_compat(dm_in const bf_proxy_upstream_st *pstUp);
+const char *bf__proxy_canonical_family(dm_in const char *pcName);
+void bf__proxy_make_json_ptr_key(dm_in const char *pcKey, dm_out char *pcPtr, dm_in size_t uCap);
+bool_t bf__proxy_vendor_alias_matches(dm_in const char *pcRouteVendor, dm_in const char *pcUpVendor,
+                                      dm_in const char *pcTemplateIDOpt);
+int bf__proxy_parse_route_prefix(dm_in const char *pcInPath, dm_out bf_proxy_route_info_st *pstOut);
+bf_proxy_upstream_slot_st *bf__proxy_pick_upstream_routed(dm_in const bf_proxy_route_info_st *pstRt,
+                                                          dm_in const char *pcVendorOpt,
+                                                          dm_in const int64 *pi64TriedIds,
+                                                          dm_in uint32 u32TriedCount,
+                                                          dm_in int64 i64NowMonoMs,
+                                                          dm_out int *piFailStatusOut);
+bool_t bf__proxy_is_valid_model_id_ext(dm_in const char *pcModel);
+void bf__proxy_strip_1m_suffix(dm_io char *pcModel);
+int bf__proxy_rewrite_passthrough_model(dm_in const char *pcBody, dm_in size_t uBodyLen,
+                                        dm_in const char *pcModelMapJson, dm_out char **ppcOutBody,
+                                        dm_out size_t *puOutLen, dm_out char *pcModelOut,
+                                        dm_in size_t uModelCap);
+const char *bf__proxy_default_probe_path(dm_in const char *pcProtocol, dm_in const char *pcVendor,
+                                         dm_in const char *pcTemplateID,
+                                         dm_in const char *pcExplicitProbe);
+void bf__proxy_classify_probe_status(dm_in int iHttpStatus, dm_io bf_proxy_test_res_st *pstRes);
 
 /* DB store & URL guardrails (bf_api_proxy_store.c) */
 int bf__proxy_store_migrate_init(dm_in dm_db_st *pstDb);
@@ -222,10 +305,9 @@ void bf__proxy_store_log_req_async(dm_in const char *pcVendor, dm_in int64 i64Up
 int bf__proxy_parse_url(dm_in const char *pcUrl, dm_out bf_proxy_url_parts_st *pstOut);
 
 /* Circuit breaker & routing (bf_api_proxy.c) */
-bf_proxy_upstream_slot_st *bf__proxy_pick_upstream(dm_in const char *pcVendorOpt,
-                                                   dm_in const int64 *pi64TriedIds,
-                                                   dm_in uint32 u32TriedCount,
-                                                   dm_in int64 i64NowMonoMs);
+void bf__proxy_emit_circuit_ev(dm_in const bf_proxy_upstream_slot_st *pstSlot,
+                               dm_in bf_proxy_cb_state_et eOld, dm_in bf_proxy_cb_state_et eNew,
+                               dm_in int iErrCode);
 void bf__proxy_record_upstream_success(dm_io bf_proxy_upstream_slot_st *pstSlot);
 void bf__proxy_record_upstream_failure(dm_io bf_proxy_upstream_slot_st *pstSlot, dm_in int iErrCode,
                                        dm_in int64 i64NowMonoMs);
@@ -265,6 +347,12 @@ int bf_proxy_tls_write(dm_io bf_proxy_tls_conn_st *pstConn, dm_in const void *pv
 void bf_proxy_tls_close(dm_io bf_proxy_tls_conn_st *pstConn);
 void bf__proxy_tls_global_fini(void);
 void bf__proxy_probe_fini(void);
+int bf__proxy_probe_upstream_async_ex(dm_in const bf_proxy_url_parts_st *pstUrl,
+                                      dm_in const char *pcVendor, dm_in const char *pcProtocol,
+                                      dm_in const char *pcTemplateID, dm_in const char *pcProbePath,
+                                      dm_in bf_proxy_auth_mode_et eAuthMode,
+                                      dm_in const char *pcSecret, dm_in bool_t bAllowSelfSigned,
+                                      dm_in bf_proxy_probe_done_cb pfDone, dm_io void *pvUser);
 int bf__proxy_probe_upstream_async(dm_in const bf_proxy_url_parts_st *pstUrl,
                                    dm_in const char *pcVendor,
                                    dm_in bf_proxy_auth_mode_et eAuthMode,

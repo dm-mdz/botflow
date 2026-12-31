@@ -152,8 +152,16 @@ static int assets_inject__build_skills_block(dm_in int64 i64ProjID, dm_in int64 
         dm_json_doc_free(pstDoc);
       }
     }
-    (void)snprintf(acLine, sizeof(acLine), "- /%s: %s (ref: %s)\n", acTrig, acSum, acRef);
-    uLineLen = strlen(acLine);
+    {
+      int iN = snprintf(acLine, sizeof(acLine), "- /%s: %s (ref: %s)\n", acTrig, acSum, acRef);
+      uLineLen = strlen(acLine);
+      if ((iN < 0) || ((size_t)iN >= sizeof(acLine)))
+      {
+        uLineLen = bf_chat__utf8_safe_len(acLine, uLineLen, sizeof(acLine) - 2u);
+        acLine[uLineLen++] = '\n';
+        acLine[uLineLen] = '\0';
+      }
+    }
     if (0u == pstOut->uLen)
     {
       if ((strlen(s_acHdr) + uLineLen) > BF_CHAT_SKILLS_INDEX_MAX_BYTES)
@@ -232,9 +240,19 @@ static int assets_inject__build_prompts_block(dm_in int64 i64ProjID, dm_in int64
       dm_json_doc_free(pstDoc);
       continue;
     }
-    (void)snprintf(acPrefix, sizeof(acPrefix), "- %s: ",
-                   ('\0' != pastPrompts[u32I].acName[0]) ? pastPrompts[u32I].acName : "prompt");
-    uPrefixLen = strlen(acPrefix);
+    {
+      int iN = snprintf(
+          acPrefix, sizeof(acPrefix),
+          "- %s: ", ('\0' != pastPrompts[u32I].acName[0]) ? pastPrompts[u32I].acName : "prompt");
+      uPrefixLen = strlen(acPrefix);
+      if ((iN < 0) || ((size_t)iN >= sizeof(acPrefix)))
+      {
+        uPrefixLen = bf_chat__utf8_safe_len(acPrefix, uPrefixLen, sizeof(acPrefix) - 3u);
+        acPrefix[uPrefixLen++] = ':';
+        acPrefix[uPrefixLen++] = ' ';
+        acPrefix[uPrefixLen] = '\0';
+      }
+    }
     if ((pstOut->uLen + uNeedHdr + uPrefixLen + 2u) > BF_CHAT_SYS_PROMPTS_MAX_BYTES)
     {
       dm_json_doc_free(pstDoc);

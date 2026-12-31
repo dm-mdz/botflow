@@ -100,6 +100,7 @@ static void bf__rpc_ipc_wipe_and_unlink(dm_in const char *pcPath, dm_in bool_t b
 bf__rpc_conn_auth_st *bf__rpc_conn_find(dm_in dm_conn_id_t u64ConnID)
 {
   uint32 u32I = 0u;
+  uint64 u64CurEpoch = bf__rpc_session_auth_epoch();
   if (DM_CONN_ID_INVALID == u64ConnID)
   {
     return NULL;
@@ -109,10 +110,20 @@ bf__rpc_conn_auth_st *bf__rpc_conn_find(dm_in dm_conn_id_t u64ConnID)
     if ((DM_TRUE == g_stLocalRpc.astConnAuth[u32I].bUsed) &&
         (u64ConnID == g_stLocalRpc.astConnAuth[u32I].u64ConnID))
     {
+      if (g_stLocalRpc.astConnAuth[u32I].u64AuthEpoch != u64CurEpoch)
+      {
+        memset(&g_stLocalRpc.astConnAuth[u32I], 0, sizeof(g_stLocalRpc.astConnAuth[u32I]));
+        return NULL;
+      }
       return &g_stLocalRpc.astConnAuth[u32I];
     }
   }
   return NULL;
+}
+
+void bf__rpc_conn_auth_clear_all(void)
+{
+  memset(g_stLocalRpc.astConnAuth, 0, sizeof(g_stLocalRpc.astConnAuth));
 }
 
 bool_t bf__rpc_conn_bind(dm_in dm_conn_id_t u64ConnID, dm_in uint32 u32Role)
@@ -145,6 +156,7 @@ bool_t bf__rpc_conn_bind(dm_in dm_conn_id_t u64ConnID, dm_in uint32 u32Role)
   pstE->u64ConnID = u64ConnID;
   pstE->bAuthed = DM_TRUE;
   pstE->u32BoundRole = u32Role;
+  pstE->u64AuthEpoch = bf__rpc_session_auth_epoch();
   return DM_TRUE;
 }
 
@@ -250,11 +262,17 @@ void bf__rpc_sec_deny_log(dm_in const char *pcOp, dm_in int iRc, dm_in const cha
                  pcSafeReason);
 }
 
-bf__rpc_tok_kind_et bf__rpc_classify_auth_token(dm_in const char *pcCandidate)
+bf__rpc_tok_kind_et bf__rpc_classify_auth_token_dev(dm_in const char *pcCandidate,
+                                                    dm_out char *pcMobileDevOutOpt,
+                                                    dm_in size_t uDevCap)
 {
   size_t uExpLen = 0u;
   size_t uGotLen = 0u;
 
+  if ((NULL != pcMobileDevOutOpt) && (uDevCap > 0u))
+  {
+    pcMobileDevOutOpt[0] = '\0';
+  }
   if (DM_FALSE == g_stLocalRpc.bHasAuthToken)
   {
     return BF_RPC_TOK_NOAUTH;
@@ -270,11 +288,52 @@ bf__rpc_tok_kind_et bf__rpc_classify_auth_token(dm_in const char *pcCandidate)
   {
     return BF_RPC_TOK_LOCAL;
   }
-  if (DM_TRUE == bf_cluster_session_token_verify(pcCandidate))
+  if ((NULL != pcMobileDevOutOpt) && (uDevCap > 0u))
+  {
+    if (DM_TRUE == bf_cluster_session_token_verify_dev(pcCandidate, pcMobileDevOutOpt, uDevCap))
+    {
+      return BF_RPC_TOK_MOBILE;
+    }
+  }
+  else if (DM_TRUE == bf_cluster_session_token_verify(pcCandidate))
   {
     return BF_RPC_TOK_MOBILE;
   }
   return BF_RPC_TOK_NONE;
+}
+
+bf__rpc_tok_kind_et bf__rpc_classify_auth_token(dm_in const char *pcCandidate)
+{
+  return bf__rpc_classify_auth_token_dev(pcCandidate, NULL, 0u);
+}
+
+void bf__rpc_ws_mobile_track(dm_io bf__rpc_ws_conn_st *pstWs, dm_in const char *pcDevID)
+{
+  if ((NULL == pstWs) || (DM_ROLE_MOBILE != pstWs->u32Role) || (NULL == pcDevID) ||
+      ('\0' == pcDevID[0]))
+  {
+    return;
+  }
+  if (0 == strcmp(pstWs->acMobileDevID, pcDevID))
+  {
+    return;
+  }
+  if ('\0' != pstWs->acMobileDevID[0])
+  {
+    bf_cluster_mobile_session_set(pstWs->acMobileDevID, DM_FALSE);
+  }
+  bf_str_copy(pstWs->acMobileDevID, sizeof(pstWs->acMobileDevID), pcDevID);
+  bf_cluster_mobile_session_set(pstWs->acMobileDevID, DM_TRUE);
+}
+
+void bf__rpc_ws_mobile_untrack(dm_io bf__rpc_ws_conn_st *pstWs)
+{
+  if ((NULL == pstWs) || ('\0' == pstWs->acMobileDevID[0]))
+  {
+    return;
+  }
+  bf_cluster_mobile_session_set(pstWs->acMobileDevID, DM_FALSE);
+  pstWs->acMobileDevID[0] = '\0';
 }
 
 bf__rpc_tok_kind_et bf__rpc_http_classify_req(dm_in const dm_http_req_st *pstReq,
@@ -755,7 +814,11 @@ bool_t bf__rpc_http_origin_is_allowed(dm_in const char *pcOrigin)
   }
   if ((0 == strcmp(pcOrigin, "null")) || (0 == strncmp(pcOrigin, "file://", 7u)) ||
       (0 == strncmp(pcOrigin, "app://", 6u)) || (0 == strncmp(pcOrigin, "bfplugin://", 11u)) ||
-      (0 == strcmp(pcOrigin, "botflow://app")))
+      (0 == strcmp(pcOrigin, "botflow://app")) ||
+      (0 == strcmp(pcOrigin, "http://appassets.androidplatform.net")) ||
+      (0 == strcmp(pcOrigin, "https://appassets.androidplatform.net")) ||
+      (0 == strcmp(pcOrigin, "http://appassets.botflow.local")) ||
+      (0 == strcmp(pcOrigin, "https://appassets.botflow.local")))
   {
     return DM_TRUE;
   }
@@ -770,23 +833,46 @@ bool_t bf__rpc_http_origin_is_allowed(dm_in const char *pcOrigin)
   return DM_FALSE;
 }
 
-const char *bf__rpc_http_build_cors_ct(dm_in const char *pcBaseCt, dm_in const char *pcOrigin,
-                                       dm_out char *pcBuf, dm_in size_t uCap)
+uint32 bf__rpc_http_append_cors_hdrs(dm_in const char *pcOrigin, dm_out dm_http_hdr_kv_st *pastHdrs,
+                                     dm_in uint32 u32Cap)
 {
-  const char *pcCt = ((NULL != pcBaseCt) && ('\0' != pcBaseCt[0])) ? pcBaseCt : "application/json";
-  if ((NULL == pcOrigin) || ('\0' == pcOrigin[0]) || (NULL == pcBuf) || (uCap < 320u) ||
-      (DM_FALSE == bf__rpc_http_origin_is_allowed(pcOrigin)))
+  static const char s_acMethods[] = "GET, POST, OPTIONS";
+  static const char s_acHeaders[] =
+      "Content-Type, Authorization, X-BotFlow-Token, X-BotFlow-Filename, X-BotFlow-Mime, "
+      "X-BotFlow-Proj-Id, X-Sensitive-Frame, X-BF-Frame-Flags";
+
+  if ((NULL == pcOrigin) || ('\0' == pcOrigin[0]) || (NULL == pastHdrs) ||
+      (u32Cap < BF_RPC_CORS_HDR_CAP) || (DM_FALSE == bf__rpc_http_origin_is_allowed(pcOrigin)))
   {
-    return pcCt;
+    return 0u;
   }
-  (void)snprintf(pcBuf, uCap,
-                 "%s\r\n"
-                 "Access-Control-Allow-Origin: %s\r\n"
-                 "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
-                 "Access-Control-Allow-Headers: Content-Type, Authorization, X-BotFlow-Token, "
-                 "X-BotFlow-Filename, X-BotFlow-Mime, X-BotFlow-Proj-Id, X-Sensitive-Frame, "
-                 "X-BF-Frame-Flags\r\n"
-                 "Vary: Origin",
-                 pcCt, pcOrigin);
-  return pcBuf;
+  pastHdrs[0].pcName = "Access-Control-Allow-Origin";
+  pastHdrs[0].pcValue = pcOrigin;
+  pastHdrs[1].pcName = "Access-Control-Allow-Methods";
+  pastHdrs[1].pcValue = s_acMethods;
+  pastHdrs[2].pcName = "Access-Control-Allow-Headers";
+  pastHdrs[2].pcValue = s_acHeaders;
+  pastHdrs[3].pcName = "Vary";
+  pastHdrs[3].pcValue = "Origin";
+  return BF_RPC_CORS_HDR_CAP;
+}
+
+int bf__rpc_http_reply_cors(dm_in dm_conn_id_t u64ConnID, dm_in const char *pcOrigin,
+                            dm_in int iStatus, dm_in const char *pcBaseCt, dm_in const void *pvBody,
+                            dm_in uint32 u32Len)
+{
+  dm_http_hdr_kv_st astHdrs[BF_RPC_CORS_HDR_CAP];
+  dm_http_resp_st stResp;
+  uint32 u32Cnt = bf__rpc_http_append_cors_hdrs(pcOrigin, astHdrs, BF_RPC_CORS_HDR_CAP);
+
+  memset(&stResp, 0, sizeof(stResp));
+  stResp.iStatus = iStatus;
+  stResp.pcContentType =
+      ((NULL != pcBaseCt) && ('\0' != pcBaseCt[0])) ? pcBaseCt : "application/json";
+  stResp.pastExtraHdrs = (u32Cnt > 0u) ? astHdrs : NULL;
+  stResp.u32ExtraHdrCount = u32Cnt;
+  stResp.pvBody = pvBody;
+  stResp.u32BodyLen = u32Len;
+  stResp.bForceClose = DM_FALSE;
+  return dm_http_reply_ex(u64ConnID, &stResp);
 }

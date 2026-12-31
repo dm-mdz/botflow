@@ -9,6 +9,7 @@
 
 #define DM_LOG_MOD "api.acp.probe.agy"
 
+#include "adapters/bf_acp_adapter.h"
 #include "bf_api_acp_priv.h"
 
 #include <dm/fs_util.h>
@@ -106,117 +107,27 @@ static bool_t bf_acp__probe_is_err_status(dm_in const char *pcStatus)
              : DM_FALSE;
 }
 
-static bool_t bf_acp__probe_path_exists(dm_in const char *pcPath)
-{
-  dm_fs_st stFs;
-  bool_t bOk = DM_FALSE;
-
-  if ((NULL == pcPath) || ('\0' == pcPath[0]))
-  {
-    return DM_FALSE;
-  }
-  memset(&stFs, 0, sizeof(stFs));
-  if (0 == dm_fs_stat(NULL, &stFs, pcPath, NULL))
-  {
-    bOk = DM_TRUE;
-  }
-  dm_fs_req_cleanup(&stFs);
-  return bOk;
-}
-
 bool_t bf_acp__probe_resolve_path(dm_in const char *pcVendor, dm_in const char *pcSessID,
                                   dm_out char *pcPath, dm_in size_t uCap)
 {
-  const char *pcEnv = NULL;
-  const char *pcHome = NULL;
-  int iN = 0;
+  const bf_vendor_harness_caps_st *pstHC = NULL;
+  const bf_acp_adapter_vtbl_st *pstAdp = NULL;
+  const char *pcUseVendor = ((NULL != pcVendor) && ('\0' != pcVendor[0]))
+                                ? pcVendor
+                                : g_astBfVendorHarnessCaps[0].pcVendorID;
 
   if ((NULL == pcPath) || (0u == uCap) || (DM_FALSE == bf_acp__probe_sess_id_safe(pcSessID)))
   {
     return DM_FALSE;
   }
   pcPath[0] = '\0';
-  if ((NULL != pcVendor) && (0 == strcmp(pcVendor, "codex")))
+  pstHC = bf_vendor_harness_caps_by_id(pcUseVendor);
+  pstAdp = bf_acp_adapter_get(pcUseVendor);
+  if ((NULL == pstHC) || (NULL == pstAdp) || (NULL == pstAdp->pfResolveTranscriptPath))
   {
-    pcEnv = getenv("CODEX_HOME");
-    if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
-    {
-      iN = snprintf(pcPath, uCap, "%s/sessions/%s.jsonl", pcEnv, pcSessID);
-      return ((iN > 0) && ((size_t)iN < uCap)) ? DM_TRUE : DM_FALSE;
-    }
-    pcEnv = getenv("HOME");
-    if ((NULL == pcEnv) || ('\0' == pcEnv[0]))
-    {
-      pcEnv = getenv("USERPROFILE");
-    }
-    if ((NULL == pcEnv) || ('\0' == pcEnv[0]))
-    {
-      return DM_FALSE;
-    }
-    iN = snprintf(pcPath, uCap, "%s/.codex/sessions/%s.jsonl", pcEnv, pcSessID);
-    return ((iN > 0) && ((size_t)iN < uCap)) ? DM_TRUE : DM_FALSE;
+    return DM_FALSE;
   }
-
-  /* P1: 显式环境变量覆盖目录 */
-  pcEnv = getenv("ANTIGRAVITY_APP_DATA_DIR");
-  if ((NULL != pcEnv) && ('\0' != pcEnv[0]))
-  {
-    iN = snprintf(pcPath, uCap, "%s/brain/%s/.system_generated/logs/transcript.jsonl", pcEnv,
-                  pcSessID);
-    return ((iN > 0) && ((size_t)iN < uCap)) ? DM_TRUE : DM_FALSE;
-  }
-
-  pcHome = getenv("HOME");
-  if ((NULL == pcHome) || ('\0' == pcHome[0]))
-  {
-    pcHome = getenv("USERPROFILE");
-  }
-  /* P2: 宿主原生 ~/.gemini/antigravity-cli/brain/<sess>（BF-642 优先） */
-  if ((NULL != pcHome) && ('\0' != pcHome[0]))
-  {
-    iN = snprintf(pcPath, uCap,
-                  "%s/.gemini/antigravity-cli/brain/%s/.system_generated/logs/transcript.jsonl",
-                  pcHome, pcSessID);
-    if ((iN > 0) && ((size_t)iN < uCap) && (DM_TRUE == bf_acp__probe_path_exists(pcPath)))
-    {
-      return DM_TRUE;
-    }
-    /* P3: 宿主原生 ~/.gemini/antigravity/brain/<sess> */
-    iN = snprintf(pcPath, uCap,
-                  "%s/.gemini/antigravity/brain/%s/.system_generated/logs/transcript.jsonl", pcHome,
-                  pcSessID);
-    if ((iN > 0) && ((size_t)iN < uCap) && (DM_TRUE == bf_acp__probe_path_exists(pcPath)))
-    {
-      return DM_TRUE;
-    }
-  }
-  /* P4: 历史隔离目录只读兼容回退（即使 HOME/USERPROFILE 均未设置亦可执行） */
-  if ('\0' != g_stAcpMgr.acDataDir[0])
-  {
-    static const char *const s_apcProfs[] = {"code", "minimal"};
-    uint32 u32P = 0u;
-    for (u32P = 0u; u32P < (uint32)ARRAY_SIZE(s_apcProfs); u32P++)
-    {
-      iN = snprintf(pcPath, uCap,
-                    "%s/agy_profiles/%s/antigravity-cli/brain/%s/.system_generated/logs/"
-                    "transcript.jsonl",
-                    g_stAcpMgr.acDataDir, s_apcProfs[u32P], pcSessID);
-      if ((iN > 0) && ((size_t)iN < uCap) && (DM_TRUE == bf_acp__probe_path_exists(pcPath)))
-      {
-        return DM_TRUE;
-      }
-    }
-  }
-  /* 默认回退至 P2 规范路径 */
-  if ((NULL != pcHome) && ('\0' != pcHome[0]))
-  {
-    iN = snprintf(pcPath, uCap,
-                  "%s/.gemini/antigravity-cli/brain/%s/.system_generated/logs/transcript.jsonl",
-                  pcHome, pcSessID);
-    return ((iN > 0) && ((size_t)iN < uCap)) ? DM_TRUE : DM_FALSE;
-  }
-  pcPath[0] = '\0';
-  return DM_FALSE;
+  return pstAdp->pfResolveTranscriptPath(pstHC, pcSessID, g_stAcpMgr.acDataDir, pcPath, uCap);
 }
 
 static void bf_acp__probe_scan_line(dm_in const char *pcLine, dm_in size_t uLen,
@@ -434,6 +345,12 @@ typedef struct bf_acp_probe_cache_ent
 static bf_acp_probe_cache_ent_st s_astProbeCache[BF_ACP_PROBE_CACHE_MAX];
 static uint64 s_u64ProbeCacheTick = 0u;
 
+void bf_acp_agy_probe_cache_reset(void)
+{
+  memset(s_astProbeCache, 0, sizeof(s_astProbeCache));
+  s_u64ProbeCacheTick = 0u;
+}
+
 static bf_acp_probe_cache_ent_st *bf_acp__probe_cache_get(dm_in const char *pcPath)
 {
   uint32 u32I = 0u;
@@ -519,7 +436,7 @@ void bf_acp_probe_slot_compacts(dm_io bf_acp_slot_st *pstSlot)
   {
     return;
   }
-  if ((0 != strcmp(pstSlot->acVendor, "agy")) && (0 != strcmp(pstSlot->acVendor, "codex")))
+  if (DM_FALSE == bf_vendor_harness_supports_compact_probe(pstSlot->acVendor))
   {
     return;
   }

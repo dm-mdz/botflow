@@ -66,26 +66,14 @@ typedef struct bf__pp_rewrite_spec
   int64 i64ProjID;
   bool_t bSetScopeID;
   char acScopeID[64];
+  bool_t bSetDeviceID;
+  char acDeviceID[BF_PP_UID_CAP];
   bool_t bZeroMsgID;
 } bf__pp_rewrite_spec_st;
 
 static bool_t g_bPeerPushSubActive = DM_FALSE;
 
 /* ======================== 本地设备与可达对端枚举 ======================== */
-
-static void bf__pp_get_local_dev(dm_out char *pcOut, dm_in size_t uCap)
-{
-  bf_cluster_status_st stCl;
-
-  pcOut[0] = '\0';
-  memset(&stCl, 0, sizeof(stCl));
-  if ((DM_OK == bf_cluster_status_get(&stCl)) && ('\0' != stCl.acLocalDeviceID[0]))
-  {
-    bf_str_copy(pcOut, uCap, stCl.acLocalDeviceID);
-    return;
-  }
-  bf_str_copy(pcOut, uCap, g_stLocalRpc.acLocalDeviceID);
-}
 
 static bool_t bf__pp_is_remote_dev(dm_in const char *pcDev, dm_in const char *pcLocalDev)
 {
@@ -122,7 +110,7 @@ static uint32 bf__pp_collect_targets(dm_in const char *pcExcludePeerOpt,
   uint32 u32Out = 0u;
   uint32 u32I = 0u;
 
-  bf__pp_get_local_dev(acLocalDev, sizeof(acLocalDev));
+  bf__rpc_local_dev_copy(acLocalDev, sizeof(acLocalDev));
   u32Direct = bf_svc_sync_list_authed_peers(aacDirect, BF_PP_PEER_CAP);
   for (u32I = 0u; (u32I < u32Direct) && (u32Out < u32Cap); u32I++)
   {
@@ -169,46 +157,10 @@ static uint32 bf__pp_collect_targets(dm_in const char *pcExcludePeerOpt,
 
 /* ======================== RFC 8259 顶层无损 JSON 改写 ======================== */
 
-static size_t bf__pp_skip_ws(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uPos)
-{
-  while ((uPos < uLen) &&
-         ((' ' == pcS[uPos]) || ('\t' == pcS[uPos]) || ('\r' == pcS[uPos]) || ('\n' == pcS[uPos])))
-  {
-    uPos++;
-  }
-  return uPos;
-}
-
-static bool_t bf__pp_scan_str(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
-                              dm_out size_t *puEnd)
-{
-  size_t uP = uStart + 1u;
-
-  if ((uStart >= uLen) || ('"' != pcS[uStart]))
-  {
-    return DM_FALSE;
-  }
-  while (uP < uLen)
-  {
-    if ('\\' == pcS[uP])
-    {
-      uP += 2u;
-      continue;
-    }
-    if ('"' == pcS[uP])
-    {
-      *puEnd = uP + 1u;
-      return DM_TRUE;
-    }
-    uP++;
-  }
-  return DM_FALSE;
-}
-
 static bool_t bf__pp_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in size_t uStart,
                               dm_out size_t *puEnd)
 {
-  size_t uValStart = bf__pp_skip_ws(pcS, uLen, uStart);
+  size_t uValStart = bf_json_scan_skip_ws(pcS, uLen, uStart);
   size_t uP = uValStart;
   uint32 u32Depth = 0u;
 
@@ -218,7 +170,7 @@ static bool_t bf__pp_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in si
   }
   if ('"' == pcS[uP])
   {
-    return bf__pp_scan_str(pcS, uLen, uP, puEnd);
+    return bf_json_scan_str(pcS, uLen, uP, puEnd);
   }
   if (('{' == pcS[uP]) || ('[' == pcS[uP]))
   {
@@ -227,7 +179,7 @@ static bool_t bf__pp_scan_val(dm_in const char *pcS, dm_in size_t uLen, dm_in si
       char c = pcS[uP];
       if ('"' == c)
       {
-        if (DM_FALSE == bf__pp_scan_str(pcS, uLen, uP, &uP))
+        if (DM_FALSE == bf_json_scan_str(pcS, uLen, uP, &uP))
         {
           return DM_FALSE;
         }
@@ -277,14 +229,15 @@ static bool_t bf__pp_rewrite_top_json(dm_in const char *pcJson, dm_in size_t uLe
                                       dm_in const bf__pp_rewrite_spec_st *pstSpec,
                                       dm_io bf_jbuf_st *pstOut)
 {
-  size_t uP = bf__pp_skip_ws(pcJson, uLen, 0u);
+  size_t uP = bf_json_scan_skip_ws(pcJson, uLen, 0u);
   bool_t bNeedComma = DM_FALSE;
+  bool_t bSawDeviceID = DM_FALSE;
 
   if ((uP >= uLen) || ('{' != pcJson[uP]))
   {
     return DM_FALSE;
   }
-  uP = bf__pp_skip_ws(pcJson, uLen, uP + 1u);
+  uP = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
   bf__jbuf_init(pstOut, uLen + 64u);
   bf__jbuf_append(pstOut, "{");
 
@@ -296,20 +249,20 @@ static bool_t bf__pp_rewrite_top_json(dm_in const char *pcJson, dm_in size_t uLe
     const char *pcKey = NULL;
     size_t uKeyLen = 0u;
 
-    if (DM_FALSE == bf__pp_scan_str(pcJson, uLen, uP, &uKeyEnd))
+    if (DM_FALSE == bf_json_scan_str(pcJson, uLen, uP, &uKeyEnd))
     {
       bf__jbuf_fini(pstOut);
       return DM_FALSE;
     }
     pcKey = pcJson + uP + 1u;
     uKeyLen = (uKeyEnd - uP) - 2u;
-    uP = bf__pp_skip_ws(pcJson, uLen, uKeyEnd);
+    uP = bf_json_scan_skip_ws(pcJson, uLen, uKeyEnd);
     if ((uP >= uLen) || (':' != pcJson[uP]))
     {
       bf__jbuf_fini(pstOut);
       return DM_FALSE;
     }
-    uValStart = bf__pp_skip_ws(pcJson, uLen, uP + 1u);
+    uValStart = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
     if (DM_FALSE == bf__pp_scan_val(pcJson, uLen, uValStart, &uValEnd))
     {
       bf__jbuf_fini(pstOut);
@@ -340,6 +293,12 @@ static bool_t bf__pp_rewrite_top_json(dm_in const char *pcJson, dm_in size_t uLe
       bf__jbuf_kv_str(pstOut, bNeedComma, "scope_id", pstSpec->acScopeID);
       bNeedComma = DM_TRUE;
     }
+    else if ((DM_TRUE == pstSpec->bSetDeviceID) && bf__pp_key_eq(pcKey, uKeyLen, "device_id"))
+    {
+      bf__jbuf_kv_str(pstOut, bNeedComma, "device_id", pstSpec->acDeviceID);
+      bNeedComma = DM_TRUE;
+      bSawDeviceID = DM_TRUE;
+    }
     else if ((DM_TRUE == pstSpec->bZeroMsgID) && bf__pp_key_eq(pcKey, uKeyLen, "msg_id"))
     {
       bf__jbuf_kv_i64(pstOut, bNeedComma, "msg_id", 0);
@@ -357,13 +316,17 @@ static bool_t bf__pp_rewrite_top_json(dm_in const char *pcJson, dm_in size_t uLe
       bNeedComma = DM_TRUE;
     }
 
-    uP = bf__pp_skip_ws(pcJson, uLen, uValEnd);
+    uP = bf_json_scan_skip_ws(pcJson, uLen, uValEnd);
     if ((uP < uLen) && (',' == pcJson[uP]))
     {
-      uP = bf__pp_skip_ws(pcJson, uLen, uP + 1u);
+      uP = bf_json_scan_skip_ws(pcJson, uLen, uP + 1u);
     }
   }
 
+  if ((DM_TRUE == pstSpec->bSetDeviceID) && (DM_FALSE == bSawDeviceID))
+  {
+    bf__jbuf_kv_str(pstOut, bNeedComma, "device_id", pstSpec->acDeviceID);
+  }
   bf__jbuf_append(pstOut, "}");
   if ((DM_TRUE == pstOut->bOom) || (NULL == pstOut->pcBuf) || (0u == pstOut->uLen))
   {
@@ -379,7 +342,7 @@ static bool_t bf__pp_append_meta_json(dm_in const char *pcJson, dm_in size_t uLe
                                       dm_in const char *pcScopeProjUid, dm_in const char *pcExecDev,
                                       dm_io bf_jbuf_st *pstOut)
 {
-  size_t uStart = bf__pp_skip_ws(pcJson, uLen, 0u);
+  size_t uStart = bf_json_scan_skip_ws(pcJson, uLen, 0u);
   size_t uEnd = uLen;
   bool_t bComma = DM_TRUE;
   size_t uInner = 0u;
@@ -393,7 +356,7 @@ static bool_t bf__pp_append_meta_json(dm_in const char *pcJson, dm_in size_t uLe
   {
     return DM_FALSE;
   }
-  uInner = bf__pp_skip_ws(pcJson, uEnd - 1u, uStart + 1u);
+  uInner = bf_json_scan_skip_ws(pcJson, uEnd - 1u, uStart + 1u);
   if (uInner >= (uEnd - 1u))
   {
     bComma = DM_FALSE;
@@ -528,7 +491,7 @@ static bool_t bf__pp_prepare_tx_meta(dm_in uint16 u16TopicID, dm_in const dm_jso
   int64 i64TurnID = dm_json_int(pstR, "/turn_id", 0);
   char acLocalDev[64];
 
-  bf__pp_get_local_dev(acLocalDev, sizeof(acLocalDev));
+  bf__rpc_local_dev_copy(acLocalDev, sizeof(acLocalDev));
   if (BF_TOPIC_BOT == u16TopicID)
   {
     const char *pcStateName = dm_json_str(pstR, "/state_name", NULL);
@@ -590,8 +553,11 @@ static bool_t bf__pp_prepare_tx_meta(dm_in uint16 u16TopicID, dm_in const dm_jso
   {
     const char *pcEv = dm_json_str(pstR, "/event", "");
     const char *pcDev = dm_json_str(pstR, "/device_id", "");
-    if ((0 != strcmp(pcEv, "catalog_models_updated")) ||
-        (DM_TRUE == bf__pp_is_remote_dev(pcDev, acLocalDev)))
+    bool_t bAllowed =
+        ((0 == strcmp(pcEv, "catalog_models_updated")) || (0 == strcmp(pcEv, "acct.quota.updated")))
+            ? DM_TRUE
+            : DM_FALSE;
+    if ((DM_FALSE == bAllowed) || (DM_TRUE == bf__pp_is_remote_dev(pcDev, acLocalDev)))
     {
       return DM_FALSE;
     }
@@ -928,7 +894,8 @@ static void bf__pp_rx_task_or_todo(dm_in uint16 u16TopicID, dm_in const dm_json_
   }
 }
 
-static void bf__pp_rx_acct(dm_in const char *pcSrcPeerID, dm_in const dm_json_val_t *pstR)
+static void bf__pp_rx_acct(dm_in const char *pcSrcPeerID, dm_in const dm_json_val_t *pstR,
+                           dm_in const char *pcJson, dm_in uint32 u32Len)
 {
   const char *pcEv = dm_json_str(pstR, "/event", "");
   const char *pcVendor = dm_json_str(pstR, "/vendor", "");
@@ -936,7 +903,7 @@ static void bf__pp_rx_acct(dm_in const char *pcSrcPeerID, dm_in const dm_json_va
   uint64 u64Cnt = dm_json_u64(pstR, "/model_count", 0u);
   bf_jbuf_st stOut;
 
-  if ((0 != strcmp(pcEv, "catalog_models_updated")) || ('\0' == pcVendor[0]))
+  if ('\0' == pcVendor[0])
   {
     return;
   }
@@ -944,19 +911,42 @@ static void bf__pp_rx_acct(dm_in const char *pcSrcPeerID, dm_in const dm_json_va
   {
     pcDev = pcSrcPeerID;
   }
-  bf__jbuf_init(&stOut, 256u);
-  bf__jbuf_append(&stOut, "{");
-  bf__jbuf_kv_str(&stOut, DM_FALSE, "event", "catalog_models_updated");
-  bf__jbuf_kv_str(&stOut, DM_TRUE, "vendor", pcVendor);
-  bf__jbuf_kv_str(&stOut, DM_TRUE, "device_id", pcDev);
-  bf__jbuf_kv_u64(&stOut, DM_TRUE, "model_count", u64Cnt);
-  bf__jbuf_append(&stOut, "}");
-  if ((DM_FALSE == stOut.bOom) && (NULL != stOut.pcBuf) && (stOut.uLen > 0u))
+  if (0 == strcmp(pcEv, "catalog_models_updated"))
   {
-    (void)push_emit_remote(BF_TOPIC_ACCT, "peer.catalog.models_updated", stOut.pcBuf,
-                           (uint32)stOut.uLen);
+    bf__jbuf_init(&stOut, 256u);
+    bf__jbuf_append(&stOut, "{");
+    bf__jbuf_kv_str(&stOut, DM_FALSE, "event", "catalog_models_updated");
+    bf__jbuf_kv_str(&stOut, DM_TRUE, "vendor", pcVendor);
+    bf__jbuf_kv_str(&stOut, DM_TRUE, "device_id", pcDev);
+    bf__jbuf_kv_u64(&stOut, DM_TRUE, "model_count", u64Cnt);
+    bf__jbuf_append(&stOut, "}");
+    if ((DM_FALSE == stOut.bOom) && (NULL != stOut.pcBuf) && (stOut.uLen > 0u))
+    {
+      (void)push_emit_remote(BF_TOPIC_ACCT, "peer.catalog.models_updated", stOut.pcBuf,
+                             (uint32)stOut.uLen);
+    }
+    bf__jbuf_fini(&stOut);
+    return;
   }
-  bf__jbuf_fini(&stOut);
+  if (0 == strcmp(pcEv, "acct.quota.updated"))
+  {
+    bf__pp_rewrite_spec_st stSpec;
+    memset(&stSpec, 0, sizeof(stSpec));
+    if (0 == strcmp(dm_json_str(pstR, "/device_id", ""), ""))
+    {
+      stSpec.bSetDeviceID = DM_TRUE;
+      bf_str_copy(stSpec.acDeviceID, sizeof(stSpec.acDeviceID), pcDev);
+    }
+    if (DM_TRUE == bf__pp_rewrite_top_json(pcJson, (size_t)u32Len, &stSpec, &stOut))
+    {
+      if ((DM_FALSE == stOut.bOom) && (NULL != stOut.pcBuf) && (stOut.uLen > 0u))
+      {
+        (void)push_emit_remote(BF_TOPIC_ACCT, "peer.acct.quota.updated", stOut.pcBuf,
+                               (uint32)stOut.uLen);
+      }
+      bf__jbuf_fini(&stOut);
+    }
+  }
 }
 
 void bf__rpc_peer_push_on_remote_rx(dm_in const char *pcSrcPeerID, dm_in uint16 u16TopicID,
@@ -991,7 +981,7 @@ void bf__rpc_peer_push_on_remote_rx(dm_in const char *pcSrcPeerID, dm_in uint16 
   }
   else if (BF_TOPIC_ACCT == u16TopicID)
   {
-    bf__pp_rx_acct(pcSrcPeerID, pstR);
+    bf__pp_rx_acct(pcSrcPeerID, pstR, pcJson, u32Len);
   }
   dm_json_doc_free(pstDoc);
 }
@@ -1012,7 +1002,7 @@ void bf__rpc_peer_push_on_peer_authed(dm_in const char *pcPeerID, dm_io void *pv
   }
   /* Wave-3B P2-1: 对端认证上线立即失效本机语音代理缓存，确保就近选主及时感知新上线节点 */
   bf__rpc_proxy_voice_invalidate_cache();
-  bf__pp_get_local_dev(acLocalDev, sizeof(acLocalDev));
+  bf__rpc_local_dev_copy(acLocalDev, sizeof(acLocalDev));
   u32Cnt = push_presence_list_local_active(astActive, (uint32)ARRAY_SIZE(astActive));
   for (u32I = 0u; u32I < u32Cnt; u32I++)
   {

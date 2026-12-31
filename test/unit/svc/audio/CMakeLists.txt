@@ -1,0 +1,1 @@
+bf_add_unit_test(test_svc_audio_vad_cap test_svc_audio_vad_cap.c)

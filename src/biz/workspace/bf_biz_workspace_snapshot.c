@@ -637,10 +637,12 @@ static int ws__import_projects_db(dm_in dm_db_st *pstDb, dm_io ws_import_job_st 
       return iRc;
     ws__cache_proj_uid_upsert(dm_db_last_rowid(pstDb), pcUid);
 
-    iRc = dm_db_prep(pstDb,
-                     "INSERT OR REPLACE INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) "
-                     "VALUES(?1, ?2, ?3);",
-                     &pstStmt);
+    iRc = dm_db_prep(
+        pstDb,
+        "INSERT INTO proj_ui_pref(proj_uid, home_modules_json, updated_ms) VALUES(?1, ?2, ?3) "
+        "ON CONFLICT(proj_uid) DO UPDATE SET home_modules_json=excluded.home_modules_json, "
+        "updated_ms=excluded.updated_ms;",
+        &pstStmt);
     if (DM_OK == iRc)
     {
       (void)dm_db_bind_text(pstStmt, 1, pcUid, -1);

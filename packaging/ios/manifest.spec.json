@@ -1,16 +1,23 @@
 {
   "platform": "ios-arm64",
-  "version": "3.0.0",
-  "release_manifest": "Payload/Runner.app/release-manifest.json",
+  "version": "3.1.0",
+  "release_manifest": "Payload/BotFlowTablet.app/release-manifest.json",
   "required_entries": [
     {
-      "path": "Payload/Runner.app/Frameworks/App.framework/App",
-      "min_bytes": 100000,
-      "arch": "macho-arm64"
+      "path": "Payload/BotFlowTablet.app/Info.plist",
+      "min_bytes": 200
     },
     {
-      "path": "Payload/Runner.app/Info.plist",
+      "path": "Payload/BotFlowTablet.app/PrivacyInfo.xcprivacy",
       "min_bytes": 200
+    },
+    {
+      "path": "Payload/BotFlowTablet.app/desktop_ui/index.html",
+      "min_bytes": 200
+    },
+    {
+      "path": "Payload/BotFlowTablet.app/desktop_ui/bf_mobile_host_shim.js",
+      "min_bytes": 1000
     }
   ]
 }

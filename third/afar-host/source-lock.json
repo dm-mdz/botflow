@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "component": "afar-host",
+  "license": "Apache-2.0",
+  "protocol": "af_direct_proto_v6",
+  "version": "0.6.4",
+  "source_commit": "d083ff566536ea80e00394479b84ce23f488b16b",
+  "targets": {
+    "darwin-arm64": {
+      "bundle_relpath": "BotFlow.app/Contents/Helpers/afar-host",
+      "binary_format": "macho_arm64",
+      "min_bytes": 65536,
+      "sha256": "3892384365853712500a6df9b691ccaf7b33f3a370e5a2f6cf586596d2610e67",
+      "requires_host_codesign": true
+    },
+    "win32-x64": {
+      "bundle_relpath": "resources/bin/afar-host.exe",
+      "binary_format": "pe_x64",
+      "min_bytes": 65536,
+      "sha256": "3dd9c5f83c60d494ec02999b84b9e587838868e90aef48ccfce5914d867327d3",
+      "requires_host_codesign": false
+    },
+    "linux-x64": {
+      "bundle_relpath": "resources/bin/afar-host",
+      "binary_format": "elf_x64",
+      "min_bytes": 65536,
+      "sha256": "f5c32def966dc289950fbb5a501f8d8f56251f4df10f4388e8e33a36192d0adc",
+      "requires_host_codesign": false
+    }
+  }
+}

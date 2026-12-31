@@ -24,154 +24,21 @@
 
 #define BF_TASK_IO_MAX_ITEMS 4096u
 
-typedef struct bf_tio_sb
-{
-  char *pcBuf;
-  size_t uLen;
-  size_t uCap;
-} bf_tio_sb_st;
+typedef bf_jbuf_st bf_tio_sb_st;
 
-static void bf_tio__sb_free(dm_io bf_tio_sb_st *pstSb)
+static inline void bf_tio__sb_free(dm_io bf_tio_sb_st *pstSb)
 {
-  if (NULL != pstSb->pcBuf)
-  {
-    dm_free_tag(pstSb->pcBuf);
-    pstSb->pcBuf = NULL;
-  }
-  pstSb->uLen = 0u;
-  pstSb->uCap = 0u;
+  bf_jbuf_fini(pstSb);
 }
 
-static int bf_tio__sb_grow(dm_io bf_tio_sb_st *pstSb, dm_in size_t uAdd)
+static inline int bf_tio__sb_app(dm_io bf_tio_sb_st *pstSb, dm_in const char *pcStr)
 {
-  size_t uNeed = pstSb->uLen + uAdd + 1u;
-  size_t uNewCap = 0u;
-  char *pcNew = NULL;
-
-  if (uNeed <= pstSb->uCap)
-  {
-    return DM_OK;
-  }
-  uNewCap = (0u == pstSb->uCap) ? 512u : pstSb->uCap;
-  while (uNewCap < uNeed)
-  {
-    uNewCap *= 2u;
-  }
-  if (NULL == pstSb->pcBuf)
-  {
-    pcNew = (char *)dm_malloc_tag(uNewCap, DM_MEM_TAG_SCENARIO);
-  }
-  else
-  {
-    pcNew = (char *)dm_realloc_tag(pstSb->pcBuf, uNewCap);
-  }
-  if (NULL == pcNew)
-  {
-    return DM_ALLOC;
-  }
-  pstSb->pcBuf = pcNew;
-  pstSb->uCap = uNewCap;
-  return DM_OK;
+  return bf_jbuf_append_s(pstSb, pcStr);
 }
 
-static int bf_tio__sb_app(dm_io bf_tio_sb_st *pstSb, dm_in const char *pcStr)
+static inline int bf_tio__sb_jstr(dm_io bf_tio_sb_st *pstSb, dm_in const char *pcStr)
 {
-  size_t uLen = 0u;
-  int iRc = DM_OK;
-
-  if (NULL == pcStr)
-  {
-    return DM_OK;
-  }
-  uLen = strlen(pcStr);
-  iRc = bf_tio__sb_grow(pstSb, uLen);
-  if (DM_OK != iRc)
-  {
-    return iRc;
-  }
-  if (uLen > 0u)
-  {
-    memcpy(pstSb->pcBuf + pstSb->uLen, pcStr, uLen);
-    pstSb->uLen += uLen;
-  }
-  pstSb->pcBuf[pstSb->uLen] = '\0';
-  return DM_OK;
-}
-
-static int bf_tio__sb_jstr(dm_io bf_tio_sb_st *pstSb, dm_in const char *pcStr)
-{
-  const unsigned char *pu8P = (const unsigned char *)((NULL != pcStr) ? pcStr : "");
-  size_t uLen = strlen((const char *)pu8P);
-  size_t uPos = 0u;
-  int iRc = bf_tio__sb_app(pstSb, "\"");
-
-  while ((DM_OK == iRc) && (uPos < uLen))
-  {
-    char acEsc[8];
-    unsigned char u8C = pu8P[uPos];
-    if (u8C >= 0x80u)
-    {
-      size_t uSeq = bf_utf8_valid_seq_len_n(pu8P + uPos, uLen - uPos);
-      if (uSeq > 0u)
-      {
-        memcpy(acEsc, pu8P + uPos, uSeq);
-        acEsc[uSeq] = '\0';
-        iRc = bf_tio__sb_app(pstSb, acEsc);
-        uPos += uSeq;
-      }
-      else
-      {
-        iRc = bf_tio__sb_app(pstSb, "\xEF\xBF\xBD");
-        uPos += 1u;
-      }
-      continue;
-    }
-    uPos++;
-    if ('"' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\\"");
-    }
-    else if ('\\' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\\\");
-    }
-    else if ('\b' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\b");
-    }
-    else if ('\f' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\f");
-    }
-    else if ('\n' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\n");
-    }
-    else if ('\r' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\r");
-    }
-    else if ('\t' == u8C)
-    {
-      iRc = bf_tio__sb_app(pstSb, "\\t");
-    }
-    else if (u8C < 0x20u)
-    {
-      (void)snprintf(acEsc, sizeof(acEsc), "\\u%04x", (unsigned)u8C);
-      iRc = bf_tio__sb_app(pstSb, acEsc);
-    }
-    else
-    {
-      acEsc[0] = (char)u8C;
-      acEsc[1] = '\0';
-      iRc = bf_tio__sb_app(pstSb, acEsc);
-    }
-  }
-  if (DM_OK == iRc)
-  {
-    iRc = bf_tio__sb_app(pstSb, "\"");
-  }
-  return iRc;
+  return bf_jbuf_append_json_str(pstSb, pcStr);
 }
 
 static bool_t bf_tio__has_table_db(dm_in dm_db_st *pstDb, dm_in const char *pcName)

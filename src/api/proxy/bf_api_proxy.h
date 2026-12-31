@@ -84,6 +84,8 @@ typedef struct bf_proxy_upstream
   uint32 u32CbFails;      /* 1..20 */
   uint32 u32CbCooldownMs; /* 1000..600000 */
   char acModelMapJson[512];
+  char acProtocol[32];   /* "openai_compat" | "anthropic_compat" | "gemini_compat" | "" */
+  char acTemplateID[64]; /* Optional preset template_id from proxy_templates.json */
   bf_proxy_bridge_mode_et eBridgeMode;
   bool_t bEnabled;
   int64 i64UpdatedMs;
@@ -100,6 +102,7 @@ typedef struct bf_proxy_upstream
 typedef struct bf_proxy_test_res
 {
   bool_t bReachable;
+  bool_t bAuthOk;
   int32 i32HttpStatus;
   uint32 u32LatencyMs;
   char acResolvedIp[64];
@@ -205,6 +208,8 @@ bool_t bf_proxy_resolve_acp_env(dm_out char *pcProxyUrl, dm_in size_t uUrlCap,
 bool_t bf_proxy_resolve_api_relay(dm_in const char *pcVendor, dm_out char *pcBaseUrl,
                                   dm_in size_t uUrlCap, dm_out char *pcToken, dm_in size_t uTokCap,
                                   dm_io void *pvUser);
+bool_t bf_proxy_build_opencode_config(dm_in bool_t bRestrictSubagents, dm_out char *pcJsonOut,
+                                      dm_in size_t uJsonCap, dm_io void *pvUser);
 void bf_proxy_compute_env_fp(dm_in const char *pcVendor, dm_out char *pcFpOut, dm_in size_t uCap,
                              dm_io void *pvUser);
 bool_t bf_proxy_usage_cfg_get(dm_out struct bf_usage_proxy_cfg *pstOut, dm_io void *pvUser);

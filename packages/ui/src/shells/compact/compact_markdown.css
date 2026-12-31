@@ -1,0 +1,55 @@
+/* BF-757: Narrow-screen mobile Markdown table & code block horizontal scroll rules */
+
+.bf-phone-chat-md .bf-md-table-scroll,
+.bf-phone-chat-md .bf-md-table-wrap {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  box-sizing: border-box;
+  margin: 8px 0;
+  border-radius: 10px;
+  border: 1px solid var(--ph-border, var(--color-border-subtle));
+  background: var(--ph-surface, var(--color-surface-card));
+}
+
+.bf-phone-chat-md .bf-md-table-scroll table,
+.bf-phone-chat-md .bf-md-table-wrap table {
+  width: max-content;
+  min-width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.48;
+}
+
+.bf-phone-chat-md .bf-md-table-scroll th,
+.bf-phone-chat-md .bf-md-table-scroll td,
+.bf-phone-chat-md .bf-md-table-wrap th,
+.bf-phone-chat-md .bf-md-table-wrap td {
+  min-width: 84px;
+  max-width: 240px;
+  padding: 6px 8px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.bf-phone-chat-md .bf-md-table-scroll th,
+.bf-phone-chat-md .bf-md-table-wrap th {
+  white-space: normal;
+}
+
+.bf-phone-chat-md .bf-md-code-wrap {
+  max-width: 100%;
+  border-radius: 12px;
+}
+
+.bf-phone-chat-md pre.bf-code-block {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  font-size: 12px;
+  line-height: 1.5;
+}

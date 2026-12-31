@@ -8,6 +8,8 @@
 
 #define DM_LOG_MOD "api.acp.watermark"
 
+#include "adapters/bf_acp_adapter.h"
+#include "bf_api_acp_handoff_ctx.h"
 #include "bf_api_acp_priv.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "svc/push/bf_dfx_log.h"
@@ -41,15 +43,23 @@ void bf_acp__watermark_resolve_caps(dm_in const bf_acp_slot_st *pstSlot,
                                     dm_in uint64 u64ContextWindow,
                                     dm_out bf_acp_econ_caps_st *pstOut)
 {
-  (void)pstSlot;
+  bf_acp_context_window_res_st stWinRes;
+  uint64 u64EffWin = u64ContextWindow;
+
   if (NULL == pstOut)
   {
     return;
   }
-  if (u64ContextWindow > 0u)
+  if ((NULL != pstSlot) && ('\0' != pstSlot->acVendor[0]) && (u64ContextWindow > 0u) &&
+      (DM_TRUE == bf_acp_adapter_resolve_context_window(pstSlot->acVendor, u64ContextWindow,
+                                                        DM_FALSE, 0u, &stWinRes)))
   {
-    pstOut->u64YellowTokens = (u64ContextWindow * (uint64)BF_ACP_WATERMARK_SYNC_PCT) / 100u;
-    pstOut->u64RedTokens = bf_acp__mode_b_token_threshold(u64ContextWindow);
+    u64EffWin = stWinRes.u64EffectiveWindow;
+  }
+  if (u64EffWin > 0u)
+  {
+    pstOut->u64YellowTokens = (u64EffWin * (uint64)BF_ACP_WATERMARK_SYNC_PCT) / 100u;
+    pstOut->u64RedTokens = bf_acp__mode_b_token_threshold(u64EffWin);
     pstOut->u64HandoffTokens = pstOut->u64RedTokens;
     return;
   }
@@ -68,6 +78,8 @@ void bf_acp__watermark_reset_slot(dm_io bf_acp_slot_st *pstSlot)
   pstSlot->u64CumTokens = 0u;
   pstSlot->u64LastUsedTokens = 0u;
   pstSlot->u64LastContextWindow = 0u;
+  pstSlot->u64NativeContextWindow = 0u;
+  bf_acp__billing_reset_thread(pstSlot);
   pstSlot->bHasContextThisTurn = DM_FALSE;
   pstSlot->u32ToolCallsThisTurn = 0u;
   pstSlot->acLastContextSource[0] = '\0';
@@ -232,6 +244,8 @@ static void bf_acp__handoff_try_idle_boundary(dm_io bf_acp_slot_st *pstSlot)
       acMsg, sizeof(acMsg),
       "会话上下文已达临界水位（%u%%），已持久化 handoff_summary，下一轮将平滑切入干净新会话。",
       (unsigned)pstSlot->u32WatermarkPct);
+  (void)bf_acp_handoff_ctx_record_slot(pstSlot->i64ConvID, "checkpoint", BF_STATE_RING_T, acMsg,
+                                       (int64)pstSlot->u32TurnCount);
   bf_acp__emit_acp_notice(pstSlot->i64ConvID, pstSlot->i64BotID, "info", "ACP_WATERMARK_HANDOFF",
                           acMsg);
   pstSlot->eState = BF_ACP_ST_DRAINING;
@@ -380,22 +394,28 @@ void bf_acp__watermark_on_usage(dm_io bf_acp_slot_st *pstSlot, dm_in uint64 u64U
 void bf_acp__watermark_on_compaction_done(dm_io bf_acp_slot_st *pstSlot,
                                           dm_in uint64 u64AfterTokens)
 {
+  bf_acp_compaction_eval_st stEval;
   uint8 u8PrevZone = 0u;
 
-  (void)u64AfterTokens;
   if (NULL == pstSlot)
   {
     return;
   }
+  bf_acp_adapter_eval_post_compaction(pstSlot->acVendor, pstSlot->u32CompactCount, u64AfterTokens,
+                                      &stEval);
   u8PrevZone = pstSlot->u8WatermarkZone;
-  pstSlot->u32CompactCount++;
+  pstSlot->u32CompactCount = stEval.u32NextCompactCount;
   pstSlot->u32RedPctStreak = 0u;
   pstSlot->bPreCompactSynced = DM_FALSE;
   pstSlot->bCompactionDoneInTurn = DM_TRUE;
+  if (DM_FALSE == stEval.bContextKnown)
+  {
+    pstSlot->bHasContextThisTurn = DM_FALSE;
+  }
   pstSlot->u8WatermarkZone = bf_acp__watermark_calc_zone(pstSlot);
   bf_acp__watermark_sync_zone_db(pstSlot, u8PrevZone);
 
-  if (pstSlot->u32CompactCount >= BF_ACP_COMPACT_RED_CNT)
+  if (DM_TRUE == stEval.bShouldShift)
   {
     pstSlot->u32WatermarkLevel = 2u;
     pstSlot->bHandoffPendingIdle = DM_TRUE;
@@ -476,6 +496,18 @@ void bf_acp__watermark_on_turn_done(dm_io bf_acp_slot_st *pstSlot, dm_in uint64 
   }
   pstSlot->u8WatermarkZone = bf_acp__watermark_calc_zone(pstSlot);
   bf_acp__watermark_sync_zone_db(pstSlot, u8PrevZone);
+
+  /* BF-1106: 黄区（折叠>=3 或 已知窗口>=80%）轮末空闲边界触发无感换班评估（由 biz
+   * 校验零任务/排队/审批） */
+  if ((NULL != g_stAcpMgr.stHooks.pfOnHandoffBoundary) &&
+      (DM_FALSE == pstSlot->bHandoffPendingIdle) && (1u == pstSlot->u8WatermarkZone) &&
+      ((pstSlot->u32CompactCount >= BF_ACP_COMPACT_YELLOW_CNT) ||
+       ((DM_TRUE == bWinKnown) && (pstSlot->u32WatermarkPct >= 80u))))
+  {
+    pstSlot->bHandoffPendingIdle = DM_TRUE;
+    bf_acp__copy_str(pstSlot->acHandoffReason, sizeof(pstSlot->acHandoffReason),
+                     "yellow_idle_boundary");
+  }
 
   if ((NULL == g_stAcpMgr.stHooks.pfOnHandoffBoundary) &&
       ((pstSlot->u32TurnCount >= BF_ACP_WATERMARK_HANDOFF_TURNS) ||

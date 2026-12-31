@@ -29,6 +29,7 @@ int dm__posix_map_errno(dm_in int iSysErr);
 void dm__posix_close_extra_fds(dm_in int iKeepFd);
 void dm__posix_lift_fd(dm_io int *piFd);
 void dm__posix_clear_cloexec(dm_in int iFd);
+char **dm__posix_host_environ(void);
 void dm__posix_free_env(dm_io dm__posix_env_st *pstEnv);
 int dm__posix_build_env(dm_in const char *const *ppcInEnv, dm_in bool_t bEnsureTerm,
                         dm_in int iMemTag, dm_out dm__posix_env_st *pstOut);
@@ -40,5 +41,7 @@ int dm__posix_fd_read(dm_in int iFd, dm_out uint8 *pu8Buf, dm_in uint32 u32Cap,
                       dm_out uint32 *pu32ReadOut, dm_out bool_t *pbEofOut);
 int dm__posix_fd_write(dm_in int iFd, dm_in const uint8 *pu8Data, dm_in uint32 u32Len,
                        dm_out uint32 *pu32WrittenOut);
+void dm__posix_ensure_nosigpipe(dm_in int iFd);
+void dm__posix_reset_child_sigpipe(void);
 
 #endif /* DM_PROC_EXT_POSIX_COMMON_H */

@@ -51,6 +51,7 @@ BotFlow incorporates or depends on the following open-source software:
     Source: https://github.com/flutter/flutter
 
 11. Additional Desktop & Mobile Libraries
+    - miniaudio v0.11.26 (MIT-0 / Unlicense): https://github.com/mackron/miniaudio
     - DOMPurify (Apache-2.0, elected from dual MPL-2.0 OR Apache-2.0): https://github.com/cure53/DOMPurify
     - Lucide (ISC): https://github.com/lucide-icons/lucide
     - Marked (MIT): https://github.com/markedjs/marked
@@ -58,6 +59,14 @@ BotFlow incorporates or depends on the following open-source software:
     - Zod (MIT): https://github.com/colinhacks/zod
     - ws (MIT): https://github.com/websockets/ws
     - xterm.js / @xterm/xterm (MIT): https://github.com/xtermjs/xterm.js
+
+12. Bundled Vendor & OS Brand Vector Glyphs (offline inline SVGs)
+    - @lobehub/icons (MIT License): https://github.com/lobehub/lobe-icons
+    - simple-icons (CC0-1.0): https://github.com/simple-icons/simple-icons
+
+13. Embedded Remote Desktop Streaming (iOS/Mobile Direct Fusion)
+    - Afar_C (Apache License 2.0): MDZ first-party native remote-desktop engine
+    - libopus (BSD-3-Clause License): https://opus-codec.org/
 
 Full third-party license texts for native release dependencies are also bundled
 in release packages under `resources/licenses/`.

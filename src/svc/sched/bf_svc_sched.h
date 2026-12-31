@@ -69,6 +69,7 @@ void bf_svc_sched_fini(void);
 int bf_svc_sched_ensure_local(void);
 void bf_svc_sched_release_local(void);
 void sched_set_primary(dm_in bool_t bIsPrimary, dm_in uint64 u64ClusterEpoch);
+bool_t sched_is_primary(void);
 
 void bf_sched_deadline_init(dm_io bf_sched_deadline_st *pstDl, dm_in bf_sched_deadline_cb pfOnDue,
                             dm_io void *pvUser);

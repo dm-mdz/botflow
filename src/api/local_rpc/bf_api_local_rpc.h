@@ -68,6 +68,13 @@ typedef void (*bf_api_rpc_remote_turn_fn)(dm_in const char *pcOriginDeviceID, dm
                                           dm_in const char *pcBotUid, dm_in const char *pcConvUid,
                                           dm_in const char *pcPrompt,
                                           dm_in const char *pcAttachJson, dm_io void *pvUser);
+typedef int (*bf_api_rpc_remote_turn_epoch_fn)(dm_in const char *pcOriginDeviceID,
+                                               dm_in int64 i64TurnID, dm_in int64 i64ConvID,
+                                               dm_in int64 i64BotID, dm_in int64 i64BindEpoch,
+                                               dm_in const char *pcBotUid,
+                                               dm_in const char *pcConvUid,
+                                               dm_in const char *pcPrompt,
+                                               dm_in const char *pcAttachJson, dm_io void *pvUser);
 
 /* 出站代理持久化读写钩子（桥接至 api/proxy 独占 proxy_config 表，满足 BF-ARCH-01/02） */
 typedef int (*bf_api_rpc_proxy_get_fn)(dm_out bool_t *pbConfigured, dm_out char *pcUrl,
@@ -102,6 +109,8 @@ typedef struct bf_api_local_rpc_opt
   const char *pcAuthToken;     /* 本地鉴权令牌（可选，非空时校验 Authorization / hello token） */
   const char *pcLogFilePath;   /* 核心日志文件路径（供 dm.log.recent 覆盖全模块 DM_LOG_*） */
   const char *pcDataDir;       /* 核心数据目录（供 biz/voice 等本地配置落盘与惰性初始化） */
+  const char *
+      pcRootDataDir; /* 多账号根数据目录（accounts_registry.json 所在根目录，缺省回退 pcDataDir） */
   bf_api_rpc_ext_fn pfProxyDispatch; /* P4-C proxy.* (6913..6918) */
   void *pvProxyUser;
   bf_api_rpc_ext_fn pfAcpDispatch; /* P4-B agent.* (5377..5381) */
@@ -117,6 +126,7 @@ typedef struct bf_api_local_rpc_opt
   bf_api_rpc_remote_turn_steer_fn pfOnRemoteTurnSteer;
   void *pvRemoteTurnSteerUser;
   bf_api_rpc_remote_turn_fn pfOnRemoteTurnDispatch;
+  bf_api_rpc_remote_turn_epoch_fn pfOnRemoteTurnDispatchEpoch;
   void *pvRemoteTurnUser;
   bf_api_rpc_proxy_get_fn pfOutboundProxyGet;
   bf_api_rpc_proxy_set_fn pfOutboundProxySet;
@@ -153,11 +163,23 @@ int bf_api_local_rpc_browser_autofill(dm_in int64 i64ProjID, dm_in const char *p
                                       dm_in uint32 u32TimeoutMs, dm_in bf_api_rpc_done_cb pfDone,
                                       dm_io void *pvDoneUser, dm_io void *pvUser);
 
-/* BF-487: MCP -> 本地 Shell 浏览器 CDP 真实桥接入口（含 tail pvUser 以直挂 bf_api_mcp_opt_st） */
+/* BF-487 / BF-756 / BF-762: MCP -> 浏览器 CDP / Act 真实桥接入口（含 tail pvUser） */
 int bf_api_local_rpc_browser_cdp(dm_in int64 i64ProjID, dm_in const char *pcMethod,
                                  dm_in const char *pcUrlOpt, dm_in const char *pcParamsJsonOpt,
                                  dm_in uint32 u32TimeoutMs, dm_in bf_api_rpc_done_cb pfDone,
                                  dm_io void *pvDoneUser, dm_io void *pvUser);
+int bf_api_local_rpc_browser_cdp_ex(dm_in int64 i64ProjID, dm_in int64 i64BotIdOpt,
+                                    dm_in const char *pcMethod, dm_in const char *pcUrlOpt,
+                                    dm_in const char *pcPeerIdOpt, dm_in const char *pcTabIdOpt,
+                                    dm_in const char *pcParamsJsonOpt, dm_in uint32 u32TimeoutMs,
+                                    dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvDoneUser,
+                                    dm_io void *pvUser);
+int bf_api_local_rpc_browser_act(dm_in int64 i64ProjID, dm_in int64 i64BotIdOpt,
+                                 dm_in const char *pcAction, dm_in const char *pcUrlOpt,
+                                 dm_in const char *pcPeerIdOpt, dm_in const char *pcTabIdOpt,
+                                 dm_in const char *pcParamsJsonOpt, dm_in uint32 u32TimeoutMs,
+                                 dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvDoneUser,
+                                 dm_io void *pvUser);
 
 /* 跨设备 Channel 2 入站 RPC 统一入口（供同步传输层回调，自动路由至本地 RPC 总线） */
 void bf_api_local_rpc_on_peer_req(dm_in const char *pcSrcPeerID, dm_in uint32 u32ReqID,
@@ -171,6 +193,10 @@ const bf_rpc_meta_st *bf_api_local_rpc_find_by_name(dm_in const char *pcName);
 uint32 bf_api_local_rpc_count(void);
 const bf_rpc_meta_st *bf_api_local_rpc_at(dm_in uint32 u32Idx);
 const char *bf_api_local_rpc_boot_id(void);
+void bf_rpc_session_set_rebind_supported(dm_in bool_t bSupported);
+bool_t bf_rpc_session_take_rebind_req(void);
+bool_t bf_rpc_session_take_sup_exit42(void);
+void bf_rpc_session_set_switch_state(dm_in bool_t bSwitching);
 
 #ifdef __cplusplus
 }

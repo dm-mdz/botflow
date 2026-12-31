@@ -6,7 +6,6 @@
  */
 
 #include <dm.h>
-#include "../../common/bf_test_seams.h"
 #include <dm/db.h>
 #include <dm/fs_util.h>
 #include <dm/mem.h>
@@ -16,7 +15,10 @@
 #include "common/bf_common_util.h"
 #include "svc/sched/bf_svc_sched.h"
 #include "svc/sync/bf_svc_sync.h"
+#include "svc/sync/bf_svc_sync_priv.h"
 #include "svc/usage/bf_svc_usage_ext.h"
+
+extern uint32 sched_active_count(dm_in bf_sched_scope_et eScope);
 
 #include <stdio.h>
 #include <string.h>
@@ -323,9 +325,9 @@ static int tc_bf679_05_sync_rpc_64slot(void)
   for (u32I = 0u; u32I < 64u; u32I++)
   {
     uint32 u32Tmo = (0u == u32I) ? 25u : 15000u;
-    ASSERT_EQ(bf_svc_sync_rpc_call("dev_bf679_peer", 6401u, 0u, "{}", 2u, u32Tmo, on_rpc_resp,
-                                   &stStat),
-              DM_OK);
+    ASSERT_EQ(
+        bf_svc_sync_rpc_call("dev_bf679_peer", 6401u, 0u, "{}", 2u, u32Tmo, on_rpc_resp, &stStat),
+        DM_OK);
   }
   ASSERT_EQ(
       bf_svc_sync_rpc_call("dev_bf679_peer", 6401u, 0u, "{}", 2u, 5000u, on_rpc_resp, &stStat),

@@ -14,13 +14,14 @@
 #include "biz/cluster/bf_biz_cluster.h"
 #include "biz/tool/bf_biz_tool.h"
 #include "common/bf_dfx_log.h"
+#include "svc/cua/bf_cua_screen.h"
 #include "svc/push/bf_svc_push.h"
+#include "svc/sched/bf_svc_sched.h"
 
 #include <dm/fs_util.h>
 #include <dm/log.h>
 #include <dm/proc_ext.h>
-#include <dm/screen.h>
-
+#include <dm.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -85,12 +86,6 @@ typedef struct bf__cua_capture_work
   void *pvUser;
 } bf__cua_capture_work_st;
 
-static void bf__cb_on_timer_closed(dm_io dm_handle_st *pstH)
-{
-  if (NULL != pstH)
-    dm_free_tag(pstH);
-}
-
 typedef struct bf__cua_stream_mgr
 {
   bool_t bStreaming;
@@ -99,7 +94,7 @@ typedef struct bf__cua_stream_mgr
   uint32 u32FrameSeq;
   char acTargetDev[64];
   char acActivePeerCaller[64];
-  dm_timer_st *pstTimer;
+  bf_sched_deadline_st stStreamDl;
 } bf__cua_stream_mgr_st;
 
 static bf__cua_stream_mgr_st g_stCuaStream;
@@ -473,14 +468,14 @@ static void bf__cua_try_shrink_jpeg_work(dm_io bf__cua_capture_work_st *pstW, dm
 static void bf__cua_capture_work(dm_io dm_work_st *pstWork)
 {
   bf__cua_capture_work_st *pstW = container_of(pstWork, bf__cua_capture_work_st, stWork);
-  dm_screen_cap_res_st stCapRes;
+  bf_cua_screen_cap_res_st stCapRes;
   char *pcRaw = NULL;
   size_t uRawLen = 0u;
   int iRc = DM_UNSUPPORTED;
 
   memset(&stCapRes, 0, sizeof(stCapRes));
-  /* BF-390: 优先调用 DM 原生跨平台截屏（Windows GDI+JPEG/BMP），未内置时再走 CLI 工具 */
-  iRc = dm_screen_capture_file(pstW->acTmpFile, 1280u, &stCapRes);
+  /* BF-390/D7: 优先调用 svc/cua 原生跨平台截屏（Windows GDI+JPEG/BMP），未内置时再走 CLI 工具 */
+  iRc = bf_cua_screen_capture_file(pstW->acTmpFile, 1280u, &stCapRes);
   if (DM_OK == iRc)
   {
     pstW->u32Width = stCapRes.u32Width;
@@ -761,12 +756,17 @@ static int bf__cua_trigger_capture(dm_in const char *pcTargetDev, dm_in bool_t b
   return DM_OK;
 }
 
-static void bf__cua_stream_on_timer(dm_io dm_timer_st *pstTimer)
+static void bf__cua_stream_on_dl_due(dm_io void *pvUser)
 {
-  (void)pstTimer;
+  (void)pvUser;
   if (DM_FALSE == g_stCuaStream.bStreaming)
     return;
   (void)bf__cua_trigger_capture(g_stCuaStream.acTargetDev, DM_FALSE, DM_FALSE, NULL, NULL);
+  if (DM_TRUE == g_stCuaStream.bStreaming)
+  {
+    bf_sched_deadline_rearm(&g_stCuaStream.stStreamDl, DM_TRUE,
+                            (uint64)bf_now_mono_ms() + (uint64)BF_CUA_STREAM_INTERVAL_MS);
+  }
 }
 
 void bf__rpc_cua_stream_stop_internal(dm_in bool_t bEmitState)
@@ -774,16 +774,7 @@ void bf__rpc_cua_stream_stop_internal(dm_in bool_t bEmitState)
   bool_t bWas = g_stCuaStream.bStreaming;
   g_stCuaStream.bStreaming = DM_FALSE;
   g_stCuaStream.bLocalUiSubscribed = DM_FALSE;
-  if (NULL != g_stCuaStream.pstTimer)
-  {
-    dm_timer_st *pstT = g_stCuaStream.pstTimer;
-    g_stCuaStream.pstTimer = NULL;
-    (void)dm_timer_stop(pstT);
-    if (!dm_is_closing((dm_handle_st *)pstT))
-    {
-      dm_close((dm_handle_st *)pstT, bf__cb_on_timer_closed);
-    }
-  }
+  bf_sched_deadline_fini(&g_stCuaStream.stStreamDl);
   if ((DM_TRUE == bEmitState) && (DM_TRUE == bWas))
   {
     bf_jbuf_st stState;
@@ -889,21 +880,13 @@ bool_t bf__rpc_handle_cua_stream_action(dm_in const dm_json_val_t *pstRoot,
     }
     bf_str_copy(g_stCuaStream.acTargetDev, sizeof(g_stCuaStream.acTargetDev), pcTargetDev);
     g_stCuaStream.bStreaming = DM_TRUE;
-    if (NULL == g_stCuaStream.pstTimer)
+    if ((NULL == g_stCuaStream.stStreamDl.pfOnDue) ||
+        (DM_TRUE == g_stCuaStream.stStreamDl.bStopping))
     {
-      dm_timer_st *pstT = (dm_timer_st *)dm_calloc_tag(1u, sizeof(*pstT), BF_RPC_MEM_TAG);
-      if ((NULL != pstT) && (0 == dm_timer_init(dm_default_loop(), pstT)))
-      {
-        g_stCuaStream.pstTimer = pstT;
-        (void)dm_timer_start(pstT, bf__cua_stream_on_timer, BF_CUA_STREAM_INTERVAL_MS,
-                             BF_CUA_STREAM_INTERVAL_MS);
-        dm_unref((dm_handle_st *)pstT);
-      }
-      else if (NULL != pstT)
-      {
-        dm_free_tag(pstT);
-      }
+      bf_sched_deadline_init(&g_stCuaStream.stStreamDl, bf__cua_stream_on_dl_due, NULL);
     }
+    bf_sched_deadline_rearm(&g_stCuaStream.stStreamDl, DM_TRUE,
+                            (uint64)bf_now_mono_ms() + (uint64)BF_CUA_STREAM_INTERVAL_MS);
     *piRcOut = bf__cua_trigger_capture(pcTargetDev, DM_TRUE, DM_FALSE, pfDone, pvUser);
     return DM_TRUE;
   }

@@ -13,6 +13,7 @@
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_gen.h"
 #include "api/local_rpc/bf_rpc_proxy_chat.h"
@@ -330,8 +331,8 @@ static uint64 t662__mono_ms(dm_io void *pvUser)
 
 int main(void)
 {
-  char acDir[256];
-  char acDb[320];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[BF_TEST_DB_PATH_CAP + 64u];
   bf_svc_sync_opt_st stSyncOpt;
   bf_biz_cluster_opt_st stClOpt;
   bf_cluster_node_st stNode;
@@ -346,9 +347,7 @@ int main(void)
   dm_mem_tag_init();
   dm_log_set_console(0);
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf_test_bf662_%d", (int)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  T662_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
+  T662_EQ(bf_test_db_fixture_make_dir("bf662", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/bf662.db", acDir);
 
   T662_EQ(dm_db_open(acDb), DM_OK);
@@ -429,7 +428,8 @@ int main(void)
     T662_CHECK(NULL == strstr(stWire.acLastBody, "\"reply_to\""));
     T662_CHECK(NULL != strstr(stWire.acLastBody, "\"conv_uid\":\"conv-uid-662\""));
     T662_CHECK(NULL != strstr(stWire.acLastBody, "\"bot_uid\":\"bot-uid-662\""));
-    T662_CHECK(NULL != strstr(stWire.acLastBody, "\"origin_device_id\":\"dev_desktop-win-01_662\""));
+    T662_CHECK(NULL !=
+               strstr(stWire.acLastBody, "\"origin_device_id\":\"dev_desktop-win-01_662\""));
 
     /* 旧主返回 DM_INVALID 真实 JSON 亦必须原样透传 */
     stWire.iReplyRc = DM_INVALID;

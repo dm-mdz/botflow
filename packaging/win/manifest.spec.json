@@ -1,6 +1,6 @@
 {
   "platform": "win-x64",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "release_manifest": "resources/release-manifest.json",
   "required_entries": [
     {
@@ -22,6 +22,30 @@
         "libwinpthread-1.dll",
         "libstdc++-6.dll"
       ]
+    },
+    {
+      "path": "resources/bin/cua-driver.exe",
+      "min_bytes": 2000000,
+      "arch": "pe-x86-64",
+      "forbid_dlls": [
+        "libgcc_s_seh-1.dll",
+        "libwinpthread-1.dll",
+        "libstdc++-6.dll"
+      ]
+    },
+    {
+      "path": "resources/bin/afar-host.exe",
+      "min_bytes": 65536,
+      "arch": "pe-x86-64",
+      "forbid_dlls": [
+        "libgcc_s_seh-1.dll",
+        "libwinpthread-1.dll",
+        "libstdc++-6.dll"
+      ]
+    },
+    {
+      "path": "resources/bin/afar-host.exe.sha256",
+      "min_bytes": 64
     },
     {
       "path": "resources/certs/cacert.pem",

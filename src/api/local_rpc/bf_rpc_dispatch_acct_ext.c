@@ -9,14 +9,14 @@
 
 #include "bf_rpc_priv.h"
 #include "bf_rpc_proxy_quota.h"
+#include "svc/push/bf_svc_push.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 
 #include <math.h>
 #include <string.h>
 
-static void bf__emit_acct_quota_with_info(dm_in const char *pcVendor,
-                                          dm_in const bf_quota_info_st *pstQ,
-                                          dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+static void bf__jbuf_append_quota_obj(dm_io bf_jbuf_st *pstB, dm_in const char *pcVendor,
+                                      dm_in const bf_quota_info_st *pstQ)
 {
   bf_usage_budget_cfg_st stDaily;
   bf_usage_budget_cfg_st stMonthly;
@@ -29,7 +29,9 @@ static void bf__emit_acct_quota_with_info(dm_in const char *pcVendor,
   uint32 u32I = 0u;
   const bf_cat_probe_item_st *pstMatch = NULL;
   const char *pcEffVendor = "";
-  bf_jbuf_st stB;
+  int64 i64NextPatrol = ((NULL != pstQ) && (pstQ->i64NextPatrolMs > 0))
+                            ? pstQ->i64NextPatrolMs
+                            : usage_quota_patrol_next_ms();
 
   memset(&stDaily, 0, sizeof(stDaily));
   memset(&stMonthly, 0, sizeof(stMonthly));
@@ -70,83 +72,215 @@ static void bf__emit_acct_quota_with_info(dm_in const char *pcVendor,
     pcEffVendor = pstMatch->acVendorID;
   }
 
-  bf__jbuf_init(&stB, 768u);
-  bf__jbuf_append(&stB, "{");
-  bf__jbuf_kv_str(&stB, DM_FALSE, "device_id", g_stLocalRpc.acLocalDeviceID);
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "offline", DM_FALSE);
-  bf__jbuf_kv_str(&stB, DM_TRUE, "vendor", pcEffVendor);
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "supported",
+  bf__jbuf_append(pstB, "{");
+  bf__jbuf_kv_bool(pstB, DM_FALSE, "ok", DM_TRUE);
+  bf__jbuf_kv_str(pstB, DM_TRUE, "device_id", g_stLocalRpc.acLocalDeviceID);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "offline", DM_FALSE);
+  bf__jbuf_kv_str(pstB, DM_TRUE, "vendor", pcEffVendor);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "supported",
                    ((NULL != pstQ) && (BF_ACCT_E_QUOTA_UNSUPPORTED != pstQ->iLastErr)) ? DM_TRUE
                                                                                        : DM_FALSE);
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "valid", (NULL != pstQ) ? pstQ->bValid : DM_FALSE);
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "stale", (NULL != pstQ) ? pstQ->bStale : DM_FALSE);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "valid", (NULL != pstQ) ? pstQ->bValid : DM_FALSE);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "stale", (NULL != pstQ) ? pstQ->bStale : DM_FALSE);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "in_flight", (NULL != pstQ) ? pstQ->bInFlight : DM_FALSE);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "throttled", (NULL != pstQ) ? pstQ->bThrottled : DM_FALSE);
+  bf__jbuf_kv_u64(pstB, DM_TRUE, "retry_after_ms",
+                  ((NULL != pstQ) && (DM_TRUE == pstQ->bThrottled)) ? (uint64)pstQ->u32RetryAfterMs
+                                                                    : 0u);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "probed_at_ms",
+                  ((NULL != pstQ) && (pstQ->i64UpdatedMs > 0)) ? pstQ->i64UpdatedMs
+                                                               : bf_now_utc_ms());
+  bf__jbuf_kv_u64(pstB, DM_TRUE, "patrol_interval_ms", (uint64)BF_QUOTA_PATROL_PERIOD_MS);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "next_patrol_ms", i64NextPatrol);
   if ((NULL != pstQ) && (DM_TRUE == pstQ->bValid) && isfinite(pstQ->dRemainingRatio) &&
       (pstQ->dRemainingRatio >= 0.0))
   {
-    bf__jbuf_append(&stB, ",\"remaining_ratio\":");
-    bf__jbuf_append_f64(&stB, pstQ->dRemainingRatio);
+    bf__jbuf_append(pstB, ",\"remaining_ratio\":");
+    bf__jbuf_append_f64(pstB, pstQ->dRemainingRatio);
   }
   if ((NULL != pstQ) && (pstQ->i64ResetMs > 0))
   {
-    bf__jbuf_kv_i64(&stB, DM_TRUE, "reset_ms", pstQ->i64ResetMs);
+    bf__jbuf_kv_i64(pstB, DM_TRUE, "reset_ms", pstQ->i64ResetMs);
   }
-  bf__jbuf_kv_str(&stB, DM_TRUE, "plan", (NULL != pstQ) ? pstQ->acPlan : "");
+  bf__jbuf_kv_str(pstB, DM_TRUE, "plan", (NULL != pstQ) ? pstQ->acPlan : "");
   if ((NULL != pstQ) && ('\0' != pstQ->acDataSource[0]))
   {
-    bf__jbuf_kv_str(&stB, DM_TRUE, "data_source", pstQ->acDataSource);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "data_source", pstQ->acDataSource);
   }
-  bf__jbuf_kv_i64(&stB, DM_TRUE, "updated_ms", (NULL != pstQ) ? pstQ->i64UpdatedMs : 0);
-  bf__jbuf_append(&stB, ",\"remaining_usd\":");
-  bf__jbuf_append_f64(&stB, (NULL != pstQ) ? pstQ->dRemainingUsd : 0.0);
-  bf__jbuf_append(&stB, ",\"used_usd\":");
-  bf__jbuf_append_f64(&stB, (NULL != pstQ) ? pstQ->dUsedUsd : 0.0);
-  bf__jbuf_append(&stB, ",\"limit_usd\":");
-  bf__jbuf_append_f64(&stB, (NULL != pstQ) ? pstQ->dLimitUsd : 0.0);
-  bf__jbuf_append(&stB, ",\"buckets\":[");
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "updated_ms", (NULL != pstQ) ? pstQ->i64UpdatedMs : 0);
+  bf__jbuf_append(pstB, ",\"remaining_usd\":");
+  bf__jbuf_append_f64(pstB, (NULL != pstQ) ? pstQ->dRemainingUsd : 0.0);
+  bf__jbuf_append(pstB, ",\"used_usd\":");
+  bf__jbuf_append_f64(pstB, (NULL != pstQ) ? pstQ->dUsedUsd : 0.0);
+  bf__jbuf_append(pstB, ",\"limit_usd\":");
+  bf__jbuf_append_f64(pstB, (NULL != pstQ) ? pstQ->dLimitUsd : 0.0);
+  bf__jbuf_append(pstB, ",\"buckets\":[");
   if (NULL != pstQ)
   {
     uint32 u32Cnt =
         (pstQ->u32BucketCount <= BF_QUOTA_BUCKET_MAX) ? pstQ->u32BucketCount : BF_QUOTA_BUCKET_MAX;
     for (u32I = 0u; u32I < u32Cnt; u32I++)
     {
-      const bf_quota_bucket_st *pstB = &pstQ->astBuckets[u32I];
+      const bf_quota_bucket_st *pstBk = &pstQ->astBuckets[u32I];
       if (u32I > 0u)
       {
-        bf__jbuf_append_n(&stB, ",", 1u);
+        bf__jbuf_append_n(pstB, ",", 1u);
       }
-      bf__jbuf_append(&stB, "{");
-      bf__jbuf_kv_str(&stB, DM_FALSE, "group", pstB->acGroup);
-      bf__jbuf_kv_str(&stB, DM_TRUE, "window", pstB->acWindow);
-      bf__jbuf_append(&stB, ",\"remaining_ratio\":");
-      bf__jbuf_append_f64(&stB, pstB->dRemainingRatio);
-      bf__jbuf_kv_i64(&stB, DM_TRUE, "reset_ms", pstB->i64ResetMs);
-      bf__jbuf_append(&stB, "}");
+      bf__jbuf_append(pstB, "{");
+      bf__jbuf_kv_str(pstB, DM_FALSE, "group", pstBk->acGroup);
+      bf__jbuf_kv_str(pstB, DM_TRUE, "window", pstBk->acWindow);
+      bf__jbuf_append(pstB, ",\"remaining_ratio\":");
+      bf__jbuf_append_f64(pstB, pstBk->dRemainingRatio);
+      bf__jbuf_kv_i64(pstB, DM_TRUE, "reset_ms", pstBk->i64ResetMs);
+      bf__jbuf_append(pstB, "}");
     }
   }
-  bf__jbuf_append(&stB, "]");
-  /* 保留既有预算与 CLI 兼容字段 */
-  bf__jbuf_kv_str(&stB, DM_TRUE, "status",
+  bf__jbuf_append(pstB, "]");
+  bf__jbuf_kv_str(pstB, DM_TRUE, "status",
                   ((NULL != pstMatch) && (DM_TRUE == pstMatch->bAvailable)) ? "ok" : "missing");
-  bf__jbuf_kv_str(&stB, DM_TRUE, "cli_path", (NULL != pstMatch) ? pstMatch->acResolvedPath : "");
-  bf__jbuf_kv_str(&stB, DM_TRUE, "version", (NULL != pstMatch) ? pstMatch->acVersion : "");
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "daily_enabled",
+  bf__jbuf_kv_str(pstB, DM_TRUE, "cli_path", (NULL != pstMatch) ? pstMatch->acResolvedPath : "");
+  bf__jbuf_kv_str(pstB, DM_TRUE, "version", (NULL != pstMatch) ? pstMatch->acVersion : "");
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "daily_enabled",
                    (DM_OK == iDailyRc) ? stDaily.bEnabled : DM_FALSE);
-  bf__jbuf_append(&stB, ",\"daily_spent_usd\":");
-  bf__jbuf_append_f64(&stB, dDailySpent);
-  bf__jbuf_append(&stB, ",\"daily_warn_usd\":");
-  bf__jbuf_append_f64(&stB, stDaily.dWarnUsd);
-  bf__jbuf_append(&stB, ",\"daily_block_usd\":");
-  bf__jbuf_append_f64(&stB, stDaily.dBlockUsd);
-  bf__jbuf_kv_bool(&stB, DM_TRUE, "monthly_enabled",
+  bf__jbuf_append(pstB, ",\"daily_spent_usd\":");
+  bf__jbuf_append_f64(pstB, dDailySpent);
+  bf__jbuf_append(pstB, ",\"daily_warn_usd\":");
+  bf__jbuf_append_f64(pstB, stDaily.dWarnUsd);
+  bf__jbuf_append(pstB, ",\"daily_block_usd\":");
+  bf__jbuf_append_f64(pstB, stDaily.dBlockUsd);
+  bf__jbuf_kv_bool(pstB, DM_TRUE, "monthly_enabled",
                    (DM_OK == iMonthlyRc) ? stMonthly.bEnabled : DM_FALSE);
-  bf__jbuf_append(&stB, ",\"monthly_spent_usd\":");
-  bf__jbuf_append_f64(&stB, dMonthlySpent);
-  bf__jbuf_append(&stB, ",\"monthly_warn_usd\":");
-  bf__jbuf_append_f64(&stB, stMonthly.dWarnUsd);
-  bf__jbuf_append(&stB, ",\"monthly_block_usd\":");
-  bf__jbuf_append_f64(&stB, stMonthly.dBlockUsd);
-  bf__jbuf_append(&stB, "}");
+  bf__jbuf_append(pstB, ",\"monthly_spent_usd\":");
+  bf__jbuf_append_f64(pstB, dMonthlySpent);
+  bf__jbuf_append(pstB, ",\"monthly_warn_usd\":");
+  bf__jbuf_append_f64(pstB, stMonthly.dWarnUsd);
+  bf__jbuf_append(pstB, ",\"monthly_block_usd\":");
+  bf__jbuf_append_f64(pstB, stMonthly.dBlockUsd);
+  bf__jbuf_append(pstB, "}");
+}
+
+static void bf__emit_acct_quota_with_info(dm_in const char *pcVendor,
+                                          dm_in const bf_quota_info_st *pstQ, dm_in bool_t bPush,
+                                          dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  bf_jbuf_st stB;
+  bf_jbuf_st stItem;
+  bf__jbuf_init(&stItem, 896u);
+  bf__jbuf_append_quota_obj(&stItem, pcVendor, pstQ);
+  bf__jbuf_init(&stB, stItem.uLen + 96u);
+  if ((stItem.uLen >= 2u) && ('}' == stItem.pcBuf[stItem.uLen - 1u]))
+  {
+    bf__jbuf_append_n(&stB, stItem.pcBuf, stItem.uLen - 1u);
+    bf__jbuf_append(&stB, ",\"items\":[");
+    bf__jbuf_append_n(&stB, stItem.pcBuf, stItem.uLen);
+    bf__jbuf_append(&stB, "]}");
+  }
+  else
+  {
+    bf__jbuf_append_n(&stB, stItem.pcBuf, stItem.uLen);
+  }
+  bf__jbuf_fini(&stItem);
+  if ((DM_TRUE == bPush) && (DM_FALSE == stB.bOom) && (NULL != stB.pcBuf) &&
+      ((NULL == pstQ) || (DM_FALSE == pstQ->bThrottled)))
+  {
+    (void)push_emit((uint16)BF_TOPIC_ACCT, "acct.quota.updated", stB.pcBuf, (uint32)stB.uLen);
+  }
   bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+}
+
+static const char *const g_apcQuotaAllVendors[3] = {"agy", "codex", "claude"};
+
+typedef struct bf__quota_all_ctx
+{
+  uint32 u32Pending;
+  bf_quota_info_st astItems[3];
+  bool_t abValid[3];
+  bf_api_rpc_done_cb pfDone;
+  void *pvUser;
+} bf__quota_all_ctx_st;
+
+typedef struct bf__quota_all_slot_arg
+{
+  bf__quota_all_ctx_st *pstAll;
+  uint32 u32Idx;
+} bf__quota_all_slot_arg_st;
+
+static void bf__emit_acct_quota_all(dm_in const bf_quota_info_st astItems[3],
+                                    dm_in const bool_t abHas[3], dm_in bool_t bPush,
+                                    dm_in bf_api_rpc_done_cb pfDone, dm_io void *pvUser)
+{
+  bf_jbuf_st stB;
+  uint32 u32I = 0u;
+  bool_t bAnyThrottled = DM_FALSE;
+  uint32 u32MaxRetry = 0u;
+  int64 i64ProbedAt = bf_now_utc_ms();
+
+  for (u32I = 0u; u32I < 3u; u32I++)
+  {
+    if ((DM_TRUE == abHas[u32I]) && (DM_TRUE == astItems[u32I].bThrottled))
+    {
+      bAnyThrottled = DM_TRUE;
+      if (astItems[u32I].u32RetryAfterMs > u32MaxRetry)
+        u32MaxRetry = astItems[u32I].u32RetryAfterMs;
+    }
+    if ((DM_TRUE == abHas[u32I]) && (astItems[u32I].i64UpdatedMs > i64ProbedAt))
+      i64ProbedAt = astItems[u32I].i64UpdatedMs;
+  }
+
+  bf__jbuf_init(&stB, 2560u);
+  bf__jbuf_append(&stB, "{");
+  bf__jbuf_kv_bool(&stB, DM_FALSE, "ok", DM_TRUE);
+  bf__jbuf_kv_str(&stB, DM_TRUE, "vendor", "all");
+  bf__jbuf_kv_str(&stB, DM_TRUE, "device_id", g_stLocalRpc.acLocalDeviceID);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "offline", DM_FALSE);
+  bf__jbuf_kv_bool(&stB, DM_TRUE, "throttled", bAnyThrottled);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "retry_after_ms", (uint64)u32MaxRetry);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "probed_at_ms", i64ProbedAt);
+  bf__jbuf_kv_u64(&stB, DM_TRUE, "patrol_interval_ms", (uint64)BF_QUOTA_PATROL_PERIOD_MS);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "next_patrol_ms", usage_quota_patrol_next_ms());
+  bf__jbuf_append(&stB, ",\"items\":[");
+  for (u32I = 0u; u32I < 3u; u32I++)
+  {
+    if (u32I > 0u)
+      bf__jbuf_append_n(&stB, ",", 1u);
+    bf__jbuf_append_quota_obj(&stB, g_apcQuotaAllVendors[u32I],
+                              (DM_TRUE == abHas[u32I]) ? &astItems[u32I] : NULL);
+  }
+  bf__jbuf_append(&stB, "]}");
+  if ((DM_TRUE == bPush) && (DM_FALSE == stB.bOom) && (NULL != stB.pcBuf) &&
+      (DM_FALSE == bAnyThrottled))
+  {
+    (void)push_emit((uint16)BF_TOPIC_ACCT, "acct.quota.updated", stB.pcBuf, (uint32)stB.uLen);
+  }
+  bf__rpc_emit_jbuf(pfDone, pvUser, DM_OK, &stB);
+}
+
+static void bf__on_acct_quota_all_slot(dm_in int iRc, dm_in const bf_quota_info_st *pstQ,
+                                       dm_io void *pvUser)
+{
+  bf__quota_all_slot_arg_st *pstArg = (bf__quota_all_slot_arg_st *)pvUser;
+  bf__quota_all_ctx_st *pstAll = NULL;
+
+  if (NULL == pstArg)
+    return;
+  pstAll = pstArg->pstAll;
+  if ((NULL != pstAll) && (pstArg->u32Idx < 3u))
+  {
+    if ((DM_OK == iRc) && (NULL != pstQ))
+    {
+      pstAll->astItems[pstArg->u32Idx] = *pstQ;
+      pstAll->abValid[pstArg->u32Idx] = DM_TRUE;
+    }
+    if (pstAll->u32Pending > 0u)
+      pstAll->u32Pending--;
+    if (0u == pstAll->u32Pending)
+    {
+      bf__emit_acct_quota_all(pstAll->astItems, pstAll->abValid, DM_TRUE, pstAll->pfDone,
+                              pstAll->pvUser);
+      dm_free_tag(pstAll);
+    }
+  }
+  dm_free_tag(pstArg);
 }
 
 static void bf__maybe_reprobe_vendor_after_quota(dm_in const char *pcVendor)
@@ -188,7 +322,12 @@ static void bf__on_acct_quota_done(dm_in int iRc, dm_in const bf_quota_info_st *
   }
   if (DM_OK != iRc)
   {
-    bf__emit_acct_quota_with_info(pstW->acAux, NULL, pstW->pfDone, pstW->pvUser);
+    bf_quota_info_st stCache;
+    memset(&stCache, 0, sizeof(stCache));
+    if (DM_OK == usage_quota_peek_cache(pstW->acAux, &stCache))
+      bf__emit_acct_quota_with_info(pstW->acAux, &stCache, DM_FALSE, pstW->pfDone, pstW->pvUser);
+    else
+      bf__emit_acct_quota_with_info(pstW->acAux, NULL, DM_FALSE, pstW->pfDone, pstW->pvUser);
     dm_free_tag(pstW);
     return;
   }
@@ -197,7 +336,8 @@ static void bf__on_acct_quota_done(dm_in int iRc, dm_in const bf_quota_info_st *
     const char *pcV = ('\0' != pstQ->acVendor[0]) ? pstQ->acVendor : pstW->acAux;
     bf__maybe_reprobe_vendor_after_quota(pcV);
   }
-  bf__emit_acct_quota_with_info(pstW->acAux, pstQ, pstW->pfDone, pstW->pvUser);
+  bf__emit_acct_quota_with_info(pstW->acAux, pstQ, (0 != pstW->i64Aux1) ? DM_TRUE : DM_FALSE,
+                                pstW->pfDone, pstW->pvUser);
   dm_free_tag(pstW);
 }
 
@@ -236,17 +376,76 @@ int bf__rpc_handle_acct_quota(dm_in uint32 u32LinkID, dm_in const dm_json_val_t 
     }
   }
 
+  if (0 == strcmp(pcVendor, "all"))
+  {
+    uint32 u32I = 0u;
+    if (DM_FALSE == bForce)
+    {
+      bf_quota_info_st astItems[3];
+      bool_t abHas[3] = {DM_FALSE, DM_FALSE, DM_FALSE};
+      memset(astItems, 0, sizeof(astItems));
+      for (u32I = 0u; u32I < 3u; u32I++)
+      {
+        if (DM_OK == usage_quota_peek_cache(g_apcQuotaAllVendors[u32I], &astItems[u32I]))
+          abHas[u32I] = DM_TRUE;
+      }
+      bf__emit_acct_quota_all(astItems, abHas, DM_FALSE, pfDone, pvUser);
+      return DM_OK;
+    }
+    {
+      bf__quota_all_ctx_st *pstAll =
+          (bf__quota_all_ctx_st *)dm_calloc_tag(1u, sizeof(*pstAll), BF_RPC_MEM_TAG);
+      if (NULL == pstAll)
+      {
+        bf__rpc_emit_err(pfDone, pvUser, DM_ALLOC, "oom");
+        return DM_ALLOC;
+      }
+      pstAll->u32Pending = 4u;
+      pstAll->pfDone = pfDone;
+      pstAll->pvUser = pvUser;
+      for (u32I = 0u; u32I < 3u; u32I++)
+      {
+        bf__quota_all_slot_arg_st *pstArg =
+            (bf__quota_all_slot_arg_st *)dm_calloc_tag(1u, sizeof(*pstArg), BF_RPC_MEM_TAG);
+        if (NULL == pstArg)
+        {
+          pstAll->u32Pending--;
+          continue;
+        }
+        pstArg->pstAll = pstAll;
+        pstArg->u32Idx = u32I;
+        if (DM_OK != usage_quota_get(g_apcQuotaAllVendors[u32I], DM_TRUE,
+                                     bf__on_acct_quota_all_slot, pstArg))
+        {
+          dm_free_tag(pstArg);
+          pstAll->u32Pending--;
+        }
+      }
+      if (pstAll->u32Pending > 0u)
+      {
+        pstAll->u32Pending--;
+      }
+      if (0u == pstAll->u32Pending)
+      {
+        bf__emit_acct_quota_all(pstAll->astItems, pstAll->abValid, DM_TRUE, pstAll->pfDone,
+                                pstAll->pvUser);
+        dm_free_tag(pstAll);
+      }
+      return DM_OK;
+    }
+  }
+
   if (DM_FALSE == bForce)
   {
     bf_quota_info_st stInfo;
     memset(&stInfo, 0, sizeof(stInfo));
-    if (DM_OK == usage_quota_peek_or_kick(pcVendor, &stInfo))
+    if (DM_OK == usage_quota_peek_cache(pcVendor, &stInfo))
     {
-      bf__emit_acct_quota_with_info(pcVendor, &stInfo, pfDone, pvUser);
+      bf__emit_acct_quota_with_info(pcVendor, &stInfo, DM_FALSE, pfDone, pvUser);
     }
     else
     {
-      bf__emit_acct_quota_with_info(pcVendor, NULL, pfDone, pvUser);
+      bf__emit_acct_quota_with_info(pcVendor, NULL, DM_FALSE, pfDone, pvUser);
     }
     return DM_OK;
   }
@@ -264,11 +463,39 @@ int bf__rpc_handle_acct_quota(dm_in uint32 u32LinkID, dm_in const dm_json_val_t 
   iRc = usage_quota_get(pcVendor, bForce, bf__on_acct_quota_done, pstW);
   if (DM_OK != iRc)
   {
+    bf_quota_info_st stCache;
+    memset(&stCache, 0, sizeof(stCache));
     dm_free_tag(pstW);
-    bf__emit_acct_quota_with_info(pcVendor, NULL, pfDone, pvUser);
+    if (DM_OK == usage_quota_peek_cache(pcVendor, &stCache))
+      bf__emit_acct_quota_with_info(pcVendor, &stCache, DM_FALSE, pfDone, pvUser);
+    else
+      bf__emit_acct_quota_with_info(pcVendor, NULL, DM_FALSE, pfDone, pvUser);
     return DM_OK;
   }
   return DM_OK;
+}
+
+static void bf__jbuf_append_usage_bucket_metrics(
+    dm_io bf_jbuf_st *pstB, dm_in int64 i64Turns, dm_in int64 i64In, dm_in int64 i64Out,
+    dm_in int64 i64Cr, dm_in int64 i64Cc, dm_in int64 i64Rs, dm_in int64 i64Tot, dm_in double dCost,
+    dm_in double dHitRatio, dm_in double dHitPct, dm_in bool_t bWithPct, dm_in uint32 u32Pct)
+{
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "turns", i64Turns);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "input_tokens", i64In);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "output_tokens", i64Out);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_read_tokens", i64Cr);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_creation_tokens", i64Cc);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_write_tokens", i64Cc);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "reasoning_tokens", i64Rs);
+  bf__jbuf_kv_i64(pstB, DM_TRUE, "total_tokens", i64Tot);
+  bf__jbuf_append(pstB, ",\"cost_usd\":");
+  bf__jbuf_append_f64(pstB, dCost);
+  bf__jbuf_append(pstB, ",\"cache_hit_ratio\":");
+  bf__jbuf_append_f64(pstB, dHitRatio);
+  bf__jbuf_append(pstB, ",\"cache_hit_pct\":");
+  bf__jbuf_append_f64(pstB, dHitPct);
+  if (DM_TRUE == bWithPct)
+    bf__jbuf_kv_u64(pstB, DM_TRUE, "pct", (uint64)u32Pct);
 }
 
 static void bf__jbuf_append_usage_daily(dm_io bf_jbuf_st *pstB,
@@ -282,20 +509,37 @@ static void bf__jbuf_append_usage_daily(dm_io bf_jbuf_st *pstB,
   {
     const bf_usage_daily_bucket_st *pstD = &pastDaily[u32I];
     if (u32I > 0u)
-    {
       bf__jbuf_append_n(pstB, ",", 1u);
-    }
     bf__jbuf_append(pstB, "{");
     bf__jbuf_kv_str(pstB, DM_FALSE, "date", pstD->acDate);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "turns", pstD->i64Turns);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "input_tokens", pstD->i64InputTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "output_tokens", pstD->i64OutputTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_read_tokens", pstD->i64CacheReadTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_creation_tokens", pstD->i64CacheCreateTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_write_tokens", pstD->i64CacheCreateTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "reasoning_tokens", pstD->i64ReasoningTokens);
-    bf__jbuf_append(pstB, ",\"cost_usd\":");
-    bf__jbuf_append_f64(pstB, pstD->dCostUsd);
+    bf__jbuf_append_usage_bucket_metrics(
+        pstB, pstD->i64Turns, pstD->i64InputTokens, pstD->i64OutputTokens, pstD->i64CacheReadTokens,
+        pstD->i64CacheCreateTokens, pstD->i64ReasoningTokens, pstD->i64TotalTokens, pstD->dCostUsd,
+        pstD->dCacheHitRatio, pstD->dCacheHitPct, DM_FALSE, 0u);
+    bf__jbuf_append(pstB, "}");
+  }
+  bf__jbuf_append(pstB, "]");
+}
+
+static void bf__jbuf_append_usage_hourly(dm_io bf_jbuf_st *pstB,
+                                         dm_in const bf_usage_hourly_bucket_st *pastHourly,
+                                         dm_in uint32 u32Count)
+{
+  uint32 u32I = 0u;
+
+  bf__jbuf_append(pstB, ",\"hourly_buckets\":[");
+  for (u32I = 0u; (u32I < u32Count) && (NULL != pastHourly); u32I++)
+  {
+    const bf_usage_hourly_bucket_st *pstH = &pastHourly[u32I];
+    if (u32I > 0u)
+      bf__jbuf_append_n(pstB, ",", 1u);
+    bf__jbuf_append(pstB, "{");
+    bf__jbuf_kv_u64(pstB, DM_FALSE, "hour", (uint64)pstH->u32Hour);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "date", pstH->acDate);
+    bf__jbuf_append_usage_bucket_metrics(
+        pstB, pstH->i64Turns, pstH->i64InputTokens, pstH->i64OutputTokens, pstH->i64CacheReadTokens,
+        pstH->i64CacheCreateTokens, pstH->i64ReasoningTokens, pstH->i64TotalTokens, pstH->dCostUsd,
+        pstH->dCacheHitRatio, pstH->dCacheHitPct, DM_TRUE, pstH->u32Pct);
     bf__jbuf_append(pstB, "}");
   }
   bf__jbuf_append(pstB, "]");
@@ -312,20 +556,77 @@ static void bf__jbuf_append_usage_vendors(dm_io bf_jbuf_st *pstB,
   {
     const bf_usage_vendor_bucket_st *pstV = &pastVendors[u32I];
     if (u32I > 0u)
-    {
       bf__jbuf_append_n(pstB, ",", 1u);
-    }
     bf__jbuf_append(pstB, "{");
     bf__jbuf_kv_str(pstB, DM_FALSE, "vendor", pstV->acVendor);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "turns", pstV->i64Turns);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "input_tokens", pstV->i64InputTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "output_tokens", pstV->i64OutputTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_read_tokens", pstV->i64CacheReadTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_creation_tokens", pstV->i64CacheCreateTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "cache_write_tokens", pstV->i64CacheCreateTokens);
-    bf__jbuf_kv_i64(pstB, DM_TRUE, "reasoning_tokens", pstV->i64ReasoningTokens);
-    bf__jbuf_append(pstB, ",\"cost_usd\":");
-    bf__jbuf_append_f64(pstB, pstV->dCostUsd);
+    bf__jbuf_append_usage_bucket_metrics(
+        pstB, pstV->i64Turns, pstV->i64InputTokens, pstV->i64OutputTokens, pstV->i64CacheReadTokens,
+        pstV->i64CacheCreateTokens, pstV->i64ReasoningTokens, pstV->i64TotalTokens, pstV->dCostUsd,
+        pstV->dCacheHitRatio, pstV->dCacheHitPct, DM_TRUE, pstV->u32Pct);
+    bf__jbuf_append(pstB, "}");
+  }
+  bf__jbuf_append(pstB, "]");
+}
+
+static void bf__jbuf_append_usage_models(dm_io bf_jbuf_st *pstB,
+                                         dm_in const bf_usage_model_bucket_st *pastModels,
+                                         dm_in uint32 u32Count)
+{
+  uint32 u32I = 0u;
+
+  bf__jbuf_append(pstB, ",\"by_model\":[");
+  for (u32I = 0u; (u32I < u32Count) && (NULL != pastModels); u32I++)
+  {
+    const bf_usage_model_bucket_st *pstM = &pastModels[u32I];
+    if (u32I > 0u)
+      bf__jbuf_append_n(pstB, ",", 1u);
+    bf__jbuf_append(pstB, "{");
+    bf__jbuf_kv_str(pstB, DM_FALSE, "model", pstM->acModel);
+    bf__jbuf_kv_str(pstB, DM_TRUE, "vendor", pstM->acVendor);
+    bf__jbuf_append_usage_bucket_metrics(
+        pstB, pstM->i64Turns, pstM->i64InputTokens, pstM->i64OutputTokens, pstM->i64CacheReadTokens,
+        pstM->i64CacheCreateTokens, pstM->i64ReasoningTokens, pstM->i64TotalTokens, pstM->dCostUsd,
+        pstM->dCacheHitRatio, pstM->dCacheHitPct, DM_TRUE, pstM->u32Pct);
+    bf__jbuf_append(pstB, "}");
+  }
+  bf__jbuf_append(pstB, "]");
+}
+
+static void bf__jbuf_append_usage_proj_bot(dm_io bf_jbuf_st *pstB,
+                                           dm_in const bf_usage_proj_bucket_st *pastProjs,
+                                           dm_in uint32 u32ProjCount,
+                                           dm_in const bf_usage_bot_bucket_st *pastBots,
+                                           dm_in uint32 u32BotCount)
+{
+  uint32 u32I = 0u;
+
+  bf__jbuf_append(pstB, ",\"by_project\":[");
+  for (u32I = 0u; (u32I < u32ProjCount) && (NULL != pastProjs); u32I++)
+  {
+    const bf_usage_proj_bucket_st *pstP = &pastProjs[u32I];
+    if (u32I > 0u)
+      bf__jbuf_append_n(pstB, ",", 1u);
+    bf__jbuf_append(pstB, "{");
+    bf__jbuf_kv_i64(pstB, DM_FALSE, "proj_id", pstP->i64ProjID);
+    bf__jbuf_append_usage_bucket_metrics(
+        pstB, pstP->i64Turns, pstP->i64InputTokens, pstP->i64OutputTokens, pstP->i64CacheReadTokens,
+        pstP->i64CacheCreateTokens, pstP->i64ReasoningTokens, pstP->i64TotalTokens, pstP->dCostUsd,
+        pstP->dCacheHitRatio, pstP->dCacheHitPct, DM_TRUE, pstP->u32Pct);
+    bf__jbuf_append(pstB, "}");
+  }
+  bf__jbuf_append(pstB, "],\"by_bot\":[");
+  for (u32I = 0u; (u32I < u32BotCount) && (NULL != pastBots); u32I++)
+  {
+    const bf_usage_bot_bucket_st *pstBot = &pastBots[u32I];
+    if (u32I > 0u)
+      bf__jbuf_append_n(pstB, ",", 1u);
+    bf__jbuf_append(pstB, "{");
+    bf__jbuf_kv_i64(pstB, DM_FALSE, "bot_id", pstBot->i64BotID);
+    bf__jbuf_append_usage_bucket_metrics(
+        pstB, pstBot->i64Turns, pstBot->i64InputTokens, pstBot->i64OutputTokens,
+        pstBot->i64CacheReadTokens, pstBot->i64CacheCreateTokens, pstBot->i64ReasoningTokens,
+        pstBot->i64TotalTokens, pstBot->dCostUsd, pstBot->dCacheHitRatio, pstBot->dCacheHitPct,
+        DM_TRUE, pstBot->u32Pct);
     bf__jbuf_append(pstB, "}");
   }
   bf__jbuf_append(pstB, "]");
@@ -350,8 +651,10 @@ static void bf__on_usage_turns_done(dm_in int iRc, dm_in const bf_usage_query_re
     return;
   }
   pstSum = &pstRes->stSum;
-  bf__jbuf_init(&stB, 512u + (pstRes->u32Count * 224u) + (pstRes->u32DailyCount * 160u) +
-                          (pstRes->u32VendorCount * 160u));
+  bf__jbuf_init(&stB, 1024u + (pstRes->u32Count * 224u) + (pstRes->u32DailyCount * 200u) +
+                          (pstRes->u32HourlyCount * 200u) + (pstRes->u32VendorCount * 200u) +
+                          (pstRes->u32ModelCount * 220u) + (pstRes->u32ProjectCount * 200u) +
+                          (pstRes->u32BotCount * 200u));
   bf__jbuf_append(&stB, "{");
   /* 顶层兼容汇总字段 */
   bf__jbuf_kv_i64(&stB, DM_FALSE, "row_count", pstSum->i64RowCount);
@@ -362,6 +665,12 @@ static void bf__on_usage_turns_done(dm_in int iRc, dm_in const bf_usage_query_re
   bf__jbuf_kv_i64(&stB, DM_TRUE, "cache_create_tokens", pstSum->i64CacheCreateTokens);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "cache_write_tokens", pstSum->i64CacheCreateTokens);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "reasoning_tokens", pstSum->i64ReasoningTokens);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "total_tokens", pstSum->i64TotalTokens);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "effective_billed_tokens", pstSum->i64EffectiveBilledTokens);
+  bf__jbuf_append(&stB, ",\"cache_hit_ratio\":");
+  bf__jbuf_append_f64(&stB, pstSum->dCacheHitRatio);
+  bf__jbuf_append(&stB, ",\"cache_hit_pct\":");
+  bf__jbuf_append_f64(&stB, pstSum->dCacheHitPct);
   bf__jbuf_append(&stB, ",\"cost_usd\":");
   bf__jbuf_append_f64(&stB, pstSum->dCostUsd);
 
@@ -375,6 +684,12 @@ static void bf__on_usage_turns_done(dm_in int iRc, dm_in const bf_usage_query_re
   bf__jbuf_kv_i64(&stB, DM_TRUE, "cache_write_tokens", pstSum->i64CacheCreateTokens);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "cache_create_tokens", pstSum->i64CacheCreateTokens);
   bf__jbuf_kv_i64(&stB, DM_TRUE, "reasoning_tokens", pstSum->i64ReasoningTokens);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "total_tokens", pstSum->i64TotalTokens);
+  bf__jbuf_kv_i64(&stB, DM_TRUE, "effective_billed_tokens", pstSum->i64EffectiveBilledTokens);
+  bf__jbuf_append(&stB, ",\"cache_hit_ratio\":");
+  bf__jbuf_append_f64(&stB, pstSum->dCacheHitRatio);
+  bf__jbuf_append(&stB, ",\"cache_hit_pct\":");
+  bf__jbuf_append_f64(&stB, pstSum->dCacheHitPct);
   bf__jbuf_append(&stB, ",\"cost_usd\":");
   bf__jbuf_append_f64(&stB, pstSum->dCostUsd);
   bf__jbuf_append(&stB, "}");
@@ -415,7 +730,11 @@ static void bf__on_usage_turns_done(dm_in int iRc, dm_in const bf_usage_query_re
   }
   bf__jbuf_append(&stB, "]");
   bf__jbuf_append_usage_daily(&stB, pstRes->pastDaily, pstRes->u32DailyCount);
+  bf__jbuf_append_usage_hourly(&stB, pstRes->pastHourly, pstRes->u32HourlyCount);
   bf__jbuf_append_usage_vendors(&stB, pstRes->pastVendors, pstRes->u32VendorCount);
+  bf__jbuf_append_usage_models(&stB, pstRes->pastModels, pstRes->u32ModelCount);
+  bf__jbuf_append_usage_proj_bot(&stB, pstRes->pastProjects, pstRes->u32ProjectCount,
+                                 pstRes->pastBots, pstRes->u32BotCount);
   bf__jbuf_append(&stB, "}");
   bf__rpc_emit_jbuf(pstW->pfDone, pstW->pvUser, DM_OK, &stB);
   dm_free_tag(pstW);

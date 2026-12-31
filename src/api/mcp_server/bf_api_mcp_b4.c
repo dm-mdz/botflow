@@ -309,9 +309,7 @@ static void bf_mcp__sec_vault_list(dm_in const bf_mcp_call_ctx_st *pstCtx,
   size_t uCap = 0u;
   int iRc = DM_OK;
 
-  if (DM_TRUE !=
-      bf_mcp__require_vault_fill(pstCtx, BF_VAULT_FILL_ALL, DM_TRUE, "botflow_sec_vault_list"))
-    return;
+  /* BF-750: botflow_sec_vault_list 为零明文元数据只读发现工具（CORE），对所有项目 Bot 可见 */
   pastMeta = (bf_sec_vault_meta_st *)dm_calloc_tag(128u, sizeof(*pastMeta), BF_MEM_TAG_HTTP);
 
   if (NULL == pastMeta)
@@ -327,50 +325,45 @@ static void bf_mcp__sec_vault_list(dm_in const bf_mcp_call_ctx_st *pstCtx,
                           iRc, bf_errno_name(iRc));
     return;
   }
-  /* 严禁返回明文，只返回受控元数据视图（ref_id/scope/username/note/updated_ms） */
+  /* 严禁返回明文，只返回受控元数据视图（含 owner_device_id / secret_kind / meta_json） */
   iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, "{\"ok\":true,\"items\":[");
   for (u32I = 0u; (DM_OK == iRc) && (u32I < u32Cnt); u32I++)
   {
-    char acTail[64];
+    char acTail[96];
     if (u32I > 0u)
-    {
       iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",");
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, "{\"ref_id\":");
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acRefID);
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"scope\":");
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acScope);
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"username\":");
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acUsername);
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"note\":");
-    }
     if (DM_OK == iRc)
-    {
       iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acNote);
-    }
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"owner_device_id\":");
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acOwnerDeviceID);
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"secret_kind\":");
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acSecretKind);
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, ",\"meta_json\":");
+    if (DM_OK == iRc)
+      iRc = bf_mcp__sb_append_json_str(&pcBuf, &uLen, &uCap, pastMeta[u32I].acMetaJson);
     if (DM_OK == iRc)
     {
-      (void)snprintf(acTail, sizeof(acTail), ",\"updated_ms\":%lld}",
+      (void)snprintf(acTail, sizeof(acTail), ",\"has_local_secret\":%s,\"updated_ms\":%lld}",
+                     (DM_TRUE == pastMeta[u32I].bHasLocalSecret) ? "true" : "false",
                      (long long)pastMeta[u32I].i64UpdatedMs);
       iRc = bf_mcp__sb_append_cstr(&pcBuf, &uLen, &uCap, acTail);
     }
@@ -746,42 +739,12 @@ static void bf_mcp__on_autofill_done(dm_in int iRc, dm_in const char *pcRespJson
   dm_free_tag(pstA);
 }
 
-static void bf_mcp__browser_autofill(dm_in const bf_mcp_call_ctx_st *pstCtx,
-                                     dm_in const dm_json_val_t *pstRoot)
+void bf_mcp__vault_autofill_exec_now(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                     dm_in const char *pcRefID, dm_in const char *pcOrigin,
+                                     dm_in const char *pcUrl, dm_in const char *pcSel,
+                                     dm_in uint32 u32TmoMs)
 {
-  const char *pcRefID = dm_json_str(pstRoot, "/params/arguments/ref_id", "");
-  const char *pcOrigin = dm_json_str(pstRoot, "/params/arguments/expected_origin", "");
-  const char *pcUrl = dm_json_str(pstRoot, "/params/arguments/url", "");
-  const char *pcSel = dm_json_str(pstRoot, "/params/arguments/selector", "");
-  uint32 u32TmoMs = (uint32)dm_json_u64(pstRoot, "/params/arguments/timeout_ms", 5000u);
   int iRc = DM_OK;
-
-  if (DM_TRUE != bf_mcp__require_vault_fill(pstCtx, BF_VAULT_FILL_BROWSER, DM_FALSE,
-                                            "botflow_browser_autofill"))
-    return;
-
-  if ('\0' == pcRefID[0])
-  {
-    pcRefID = dm_json_str(pstRoot, "/params/arguments/vault_ref_id", "");
-  }
-  if ('\0' == pcUrl[0])
-  {
-    pcUrl = dm_json_str(pstRoot, "/params/arguments/target_url", "");
-  }
-  if ('\0' == pcOrigin[0])
-  {
-    pcOrigin = pcUrl;
-  }
-  if ('\0' == pcSel[0])
-  {
-    pcSel = dm_json_str(pstRoot, "/params/arguments/field", "input[type=\"password\"]");
-  }
-  if (('\0' == pcOrigin[0]) || ('\0' == pcRefID[0]))
-  {
-    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
-                          "missing expected_origin or ref_id");
-    return;
-  }
 
   if (NULL != g_stMcpSrv.stOpt.pfBrowserAutofill)
   {
@@ -801,15 +764,10 @@ static void bf_mcp__browser_autofill(dm_in const bf_mcp_call_ctx_st *pstCtx,
     iRc = g_stMcpSrv.stOpt.pfBrowserAutofill(pstCtx->i64ProjID, pcOrigin, pcUrl, pcSel, pcRefID,
                                              u32TmoMs, bf_mcp__on_autofill_done, pstA,
                                              g_stMcpSrv.stOpt.pvUser);
-    if (DM_OK != iRc)
-    {
-      /* 桥接回调已在错误路径同步回包或尚未触发时由调用方统一处理，此处避免双发 */
-      return;
-    }
+    (void)iRc;
     return;
   }
 
-  /* 无外部浏览器桥接（独立单测模式）：执行真实 ACL + 双锁 + 保管库零明文校验并立即擦零 */
   {
     bf_browser_lock_state_st stLock;
     char acSecret[BF_SEC_SECRET_MAX + 1u];
@@ -845,6 +803,43 @@ static void bf_mcp__browser_autofill(dm_in const bf_mcp_call_ctx_st *pstCtx,
                              pcOrigin);
     bf_mcp__reply_filled_ok(pstCtx->u64ConnID, pstCtx->acRpcIDRaw, pcRefID);
   }
+}
+
+static void bf_mcp__browser_autofill(dm_in const bf_mcp_call_ctx_st *pstCtx,
+                                     dm_in const dm_json_val_t *pstRoot)
+{
+  const char *pcRefID = dm_json_str(pstRoot, "/params/arguments/ref_id", "");
+  const char *pcOrigin = dm_json_str(pstRoot, "/params/arguments/expected_origin", "");
+  const char *pcUrl = dm_json_str(pstRoot, "/params/arguments/url", "");
+  const char *pcSel = dm_json_str(pstRoot, "/params/arguments/selector", "");
+  uint32 u32TmoMs = (uint32)dm_json_u64(pstRoot, "/params/arguments/timeout_ms", 5000u);
+  bool_t bGranted = DM_FALSE;
+
+  if ('\0' == pcRefID[0])
+    pcRefID = dm_json_str(pstRoot, "/params/arguments/vault_ref_id", "");
+  if ('\0' == pcUrl[0])
+    pcUrl = dm_json_str(pstRoot, "/params/arguments/target_url", "");
+  if ('\0' == pcOrigin[0])
+    pcOrigin = pcUrl;
+  if ('\0' == pcSel[0])
+    pcSel = dm_json_str(pstRoot, "/params/arguments/field", "input[type=\"password\"]");
+  if (('\0' == pcOrigin[0]) || ('\0' == pcRefID[0]))
+  {
+    bf_mcp__reply_rpc_err(pstCtx->u64ConnID, 400, pstCtx->acRpcIDRaw, BF_MCP_E_BAD_REQ,
+                          "missing expected_origin or ref_id");
+    return;
+  }
+
+  /* S1226-200321: 废除按角色/Bot 静态预勾选直通；统一校验 30 分钟活跃租约，过期/未授弹授权卡 */
+  bGranted =
+      gate_vault_grant_check_consume(pcRefID, pstCtx->i64BotID, NULL, NULL, "browser_autofill",
+                                     pcOrigin, bf_now_utc_ms(), NULL, 0u);
+  if (DM_TRUE == bGranted)
+  {
+    bf_mcp__vault_autofill_exec_now(pstCtx, pcRefID, pcOrigin, pcUrl, pcSel, u32TmoMs);
+    return;
+  }
+  bf_mcp__vault_autofill_request_card(pstCtx, pcRefID, pcOrigin, pcUrl, pcSel, u32TmoMs);
 }
 
 static void bf_mcp__browser_takeover(dm_in const bf_mcp_call_ctx_st *pstCtx,
@@ -917,6 +912,11 @@ bool_t bf_mcp__dispatch_b4_m4(dm_in const bf_mcp_call_ctx_st *pstCtx, dm_in cons
   if (0 == strcmp(pcToolName, "botflow_browser_cdp"))
   {
     bf_mcp__browser_cdp(pstCtx, pstRoot);
+    return DM_TRUE;
+  }
+  if (0 == strcmp(pcToolName, "botflow_browser_act"))
+  {
+    bf_mcp__browser_act(pstCtx, pstRoot);
     return DM_TRUE;
   }
   if (0 == strcmp(pcToolName, "botflow_browser_autofill"))

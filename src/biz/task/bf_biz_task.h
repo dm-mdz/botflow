@@ -38,6 +38,9 @@ extern "C"
 #ifndef BF_TASK_E_DECISION_CLOSED
 #define BF_TASK_E_DECISION_CLOSED (-208006)
 #endif
+#ifndef BF_TASK_E_INTENT_IMMUTABLE
+#define BF_TASK_E_INTENT_IMMUTABLE (-208007)
+#endif
 
 /* 业务硬边界常量（04 册 §3.3；BF-639 P0-14 存写上限与栈安全读预览上限解耦） */
 #define BF_TASK_NOTE_MAX_BYTES 16384u
@@ -54,7 +57,14 @@ extern "C"
 #define BF_TASK_UID_CAP 64u
 #define BF_TASK_OPTS_JSON_CAP 8192u
 #define BF_TASK_PROMPT_CAP 8192u
-#define BF_TASK_WAKEUP_BODY_CAP 4096u
+#define BF_TASK_WAKEUP_BODY_CAP 16384u
+#define BF_TASK_VERBATIM_INTENT_MAX 8192u
+#define BF_TASK_REF_FILES_MAX_ITEMS 8u
+#define BF_TASK_REF_FILE_MAX_BYTES 256u
+#define BF_TASK_REF_FILES_JSON_MAX 2048u
+#define BF_TASK_RAW_METRICS_MAX 4096u
+#define BF_TASK_BLINDSPOTS_MAX 4096u
+#define BF_TASK_BATCH_ROLLUP_CAP 12288u
 
 /* 读结构体栈安全预览上限（严禁作为写回 DB 的来源，确保 sizeof(bf_task_item_st) <= 12.5KB） */
 #define BF_TASK_ITEM_PREVIEW_DESC_CAP 4096u
@@ -84,6 +94,9 @@ extern "C"
 #define BF_TASK_PATCH_PROGRESS (1u << 5u)
 #define BF_TASK_PATCH_DESC (1u << 6u)
 #define BF_TASK_PATCH_CRITERIA (1u << 7u)
+#define BF_TASK_PATCH_PARENT (1u << 8u)
+#define BF_TASK_PATCH_VERBATIM_INTENT (1u << 9u)
+#define BF_TASK_PATCH_REF_FILES (1u << 10u)
 
 typedef enum bf_task_status
 {
@@ -91,7 +104,8 @@ typedef enum bf_task_status
   BF_TASK_DOING = 1,
   BF_TASK_REVIEW = 2,
   BF_TASK_ACCEPTED = 3,
-  BF_TASK_BLOCKED = 4
+  BF_TASK_BLOCKED = 4,
+  BF_TASK_CANCELLED = 5
 } bf_task_status_et;
 
 typedef struct bf_task_item
@@ -117,6 +131,12 @@ typedef struct bf_task_item
   bool_t bPaused;
   char acPauseReason[BF_TASK_ITEM_PREVIEW_PAUSE_CAP];
   int64 i64CreatorBotID; /* 派发方 Bot ID（0 = 历史数据/人类，回退 manager_bot_id） */
+  int64 i64ParentTaskID; /* 结构化父任务 ID（正交于 DAG upstream_id） */
+  /* BF-921 按需堆字段（仅非空时分配，保持 sizeof(bf_task_item_st) <= 12.5KB） */
+  char *pcVerbatimIntent;
+  char *pcRefFilesJson;
+  char *pcRawMetricsJson;
+  char *pcBlindspotsJson;
 } bf_task_item_st;
 
 typedef struct bf_task_batch
@@ -248,6 +268,7 @@ typedef struct bf_task_list_opts
 {
   int64 i64ProjID;
   const char *pcStatusOpt;
+  const char *pcStatusGroupOpt; /* BF-663: "" | "active" | "archived" | "all" */
   int64 i64AssigneeBotID;
   int64 i64BatchID;
   bool_t bIncludeDone;
@@ -259,6 +280,8 @@ typedef struct bf_task_list_opts
   bool_t bUnpaginated;
   uint32 u32DoneLimit;
   uint32 u32DoneOffset;
+  int64 i64UpdatedAfterMs;   /* BF-663: >0 filters updated_ms > cursor */
+  bool_t bHasUpdatedAfterMs; /* BF-663: explicit cursor pagination mode */
 } bf_task_list_opts_st;
 
 typedef struct bf_task_pause_scope
@@ -293,7 +316,22 @@ typedef struct bf_task_list_res
   uint32 u32DoingCount;
   uint32 u32ReviewCount;
   uint32 u32BlockedCount;
+  uint32 u32CancelledCount;
+  int64 i64NextCursorMs; /* BF-663: next updated_after_ms cursor when has_more is true */
+  bool_t bHasUtilization;
+  char acUtilizationJson[8192];
 } bf_task_list_res_st;
+
+typedef struct bf_task_cancel_res
+{
+  int64 i64ID;
+  char acTaskUID[BF_TASK_UID_CAP];
+  bool_t bBatchDone;
+  bool_t bAlreadyCancelled;
+} bf_task_cancel_res_st;
+
+typedef void (*bf_task_cancel_cb)(dm_in int iRc, dm_in const bf_task_cancel_res_st *pstRes,
+                                  dm_io void *pvUser);
 
 typedef struct bf_task_create_req
 {
@@ -306,6 +344,10 @@ typedef struct bf_task_create_req
   const char *pcDesc;
   const char *pcAcceptCriteria;
   int64 i64CreatorBotID; /* 可选：派发方 Bot ID（工头或一级项目管理），0 表示未指定 */
+  int64 i64ParentTaskID;
+  const char *pcParentTaskUIDOpt;
+  const char *pcVerbatimIntent;
+  const char *pcRefFilesJson;
 } bf_task_create_req_st;
 
 typedef struct bf_task_create_res
@@ -327,6 +369,10 @@ typedef struct bf_task_update_req
   int32 i32ProgressPct;
   const char *pcDesc;
   const char *pcAcceptCriteria;
+  int64 i64ParentTaskID;
+  const char *pcParentTaskUIDOpt;
+  const char *pcVerbatimIntent;
+  const char *pcRefFilesJson;
 } bf_task_update_req_st;
 
 typedef struct bf_task_accept_res
@@ -352,6 +398,7 @@ typedef struct bf_task_batch_sub_req
   const char *pcStage;
   const char *pcDesc;
   const char *pcAcceptCriteria;
+  const char *pcAssigneeBotUIDOpt;
 } bf_task_batch_sub_req_st;
 
 typedef struct bf_task_batch_create_req
@@ -365,6 +412,13 @@ typedef struct bf_task_batch_create_req
   const bf_task_batch_sub_req_st *pstTasks;
   uint32 u32TaskCount;
   int64 i64CreatorBotID; /* 可选：批次派发方 Bot ID（0 表示沿用 wakeup_bot_id / manager） */
+  const char *pcProjUIDOpt;
+  const char *pcWakeupBotUIDOpt;
+  const char *pcCreatorBotUIDOpt;
+  int64 i64ParentTaskID;
+  const char *pcParentTaskUIDOpt;
+  const char *pcVerbatimIntent;
+  const char *pcRefFilesJson;
 } bf_task_batch_create_req_st;
 
 typedef struct bf_task_batch_create_res
@@ -373,6 +427,7 @@ typedef struct bf_task_batch_create_res
   char acBatchUID[BF_TASK_UID_CAP];
   uint32 u32TaskCount;
   int64 ai64TaskIDs[BF_TASK_BATCH_ITEMS_MAX];
+  char aacTaskUIDs[BF_TASK_BATCH_ITEMS_MAX][BF_TASK_UID_CAP];
 } bf_task_batch_create_res_st;
 
 typedef struct bf_task_decision_create_req
@@ -437,6 +492,9 @@ typedef struct bf_task_ref
 
 typedef void (*bf_task_uid_lookup_cb)(dm_in int iRc, dm_in const char *pcTaskUID,
                                       dm_in const char *pcProjUID, dm_io void *pvUser);
+typedef void (*bf_task_sched_uid_lookup_cb)(dm_in int iRc, dm_in int64 i64SchedID,
+                                            dm_in const char *pcSchedUID, dm_in int64 i64ProjID,
+                                            dm_in const char *pcProjUID, dm_io void *pvUser);
 
 typedef struct bf_task_pause_res
 {
@@ -531,6 +589,11 @@ int bf_task_reject(dm_in int64 i64TaskID, dm_in const char *pcReason,
                    dm_in bf_task_reject_cb pfDone, dm_io void *pvUser);
 int bf_task_submit_ex(dm_in const bf_task_ref_st *pstRef, dm_in const char *pcSubmitNote,
                       dm_in bf_task_op_cb pfDone, dm_io void *pvUser);
+int bf_task_submit_structured(dm_in const bf_task_ref_st *pstRef, dm_in const char *pcSubmitNote,
+                              dm_in const char *pcRawMetricsJson,
+                              dm_in const char *pcBlindspotsJson, dm_in bf_task_op_cb pfDone,
+                              dm_io void *pvUser);
+void bf_task_item_fini_ext(dm_io bf_task_item_st *pstItem);
 int bf_task_accept_ex(dm_in const bf_task_ref_st *pstRef, dm_in bf_task_accept_cb pfDone,
                       dm_io void *pvUser);
 int bf_task_accept_by(dm_in const bf_task_ref_st *pstRef, dm_in int64 i64AcceptorBotID,
@@ -543,6 +606,14 @@ static inline int bf_task_accept(dm_in int64 i64TaskID, dm_in bf_task_accept_cb 
 }
 int bf_task_reject_ex(dm_in const bf_task_ref_st *pstRef, dm_in const char *pcReason,
                       dm_in bf_task_reject_cb pfDone, dm_io void *pvUser);
+int bf_task_cancel_ex(dm_in const bf_task_ref_st *pstRef, dm_in const char *pcReason,
+                      dm_in bf_task_cancel_cb pfDone, dm_io void *pvUser);
+static inline int bf_task_cancel(dm_in int64 i64TaskID, dm_in const char *pcReason,
+                                 dm_in bf_task_cancel_cb pfDone, dm_io void *pvUser)
+{
+  bf_task_ref_st stRef = {i64TaskID, NULL, NULL, 0};
+  return bf_task_cancel_ex(&stRef, pcReason, pfDone, pvUser);
+}
 int bf_task_lookup_uid_async(dm_in int64 i64TaskID, dm_in int64 i64ProjID,
                              dm_in bf_task_uid_lookup_cb pfDone, dm_io void *pvUser);
 int bf_task_on_bot_turn_failed(dm_in int64 i64ProjID, dm_in int64 i64BotID, dm_in int64 i64TurnID,
@@ -579,9 +650,23 @@ int bf_task_schedule_list(dm_in int64 i64ProjID, dm_in int64 i64BotID,
                           dm_in bf_task_schedule_list_cb pfDone, dm_io void *pvUser);
 int bf_task_schedule_upsert(dm_in const bf_task_schedule_upsert_req_st *pstReq,
                             dm_in bf_task_schedule_upsert_cb pfDone, dm_io void *pvUser);
-int bf_task_schedule_delete(dm_in int64 i64SchedID, dm_in bf_task_op_cb pfDone, dm_io void *pvUser);
-int bf_task_schedule_delete_scoped(dm_in int64 i64SchedID, dm_in int64 i64ExpectedProjID,
-                                   dm_in bf_task_op_cb pfDone, dm_io void *pvUser);
+int bf_task_schedule_delete_ex(dm_in int64 i64SchedID, dm_in const char *pcSchedUID,
+                               dm_in int64 i64ExpectedProjID, dm_in const char *pcExpectedProjUID,
+                               dm_in bf_task_op_cb pfDone, dm_io void *pvUser);
+static inline int bf_task_schedule_delete_scoped(dm_in int64 i64SchedID,
+                                                 dm_in int64 i64ExpectedProjID,
+                                                 dm_in bf_task_op_cb pfDone, dm_io void *pvUser)
+{
+  return bf_task_schedule_delete_ex(i64SchedID, NULL, i64ExpectedProjID, NULL, pfDone, pvUser);
+}
+static inline int bf_task_schedule_delete(dm_in int64 i64SchedID, dm_in bf_task_op_cb pfDone,
+                                          dm_io void *pvUser)
+{
+  return bf_task_schedule_delete_ex(i64SchedID, NULL, 0, NULL, pfDone, pvUser);
+}
+int bf_task_sched_lookup_uid_async(dm_in int64 i64SchedID, dm_in const char *pcSchedUID,
+                                   dm_in int64 i64ExpectedProjID,
+                                   dm_in bf_task_sched_uid_lookup_cb pfDone, dm_io void *pvUser);
 
 int bf_task_pause(dm_in const char *pcScopeType, dm_in const char *pcScopeID, dm_in int64 i64ProjID,
                   dm_in const char *pcReason, dm_in bool_t bCancelActiveTurn,

@@ -362,12 +362,6 @@ int bf_biz_tool_git_diff_ex(dm_in const char *pcWorkDir, dm_in const char *pcRel
   return DM_OK;
 }
 
-int bf_biz_tool_git_diff(dm_in const char *pcWorkDir, dm_in const char *pcRelPathOpt,
-                         dm_out char **ppcDiffOut, dm_out size_t *puLenOut)
-{
-  return bf_biz_tool_git_diff_ex(pcWorkDir, pcRelPathOpt, DM_FALSE, ppcDiffOut, puLenOut);
-}
-
 int bf_biz_tool_git_log(dm_in const char *pcWorkDir, dm_in uint32 u32Limit,
                         dm_out bf_tool_git_commit_st *pastOut, dm_in uint32 u32Cap,
                         dm_out uint32 *pu32Count)

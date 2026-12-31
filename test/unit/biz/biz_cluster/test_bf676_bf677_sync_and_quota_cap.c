@@ -4,15 +4,19 @@
  * @brief   Slice C real-core zero-mock CTest (P0 BF-676 + P1 BF-677):
  *          - TC-BF676-01: bf_chat_bot_create emits M3 sync "bot" -> "conv" (dm_human).
  *          - TC-BF676-02: bf_chat_worker_spawn emits M3 sync "bot" -> "conv" (dm_human).
- *          - TC-BF676-03: bf_chat_copy_project_team_db + reload emits "role"->"group"->"bot"->"conv".
+ *          - TC-BF676-03: bf_chat_copy_project_team_db + reload emits
+ * "role"->"group"->"bot"->"conv".
  *          - TC-BF676-04: Primary conv.list self-heals active non-hidden bot (skips hidden=1);
  *                         Follower conv.list creates 0 local dm_human rows.
- *          - TC-BF676-05: 5910 human -> dm_bot returns DM_PERM + DFX; bot->dm_bot & human->dm_human OK.
+ *          - TC-BF676-05: 5910 human -> dm_bot returns DM_PERM + DFX; bot->dm_bot & human->dm_human
+ * OK.
  *          - TC-BF677-01..03: dev.node.list({}) bot_id=0 "bot_cap":"harness_ready" (CLI bin!=""),
- *                             "managed_only" (api_key bin=""), "control_only" (mobile), + bot_id>0 parity.
+ *                             "managed_only" (api_key bin=""), "control_only" (mobile), + bot_id>0
+ * parity.
  ******************************************************************************
  */
 
+#include "../../common/bf_test_db_fixture.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "biz/chat/bf_biz_chat.h"
 #include "biz/chat/bf_biz_chat_priv.h"
@@ -29,7 +33,6 @@
 #include <dm/fs_util.h>
 #include <dm/json.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -501,14 +504,13 @@ static int tc_bf676_04_05_self_heal_and_human_dm_bot_block(dm_in int64 i64Bot1)
   ASSERT_EQ(init_cluster_with_role(BF_CROLE_PRIMARY), DM_OK);
 
   /* TC-BF676-05: 5910 human->dm_bot returns DM_PERM + DFX; bot->dm_bot & human->dm_human OK */
-  (void)snprintf(
-      acSql, sizeof(acSql),
-      "INSERT INTO chat_conv(id,conv_uid,proj_id,kind,title,created_ms,updated_ms) "
-      "VALUES(910,'conv-dm-bot-910',1,'dm_bot','BotPeer',%lld,%lld);"
-      "INSERT INTO chat_conv_member(conv_id,bot_id,joined_ms) "
-      "VALUES(910,%lld,%lld),(910,501,%lld);",
-      (long long)i64Now, (long long)i64Now, (long long)i64Bot1, (long long)i64Now,
-      (long long)i64Now);
+  (void)snprintf(acSql, sizeof(acSql),
+                 "INSERT INTO chat_conv(id,conv_uid,proj_id,kind,title,created_ms,updated_ms) "
+                 "VALUES(910,'conv-dm-bot-910',1,'dm_bot','BotPeer',%lld,%lld);"
+                 "INSERT INTO chat_conv_member(conv_id,bot_id,joined_ms) "
+                 "VALUES(910,%lld,%lld),(910,501,%lld);",
+                 (long long)i64Now, (long long)i64Now, (long long)i64Bot1, (long long)i64Now,
+                 (long long)i64Now);
   ASSERT_EQ(exec_sql_sync(acSql), DM_OK);
   i64DmBotConvID = 910;
   memset(&g_stDfxCap, 0, sizeof(g_stDfxCap));
@@ -543,7 +545,8 @@ static int tc_bf676_04_05_self_heal_and_human_dm_bot_block(dm_in int64 i64Bot1)
                  (long long)i64DmHumanConvID);
   ASSERT_EQ(rpc_call_sync(BF_RPC_CHAT_MSG_SEND, acReq, &stRpc), DM_OK);
 
-  printf("  [PASS] TC-BF676-04..05 Primary self-heal (hidden=0), Follower 0-create, 5910 DM_PERM\n");
+  printf(
+      "  [PASS] TC-BF676-04..05 Primary self-heal (hidden=0), Follower 0-create, 5910 DM_PERM\n");
   return 0;
 }
 
@@ -668,8 +671,8 @@ static int tc_bf677_01_03_dev_node_list_bot_cap(void)
 
 int main(void)
 {
-  char acDir[256];
-  char acDb[320];
+  char acDir[BF_TEST_DB_PATH_CAP];
+  char acDb[BF_TEST_DB_PATH_CAP + 64u];
   char acSeed[512];
   bf_biz_workspace_hooks_st stWs;
   bf_biz_chat_hooks_st stChatHooks;
@@ -682,16 +685,14 @@ int main(void)
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
   dm_log_set_console(0);
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf676_677_test_%u", (unsigned)dm_os_getpid());
-  (void)dm_fs_rm_rf(acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0755u), DM_OK);
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf676", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/cluster_chat.db", acDir);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);
   ASSERT_EQ(bf_svc_sched_init(DM_TRUE, 1u), DM_OK);
   ASSERT_EQ(bf_svc_push_init(NULL), DM_OK);
-  ASSERT_EQ(bf_svc_sync_init(
-                &(bf_svc_sync_opt_st){.pcLocalDeviceID = "dev-desktop-win-01", .u32DebounceMs = 50u}),
+  ASSERT_EQ(bf_svc_sync_init(&(bf_svc_sync_opt_st){.pcLocalDeviceID = "dev-desktop-win-01",
+                                                   .u32DebounceMs = 50u}),
             DM_OK);
   memset(&stWs, 0, sizeof(stWs));
   stWs.pcLocalDeviceID = "dev-desktop-win-01";

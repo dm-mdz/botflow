@@ -60,6 +60,7 @@ describe('BF-522 & BF-531 Shell: capturePage resize, 12 CDP whitelist, ACL pre-g
     const win = makeHostWindow();
     const mv = makeMockView();
     const host = new BrowserViewHost(win, () => mv.view, 30);
+    host.setActiveAccount('acct_test');
     host.getOrCreateView(7);
 
     const dataUrl = await host.captureAndHide(7);
@@ -73,19 +74,32 @@ describe('BF-522 & BF-531 Shell: capturePage resize, 12 CDP whitelist, ACL pre-g
     expect(await host.captureAndHide(7)).toBeNull();
     expect(mv.view.setVisible).toHaveBeenLastCalledWith(false);
 
-    // Timeout path returns null and still hides view
+    // Timeout path after a prior good capture falls back to last-good frame and still hides view
+    // Old expectation: timeout degraded to null; BF-762 Phase-2 falls back to last-good frame (cold timeout still returns null).
     mv.capturePage.mockImplementationOnce(() => new Promise(() => {}));
-    expect(await host.captureAndHide(7)).toBeNull();
+    expect(await host.captureAndHide(7)).toBe(dataUrl);
     expect(mv.view.setVisible).toHaveBeenLastCalledWith(false);
+
+    // Cold timeout with no prior capture returns null
+    const mvCold = makeMockView();
+    const hostCold = new BrowserViewHost(win, () => mvCold.view, 25);
+    hostCold.setActiveAccount('acct_test');
+    hostCold.getOrCreateView(8);
+    mvCold.capturePage.mockImplementationOnce(() => new Promise(() => {}));
+    expect(await hostCold.captureAndHide(8)).toBeNull();
+    expect(mvCold.view.setVisible).toHaveBeenLastCalledWith(false);
   });
 
-  it('TC-L1-03: ALLOWED_CDP_METHODS matches the 12-item unified whitelist and rejects dangerous methods', () => {
+  it('TC-L1-03: ALLOWED_CDP_METHODS includes the unified Phase-2 whitelist and rejects dangerous methods', () => {
     const expected = [
       'Page.navigate', 'Page.reload', 'Page.captureScreenshot', 'Page.getLayoutMetrics',
-      'DOM.getDocument', 'DOM.querySelector', 'DOM.getOuterHTML', 'Runtime.evaluate',
+      'Page.startScreencast', 'Page.stopScreencast', 'Page.screencastFrameAck',
+      'DOM.getDocument', 'DOM.querySelector', 'DOM.getOuterHTML', 'DOM.describeNode', 'DOM.getBoxModel', 'DOM.resolveNode',
+      'Accessibility.getFullAXTree', 'Runtime.evaluate', 'Runtime.callFunctionOn',
       'Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Emulation.setDeviceMetricsOverride',
     ];
-    expect(ALLOWED_CDP_METHODS.size).toBe(12);
+    // Old expectation: 12 methods (19 in R1); BF-762 R2 adds DOM.resolveNode for AXTree @eN fill/select (20 total).
+    expect(ALLOWED_CDP_METHODS.size).toBe(20);
     for (const m of expected) expect(ALLOWED_CDP_METHODS.has(m)).toBe(true);
     for (const bad of ['Network.getCookies', 'Storage.getCookies', 'Fetch.enable']) {
       expect(ALLOWED_CDP_METHODS.has(bad)).toBe(false);
@@ -97,6 +111,7 @@ describe('BF-522 & BF-531 Shell: capturePage resize, 12 CDP whitelist, ACL pre-g
     const win = makeHostWindow();
     const mv = makeMockView('https://allowed.example.com/page');
     const host = new BrowserViewHost(win, () => mv.view, 80, { onEvent: (e) => events.push(e) });
+    host.setActiveAccount('acct_test');
     host.setProjectAcl(5, [
       { ruleType: 'deny', pattern: '*evil.test', enabled: true },
       { ruleType: 'allow', pattern: 'allowed.example.com', enabled: true },
@@ -155,6 +170,7 @@ describe('BF-522 & BF-531 Shell: capturePage resize, 12 CDP whitelist, ACL pre-g
     const win = makeHostWindow();
     const mv = makeMockView('https://allowed.example.com');
     const host = new BrowserViewHost(win, () => mv.view);
+    host.setActiveAccount('acct_test');
     let fakeWs: WsLike | null = null;
     const bridge = new CoreBrowserBridge({
       apiBaseUrl: 'http://127.0.0.1:41689', wsUrl: 'ws://127.0.0.1:41689/ws', authToken: 'tok', browserViews: host,

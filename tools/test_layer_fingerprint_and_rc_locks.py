@@ -78,15 +78,27 @@ def _make_mini_repo(tmp: Path) -> Path:
         (sub_src / "CMakeLists.txt").write_text(f"# {sub_name} v1\n", encoding="utf-8")
         _git_commit_all(sub_src, f"init {sub_name}")
 
-    # Populate minimal files for all 3 layers + global
+    # Populate minimal files for all 3 layers + global (v3.0 layout)
     for rel, content in (
         ("CMakeLists.txt", "cmake_minimum_required(VERSION 3.16)\n"),
         ("public/CMakeLists.txt", "# public\n"),
         ("public/core/mbedtls_user_config.h", "#define MBEDTLS_TEST 1\n"),
         ("public/core/dm/dm.c", "int dm_noop(void) { return 0; }\n"),
         ("src/app.c", "int app_main(void) { return 0; }\n"),
-        ("clients/desktop/ui/src/main.ts", "export const ver = 1;\n"),
-        ("clients/portable/lib/main.dart", "void main() {}\n"),
+        ("package.json", '{"name":"botflow"}\n'),
+        ("pnpm-workspace.yaml", "packages:\n  - packages/*\n"),
+        ("pnpm-lock.yaml", "lockfileVersion: '9.0'\n"),
+        ("packages/core/package.json", '{"name":"@botflow/core"}\n'),
+        ("packages/core/index.ts", "export const coreVer = 1;\n"),
+        ("packages/ui/package.json", '{"name":"@botflow/ui"}\n'),
+        ("packages/ui/src/app/main.ts", "export const ver = 1;\n"),
+        ("clients/desktop/shell/package.json", '{"name":"@botflow/desktop-shell"}\n'),
+        ("clients/desktop/shell/common/electron-entry.ts", "export const shellVer = 1;\n"),
+        ("clients/mobile_shells/bridge/bf_mobile_host_shim.js", "globalThis.bfShim = 1;\n"),
+        ("clients/mobile_shells/ios/Bridges/App.swift", "struct App {}\n"),
+        ("clients/mobile_shells/android/app/Main.kt", "class Main\n"),
+        ("clients/mobile_shells/harmonyos/entry/Index.ets", "export const idx = 1;\n"),
+        ("test/contracts/dart_presence_golden/pubspec.yaml", "name: dart_presence_golden\n"),
         ("packaging/mac/build_mac.sh", "#!/usr/bin/env bash\n"),
         ("schema/rpc_api.json", "{}\n"),
         ("schema/vendors.json", "{}\n"),
@@ -97,10 +109,42 @@ def _make_mini_repo(tmp: Path) -> Path:
         fp.parent.mkdir(parents=True, exist_ok=True)
         fp.write_text(content, encoding="utf-8")
 
-    # Copy real pinned cacert.pem
+    # Copy real pinned cacert.pem & app-icon.png (for macOS trayTemplate generation in build_mac.sh)
     cacert_dst = repo / "packaging" / "common" / "cacert.pem"
     cacert_dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(CACERT_REAL, cacert_dst)
+    for icon_src_rel in ("packages/ui/src/assets/app-icon.png", "clients/desktop/ui/src/assets/app-icon.png"):
+        icon_src = REPO_ROOT / icon_src_rel
+        if icon_src.is_file():
+            for icon_dst_rel in ("packages/ui/src/assets/app-icon.png", "clients/desktop/ui/src/assets/app-icon.png"):
+                icon_dst = repo / icon_dst_rel
+                icon_dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(icon_src, icon_dst)
+            break
+
+    # Minimal offline CUA driver staging stub for packaging/mac/build_mac.sh mini-repo tests
+    cua_stub = repo / "tools" / "stage_cua_driver.py"
+    cua_stub.parent.mkdir(parents=True, exist_ok=True)
+    cua_stub.write_text(
+        "#!/usr/bin/env python3\n"
+        "import argparse, hashlib, json, shutil, sys\n"
+        "from pathlib import Path\n"
+        "ap = argparse.ArgumentParser()\n"
+        "ap.add_argument('--platform', required=True)\n"
+        "ap.add_argument('--out', required=True)\n"
+        "ap.add_argument('--meta-out', default='')\n"
+        "ap.add_argument('--local-cache', default='')\n"
+        "args, _ = ap.parse_known_args()\n"
+        "out = Path(args.out)\n"
+        "out.parent.mkdir(parents=True, exist_ok=True)\n"
+        "src_bin = Path(args.local_cache) if args.local_cache else (out.parent.parent / 'Resources' / 'bin' / 'botflow-core')\n"
+        "shutil.copy2(src_bin, out)\n"
+        "sha = hashlib.sha256(out.read_bytes()).hexdigest()\n"
+        "if args.meta_out:\n"
+        "    Path(args.meta_out).write_text(json.dumps({'version':'0.0.0-test','probed_version':'0.0.0-test','sha256':sha,'license':'MIT'}), encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    cua_stub.chmod(0o755)
 
     # Copy tooling, hooks & packaging scripts into mini repo
     for rel in (
@@ -108,16 +152,19 @@ def _make_mini_repo(tmp: Path) -> Path:
         ".githooks/pre-commit",
         ".githooks/pre-push",
         "packaging/common/check_fresh_baseline.sh",
+        "packaging/common/version_label.py",
         "packaging/mac/build_mac.sh",
         "packaging/mac/Info.plist",
         "packaging/linux/build_linux.sh",
         "packaging/linux/manifest.spec.json",
         "packaging/linux/manifest.headless.spec.json",
         "packaging/linux/botflow-core.service",
+        "tools/arch_client_layers.json",
         "tools/layer_fingerprint.py",
         "tools/gate_fast_4piece.py",
         "tools/rc_local_build.sh",
         "tools/rc_local_build.ps1",
+        "tools/stage_afar_host.py",
         "tools/verify/gate3_artifact_redlines.py",
         "tools/verify/gate1_tab_memory.mjs",
         "tools/verify/gate2_follower_idle_storm.mjs",
@@ -167,8 +214,11 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
         self.assertEqual(doc_pre["gates"]["g3"]["status"], "PASS")
         self.assertGreaterEqual(doc_pre["gates"]["g4"]["vector_count"], 16)
         has_all_native_runners = (
-            (REPO_ROOT / "clients/desktop/ui/src/__tests__/golden_presence_contract.test.ts").is_file()
-            and (REPO_ROOT / "clients/portable/test/golden_presence_contract_test.dart").is_file()
+            (
+                (REPO_ROOT / "packages/ui/src/__tests__/golden_presence_contract.test.ts").is_file()
+                or (REPO_ROOT / "packages/core/__tests__/golden_presence_contract.test.ts").is_file()
+            )
+            and (REPO_ROOT / "test/contracts/dart_presence_golden/test/golden_presence_contract_test.dart").is_file()
             and any(
                 (REPO_ROOT / rel).is_file()
                 for rel in ("build/test/test_golden_presence_contract", "build/test/test_golden_presence_contract.exe")
@@ -314,14 +364,58 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
 
             base = snap()
 
-            # 1) UI-only edit changes ONLY desktop_ui (core & mobile identical!)
-            ui_f = repo / "clients/desktop/ui/src/main.ts"
+            # 1a) Shared FE edit (packages/ui/ or packages/core/) busts BOTH desktop_ui AND mobile (NOT core!)
+            ui_f = repo / "packages/ui/src/app/main.ts"
             ui_f.write_text("export const ver = 2;\n", encoding="utf-8")
             after_ui = snap()
+            self.assertNotEqual(after_ui["fe_shared_fp"], base["fe_shared_fp"])
             self.assertNotEqual(after_ui["layers"]["desktop_ui"]["fp"], base["layers"]["desktop_ui"]["fp"])
+            self.assertNotEqual(after_ui["layers"]["mobile"]["fp"], base["layers"]["mobile"]["fp"])
             self.assertEqual(after_ui["layers"]["core"]["fp"], base["layers"]["core"]["fp"])
-            self.assertEqual(after_ui["layers"]["mobile"]["fp"], base["layers"]["mobile"]["fp"])
             ui_f.write_text("export const ver = 1;\n", encoding="utf-8")
+
+            core_fe_f = repo / "packages/core/index.ts"
+            core_fe_f.write_text("export const coreVer = 2;\n", encoding="utf-8")
+            after_fe_core = snap()
+            self.assertNotEqual(after_fe_core["layers"]["desktop_ui"]["fp"], base["layers"]["desktop_ui"]["fp"])
+            self.assertNotEqual(after_fe_core["layers"]["mobile"]["fp"], base["layers"]["mobile"]["fp"])
+            self.assertEqual(after_fe_core["layers"]["core"]["fp"], base["layers"]["core"]["fp"])
+            core_fe_f.write_text("export const coreVer = 1;\n", encoding="utf-8")
+
+            # 1b) Electron shell edit busts ONLY desktop_ui (mobile & core stay identical!)
+            sh_f = repo / "clients/desktop/shell/common/electron-entry.ts"
+            sh_f.write_text("export const shellVer = 2;\n", encoding="utf-8")
+            after_shell = snap()
+            self.assertNotEqual(after_shell["layers"]["desktop_ui"]["fp"], base["layers"]["desktop_ui"]["fp"])
+            self.assertEqual(after_shell["layers"]["mobile"]["fp"], base["layers"]["mobile"]["fp"])
+            self.assertEqual(after_shell["layers"]["core"]["fp"], base["layers"]["core"]["fp"])
+            sh_f.write_text("export const shellVer = 1;\n", encoding="utf-8")
+
+            # 1c) Mobile shell edit (ios/android/harmonyos/bridge) busts ONLY mobile (desktop_ui & core identical!)
+            for rel_mob, orig_txt, mod_txt in (
+                ("clients/mobile_shells/bridge/bf_mobile_host_shim.js", "globalThis.bfShim = 1;\n", "globalThis.bfShim = 2;\n"),
+                ("clients/mobile_shells/ios/Bridges/App.swift", "struct App {}\n", "struct App { let x = 1 }\n"),
+                ("clients/mobile_shells/android/app/Main.kt", "class Main\n", "class Main { val x = 1 }\n"),
+                ("clients/mobile_shells/harmonyos/entry/Index.ets", "export const idx = 1;\n", "export const idx = 2;\n"),
+            ):
+                mf = repo / rel_mob
+                mf.write_text(mod_txt, encoding="utf-8")
+                after_m = snap()
+                self.assertNotEqual(after_m["layers"]["mobile"]["fp"], base["layers"]["mobile"]["fp"], f"{rel_mob} must bust mobile")
+                self.assertEqual(after_m["layers"]["desktop_ui"]["fp"], base["layers"]["desktop_ui"]["fp"], f"{rel_mob} must not bust desktop_ui")
+                self.assertEqual(after_m["layers"]["core"]["fp"], base["layers"]["core"]["fp"], f"{rel_mob} must not bust core")
+                mf.write_text(orig_txt, encoding="utf-8")
+
+            # 1d) Global exact file (tools/arch_client_layers.json) busts ALL 3 layers!
+            layers_f = repo / "tools/arch_client_layers.json"
+            orig_layers = layers_f.read_text(encoding="utf-8")
+            layers_f.write_text(orig_layers + "\n", encoding="utf-8")
+            after_layers = snap()
+            self.assertNotEqual(after_layers["global_build_fp"], base["global_build_fp"])
+            self.assertNotEqual(after_layers["layers"]["core"]["fp"], base["layers"]["core"]["fp"])
+            self.assertNotEqual(after_layers["layers"]["desktop_ui"]["fp"], base["layers"]["desktop_ui"]["fp"])
+            self.assertNotEqual(after_layers["layers"]["mobile"]["fp"], base["layers"]["mobile"]["fp"])
+            layers_f.write_text(orig_layers, encoding="utf-8")
 
             # 2) Dirtying public/core/libuv submodule busts global_build_fp -> ALL 3 layers change!
             libuv_cm = repo / "public/core/libuv/CMakeLists.txt"
@@ -660,13 +754,44 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
 
         empty_dir = tmp / "empty_dir"
         empty_dir.mkdir()
+        afar_sha = hashlib.sha256(arm_bin.read_bytes()).hexdigest()
         return {
             "el_app": el_app,
             "core_dir": core_dir,
             "ui_dir": ui_dir,
             "shell_dir": shell_dir,
             "empty_dir": empty_dir,
+            "afar_bin": arm_bin,
+            "afar_sha": afar_sha,
         }
+
+    def _seed_mini_afar_lock(self, repo: Path, afar_sha: str) -> str:
+        lock_path = repo / "third" / "afar-host" / "source-lock.json"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "component": "afar-host",
+                    "license": "Apache-2.0",
+                    "protocol": "af_direct_proto_v6",
+                    "version": "0.6.4",
+                    "source_commit": "test-fixture",
+                    "targets": {
+                        "darwin-arm64": {
+                            "bundle_relpath": "BotFlow.app/Contents/Helpers/afar-host",
+                            "binary_format": "macho_arm64",
+                            "min_bytes": 1,
+                            "sha256": afar_sha,
+                            "requires_host_codesign": True,
+                        }
+                    },
+                },
+                indent=2,
+            ) + "\n",
+            encoding="utf-8",
+        )
+        return _git_commit_all(repo, "seed test afar-host source-lock")
 
     def test_j_p1_4_real_cache_consumption_and_tamper_invalidation(self):
         """Case (j) [P1.4]: Real --check-cache HIT reuse, UI-only isolation, and tamper MISS+rebuild on production scripts."""
@@ -684,9 +809,10 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
             tmp = Path(td)
             repo = _make_mini_repo(tmp)
             fx = self._prepare_mac_mock_inputs(tmp)
+            self._seed_mini_afar_lock(repo, fx["afar_sha"])
             cache_dir = tmp / "fp_cache"
             build_mac = repo / "packaging" / "mac" / "build_mac.sh"
-            env = {"BOTFLOW_BASELINE_REF": "HEAD"}
+            env = {"BOTFLOW_BASELINE_REF": "HEAD", "BOTFLOW_AFAR_HOST_BIN": str(fx["afar_bin"])}
 
             # Run 1 (Cold MISS): builds/copies & populates sidecars for core + desktop_ui
             st1, out1 = tmp / "stage1", tmp / "out1"
@@ -732,7 +858,7 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
             self.assertTrue((st2 / "BotFlow.app" / "Contents" / "Resources" / "release-manifest.json").is_file())
 
             # Run 3 (UI input edit -> UI MISS + Core still HIT!)
-            (repo / "clients/desktop/ui/src/main.ts").write_text("export const ver = 99;\n", encoding="utf-8")
+            (repo / "packages/ui/src/app/main.ts").write_text("export const ver = 99;\n", encoding="utf-8")
             (fx["ui_dir"] / "index.html").write_text("<!doctype html><html><body>v99</body></html>\n", encoding="utf-8")
             st3, out3 = tmp / "stage3", tmp / "out3"
             cp3 = _run(
@@ -803,7 +929,8 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
             tmp = Path(td)
             repo = _make_mini_repo(tmp)
             fx = self._prepare_mac_mock_inputs(tmp)
-            head_sha = _run(["git", "rev-parse", "HEAD"], cwd=repo).stdout.strip()
+            head_sha = self._seed_mini_afar_lock(repo, fx["afar_sha"])
+            afar_env = {"BOTFLOW_AFAR_HOST_BIN": str(fx["afar_bin"])}
 
             # Create local bare remote hosting approved RC ref & baseline ref
             bare = tmp / "bare_rc.git"
@@ -835,6 +962,7 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
                     "--skip-sign", "--no-dmg", "--no-zip",
                 ],
                 cwd=repo,
+                env=afar_env,
             )
             self.assertEqual(cp1.returncode, 0, f"rc_local_build.sh build Run 1 failed:\n{cp1.stdout}\n{cp1.stderr}")
             self.assertIn("BUILD_AND_POST_STAGE_PASS", cp1.stdout)
@@ -843,7 +971,12 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
             self.assertTrue(manifest.is_file(), f"missing manifest at {manifest}")
             raw_m = manifest.read_bytes()
             self.assertFalse(raw_m.startswith(b"\xef\xbb\xbf"), "manifest must be UTF-8 without BOM")
-            self.assertEqual(json.loads(raw_m.decode("utf-8")).get("git_sha"), head_sha)
+            m_doc = json.loads(raw_m.decode("utf-8"))
+            self.assertEqual(m_doc.get("git_sha"), head_sha)
+            self.assertEqual(m_doc.get("version"), "3.0.0")
+            self.assertEqual(m_doc.get("package_label"), "v3.0.0-rc.1")
+            self.assertEqual(m_doc.get("branch_tier"), "trunk")
+            self.assertEqual(m_doc.get("branch_ref"), rc_ref)
 
             # Warm rc_local_build.sh build -> hits BOTH core & desktop_ui cache and passes post-stage!
             out2 = tmp / "rc_out2"
@@ -863,11 +996,329 @@ class TestBF709AndBF710AndOptionAPin(unittest.TestCase):
                     "--skip-sign", "--no-dmg", "--no-zip",
                 ],
                 cwd=repo,
+                env=afar_env,
             )
             self.assertEqual(cp2.returncode, 0, f"rc_local_build.sh build Run 2 (cache hit) failed:\n{cp2.stdout}\n{cp2.stderr}")
             self.assertIn("[rc-local] CACHE_HIT_REUSE layer=core", cp2.stdout)
             self.assertIn("[rc-local] CACHE_HIT_REUSE layer=desktop_ui", cp2.stdout)
             self.assertIn("BUILD_AND_POST_STAGE_PASS", cp2.stdout)
+
+    def test_l_dao148_three_tier_version_labels_and_guards(self):
+        """Case (l) [DAO-148]: 3-tier branch<->version suffix SSOT, zero-semver-bump guard, build_all_6/rc_local_build & VENDOR.txt."""
+        vl_script = REPO_ROOT / "packaging" / "common" / "version_label.py"
+        self.assertTrue(vl_script.is_file(), "packaging/common/version_label.py must exist")
+
+        # 1. Real repo frozen semver = 3.1.0 & DM VENDOR.txt upstream_tag=v3.5.6-rc.1 + AGENTS.md DAO-148
+        vendor_txt = (REPO_ROOT / "public" / "VENDOR.txt").read_text(encoding="utf-8")
+        self.assertIn("upstream_tag=v3.5.6-rc.1", vendor_txt)
+        agents_txt = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("DAO-148", agents_txt)
+        self.assertIn("packaging/common/version_label.py", agents_txt)
+
+        # Cross-platform script parity checks
+        for rel in (
+            "packaging/mac/build_mac.sh",
+            "packaging/win/build_win.ps1",
+            "packaging/linux/build_linux.sh",
+            "tools/rc_local_build.sh",
+            "tools/rc_local_build.ps1",
+        ):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn("version_label.py", txt, f"{rel} must invoke version_label.py")
+            self.assertIn("--check-no-semver-bump", txt, f"{rel} must enforce --check-no-semver-bump")
+            if rel.startswith("packaging/"):
+                for tok in ("package_label", "branch_tier", "branch_ref"):
+                    self.assertIn(tok, txt, f"{rel} missing DAO-148 manifest field {tok}")
+
+        with tempfile.TemporaryDirectory(prefix="bf_dao148_") as td:
+            tmp = Path(td)
+            repo = _make_mini_repo(tmp)
+            # Upgrade mini_repo to multiline CMakeLists.txt + package.json 3.1.0 to mirror BotFlow_C
+            (repo / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.16)\nproject(BotFlow\n  VERSION 3.1.0\n  LANGUAGES C)\n",
+                encoding="utf-8",
+            )
+            (repo / "package.json").write_text('{"name":"botflow","version":"3.1.0"}\n', encoding="utf-8")
+            (repo / "mobile").mkdir(exist_ok=True)
+            (repo / "mobile" / "pubspec.yaml").write_text("name: botflow_mobile\nversion: 3.1.0+1\n", encoding="utf-8")
+            (repo / "VERSION").write_text("3.1.0\n", encoding="utf-8")
+            head_sha = _git_commit_all(repo, "set frozen 3.1.0")
+            short7 = head_sha[:7]
+            wrong7 = "0000000" if short7 != "0000000" else "1111111"
+
+            def run_vl(*args, env=None):
+                return _run([sys.executable, str(vl_script), "--repo", str(repo), *args], cwd=repo, env=env)
+
+            # 2. proj/* tier: default 3.1.0-dev, --short-sha & env sha, explicit valid labels
+            cp = run_vl("--branch", "proj/phase3")
+            self.assertEqual(cp.returncode, 0, cp.stderr)
+            doc = json.loads(cp.stdout)
+            self.assertEqual(doc["base_version"], "3.1.0")
+            self.assertEqual(doc["package_label"], "3.1.0-dev")
+            self.assertEqual(doc["branch_tier"], "proj")
+            self.assertEqual(doc["mode"], "dev")
+
+            cp_sha = run_vl("--branch", "proj/phase3", "--short-sha")
+            self.assertEqual(cp_sha.returncode, 0, cp_sha.stderr)
+            self.assertEqual(json.loads(cp_sha.stdout)["package_label"], short7)
+
+            cp_env_sha = run_vl("--branch", "proj/phase3", env={"BOTFLOW_DEV_LABEL_STYLE": "sha"})
+            self.assertEqual(cp_env_sha.returncode, 0, cp_env_sha.stderr)
+            self.assertEqual(json.loads(cp_env_sha.stdout)["package_label"], short7)
+
+            for ok_lbl in ("3.1.0-dev", short7):
+                cp_ok = run_vl("--branch", "proj/phase3", "--label", ok_lbl)
+                self.assertEqual(cp_ok.returncode, 0, f"proj should accept {ok_lbl}: {cp_ok.stderr}")
+
+            # proj/* tier forbidden labels & modes
+            for bad_lbl in (
+                "v3.1.0-rc.1", "3.1.0-rc.1", "3.1.0-rc1", "v3.1.0", "3.1.0", "3.2.0-dev",
+                wrong7, "3.1.0-dev.1", "3.1.0-dev-rc1", "3.1.0-rc.1-dev",
+                "3.1.0-dev+g1234567", "3.1.0-dev-dirty", "3.1.0-alpha", "3.1.0-beta", "3.1.0.dev",
+            ):
+                cp_bad = run_vl("--branch", "proj/phase3", "--label", bad_lbl)
+                self.assertEqual(cp_bad.returncode, 1, f"proj must reject label {bad_lbl}")
+                self.assertIn("[DAO-148]", cp_bad.stderr)
+            for bad_mode in ("rc", "release"):
+                cp_bm = run_vl("--branch", "proj/phase3", "--mode", bad_mode)
+                self.assertEqual(cp_bm.returncode, 1, f"proj must reject --mode {bad_mode}")
+                self.assertIn("[DAO-148]", cp_bm.stderr)
+
+            # 3. trunk tier (trunk + intranet RC refs)
+            for t_ref in ("trunk", "refs/heads/trunk", "origin/trunk", "refs/heads/rc/t4-demo", "refs/heads/feat/bf-709-rc1"):
+                cp_t = run_vl("--ref", t_ref)
+                self.assertEqual(cp_t.returncode, 0, f"trunk ref {t_ref} failed: {cp_t.stderr}")
+                tdoc = json.loads(cp_t.stdout)
+                self.assertEqual(tdoc["branch_tier"], "trunk")
+                self.assertEqual(tdoc["package_label"], "v3.1.0-rc.1")
+                self.assertEqual(tdoc["mode"], "rc")
+
+            cp_rc2 = run_vl("--branch", "trunk", "--rc-num", "2")
+            self.assertEqual(cp_rc2.returncode, 0, cp_rc2.stderr)
+            self.assertEqual(json.loads(cp_rc2.stdout)["package_label"], "v3.1.0-rc.2")
+
+            cp_rc3 = run_vl("--branch", "trunk", "--label", "v3.1.0-rc.3")
+            self.assertEqual(cp_rc3.returncode, 0, cp_rc3.stderr)
+
+            for bad_lbl in (
+                "3.1.0-dev", short7, "v3.1.0", "3.1.0", "v3.1.0-rc.0", "v3.1.0-rc1",
+                "3.1.0-rc.1", "v3.2.0-rc.1", "v3.1.0-rc.1-dev", "v3.1.0-rc.1+g123", "v3.1.0-rc.1-dirty",
+            ):
+                cp_bad = run_vl("--branch", "trunk", "--label", bad_lbl)
+                self.assertEqual(cp_bad.returncode, 1, f"trunk must reject label {bad_lbl}")
+                self.assertIn("[DAO-148]", cp_bad.stderr)
+            for bad_mode in ("dev", "release"):
+                cp_bm = run_vl("--branch", "trunk", "--mode", bad_mode)
+                self.assertEqual(cp_bm.returncode, 1, f"trunk must reject --mode {bad_mode}")
+                self.assertIn("[DAO-148]", cp_bm.stderr)
+
+            # 4. main tier
+            for m_ref in ("main", "refs/heads/main", "origin/main"):
+                cp_m = run_vl("--ref", m_ref)
+                self.assertEqual(cp_m.returncode, 0, f"main ref {m_ref} failed: {cp_m.stderr}")
+                mdoc = json.loads(cp_m.stdout)
+                self.assertEqual(mdoc["branch_tier"], "main")
+                self.assertEqual(mdoc["package_label"], "v3.1.0")
+                self.assertEqual(mdoc["mode"], "release")
+
+            cp_norm = run_vl("--branch", "main", "--label", "3.1.0")
+            self.assertEqual(cp_norm.returncode, 0, cp_norm.stderr)
+            self.assertEqual(json.loads(cp_norm.stdout)["package_label"], "v3.1.0")
+
+            for bad_lbl in ("3.1.0-dev", "v3.1.0-rc.1", short7, "v3.2.0", "v3.1.0+g123"):
+                cp_bad = run_vl("--branch", "main", "--label", bad_lbl)
+                self.assertEqual(cp_bad.returncode, 1, f"main must reject label {bad_lbl}")
+                self.assertIn("[DAO-148]", cp_bad.stderr)
+            for bad_mode in ("dev", "rc"):
+                cp_bm = run_vl("--branch", "main", "--mode", bad_mode)
+                self.assertEqual(cp_bm.returncode, 1, f"main must reject --mode {bad_mode}")
+                self.assertIn("[DAO-148]", cp_bm.stderr)
+
+            # 5. --check-no-semver-bump guard (unstaged & staged blocked on proj/trunk; allowed on main; build num +2 exempt)
+            (repo / "mobile" / "pubspec.yaml").write_text("name: botflow_mobile\nversion: 3.1.0+2\n", encoding="utf-8")
+            cp_buildnum = run_vl("--branch", "proj/phase3", "--check-no-semver-bump")
+            self.assertEqual(cp_buildnum.returncode, 0, f"mobile +buildNumber should be exempt: {cp_buildnum.stderr}")
+            (repo / "mobile" / "pubspec.yaml").write_text("name: botflow_mobile\nversion: 3.1.0+1\n", encoding="utf-8")
+
+            (repo / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.16)\nproject(BotFlow\n  VERSION 3.1.0\n  LANGUAGES C)\n# harmless comment\n",
+                encoding="utf-8",
+            )
+            cp_nonver = run_vl("--branch", "proj/phase3", "--check-no-semver-bump")
+            self.assertEqual(cp_nonver.returncode, 0, f"non-semver CMake edit must pass: {cp_nonver.stderr}")
+
+            (repo / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.16)\nproject(BotFlow\n  VERSION 3.2.0\n  LANGUAGES C)\n",
+                encoding="utf-8",
+            )
+            for tier_br in ("proj/phase3", "trunk"):
+                cp_bump = run_vl("--branch", tier_br, "--check-no-semver-bump")
+                self.assertEqual(cp_bump.returncode, 1, f"unstaged semver bump must fail on {tier_br}")
+                self.assertIn("[DAO-148]", cp_bump.stderr)
+            cp_main_bump = run_vl("--branch", "main", "--check-no-semver-bump")
+            self.assertEqual(cp_main_bump.returncode, 0, f"main must allow semver bump: {cp_main_bump.stderr}")
+
+            # Staged bump also caught
+            _run(["git", "add", "CMakeLists.txt"], cwd=repo)
+            cp_staged = run_vl("--branch", "proj/phase3", "--check-no-semver-bump")
+            self.assertEqual(cp_staged.returncode, 1, "staged semver bump must fail on proj")
+            _run(["git", "reset", "-q", "HEAD", "CMakeLists.txt"], cwd=repo)
+            _run(["git", "checkout", "-q", "--", "CMakeLists.txt"], cwd=repo)
+
+            # 6. rc_local_build.sh push rejects proj/* local branch & dirty semver bump
+            _run(["git", "remote", "add", "origin", "ssh://git@192.168.1.7:2222/example/botflow.git"], cwd=repo)
+            _run(["git", "checkout", "-q", "-b", "proj/phase3"], cwd=repo)
+            rc_sh = repo / "tools" / "rc_local_build.sh"
+            cp_proj_rc = _run(
+                ["bash", str(rc_sh), "push", "--repo", str(repo), "--remote", "origin", "--ref", "refs/heads/rc/t4-bad", "--dry-run", "--skip-live-electron"],
+                cwd=repo,
+            )
+            self.assertEqual(cp_proj_rc.returncode, 1, "rc_local_build.sh push from proj/* must FAIL_CLOSED")
+            self.assertIn("[DAO-148]", cp_proj_rc.stderr)
+
+            # On macOS, build_mac.sh on proj/phase3 rejects --package-label v3.1.0-rc.1 fail-closed
+            if sys.platform == "darwin":
+                cp_mac_bad = _run(
+                    ["bash", str(repo / "packaging" / "mac" / "build_mac.sh"), "--package-label", "v3.1.0-rc.1", "--no-dmg", "--no-zip"],
+                    cwd=repo,
+                    env={"BOTFLOW_BASELINE_REF": "HEAD"},
+                )
+                self.assertEqual(cp_mac_bad.returncode, 1, "build_mac.sh on proj/* must reject rc label")
+                self.assertIn("[DAO-148]", cp_mac_bad.stderr)
+
+        # 7. packaging/build_all_6.py --dry-run integration on real repo
+        b6 = REPO_ROOT / "packaging" / "build_all_6.py"
+        cp_b6_proj = _run([sys.executable, str(b6), "--branch", "proj/phase3", "--dry-run"])
+        self.assertEqual(cp_b6_proj.returncode, 0, cp_b6_proj.stdout + cp_b6_proj.stderr)
+        self.assertIn("tier=proj", cp_b6_proj.stdout)
+        self.assertIn("package_label=3.1.0-dev", cp_b6_proj.stdout)
+        self.assertIn("mode=dev", cp_b6_proj.stdout)
+
+        cp_b6_bad = _run([sys.executable, str(b6), "--branch", "proj/phase3", "--mode", "rc", "--dry-run"])
+        self.assertEqual(cp_b6_bad.returncode, 1, "build_all_6.py --mode rc on proj/phase3 must fail closed")
+        self.assertIn("[DAO-148]", cp_b6_bad.stderr)
+
+        cp_b6_trunk = _run([sys.executable, str(b6), "--branch", "trunk", "--mode", "rc", "--dry-run"])
+        self.assertEqual(cp_b6_trunk.returncode, 0, cp_b6_trunk.stdout + cp_b6_trunk.stderr)
+        self.assertIn("tier=trunk", cp_b6_trunk.stdout)
+        self.assertIn("package_label=v3.1.0-rc.1", cp_b6_trunk.stdout)
+
+        cp_b6_main = _run([sys.executable, str(b6), "--branch", "main", "--mode", "release", "--dry-run"])
+        self.assertEqual(cp_b6_main.returncode, 0, cp_b6_main.stdout + cp_b6_main.stderr)
+        self.assertIn("tier=main", cp_b6_main.stdout)
+        self.assertIn("package_label=v3.1.0", cp_b6_main.stdout)
+
+    def test_m_dao148_p2_fixes_and_mobile_semver_guards(self):
+        """Case (m) [#43475 P2-1/2/3 + Train-1 FE-P2-3]: build_all_6 --rev tier, mobile/platform semver guard, ps1 BOTFLOW_RC_NUM & package.json."""
+        vl_script = REPO_ROOT / "packaging" / "common" / "version_label.py"
+        b6 = REPO_ROOT / "packaging" / "build_all_6.py"
+
+        # 1. #43475 P2-1: build_all_6.py --rev trunk --mode rc --dry-run (WITHOUT --branch) resolves trunk tier
+        cp_rev_trunk = _run([sys.executable, str(b6), "--rev", "trunk", "--mode", "rc", "--dry-run"])
+        self.assertEqual(cp_rev_trunk.returncode, 0, cp_rev_trunk.stdout + cp_rev_trunk.stderr)
+        self.assertIn("tier=trunk", cp_rev_trunk.stdout)
+        self.assertIn("package_label=v3.1.0-rc.1", cp_rev_trunk.stdout)
+        self.assertIn("mode=rc", cp_rev_trunk.stdout)
+
+        cp_rev_trunk_bad = _run([sys.executable, str(b6), "--rev", "trunk", "--mode", "dev", "--dry-run"])
+        self.assertEqual(cp_rev_trunk_bad.returncode, 1, "build_all_6.py --rev trunk --mode dev must fail closed")
+        self.assertIn("[DAO-148]", cp_rev_trunk_bad.stderr)
+
+        # Raw SHA --rev without --branch falls back to local HEAD (proj/phase3 -> proj / 3.1.0-dev)
+        real_head = _run(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT).stdout.strip()
+        cp_rev_sha = _run([sys.executable, str(b6), "--rev", real_head[:8], "--dry-run"])
+        self.assertEqual(cp_rev_sha.returncode, 0, cp_rev_sha.stdout + cp_rev_sha.stderr)
+        self.assertIn("tier=proj", cp_rev_sha.stdout)
+        self.assertIn("package_label=3.1.0-dev", cp_rev_sha.stdout)
+
+        # 2. #43475 P2-2: mobile & platform semver files guarded, while store build numbers remain EXEMPT
+        with tempfile.TemporaryDirectory(prefix="bf_dao148_p2_") as td:
+            repo = _make_mini_repo(Path(td))
+            (repo / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.16)\nproject(BotFlow\n  VERSION 3.1.0\n  LANGUAGES C)\n",
+                encoding="utf-8",
+            )
+            (repo / "package.json").write_text('{"name":"botflow","version":"3.1.0"}\n', encoding="utf-8")
+            (repo / "VERSION").write_text("3.1.0\n", encoding="utf-8")
+
+            android_gradle = repo / "clients/mobile_shells/android/app/build.gradle.kts"
+            android_gradle.parent.mkdir(parents=True, exist_ok=True)
+            android_orig = 'android {\n  defaultConfig {\n    versionCode = 30100\n    versionName = "3.1.0"\n  }\n}\n'
+            android_gradle.write_text(android_orig, encoding="utf-8")
+
+            ios_pbx = repo / "clients/mobile_shells/ios/BotFlowTablet.xcodeproj/project.pbxproj"
+            ios_pbx.parent.mkdir(parents=True, exist_ok=True)
+            ios_orig = (
+                "\t\t\t\tCURRENT_PROJECT_VERSION = 1;\n"
+                "\t\t\t\tMARKETING_VERSION = 3.1.0;\n"
+                "\t\t\t\tCURRENT_PROJECT_VERSION = 1;\n"
+                "\t\t\t\tMARKETING_VERSION = 3.1.0;\n"
+            )
+            ios_pbx.write_text(ios_orig, encoding="utf-8")
+
+            ohos_json5 = repo / "clients/mobile_shells/harmonyos/AppScope/app.json5"
+            ohos_json5.parent.mkdir(parents=True, exist_ok=True)
+            ohos_orig = '{\n  "app": {\n    "versionCode": 30100,\n    "versionName": "3.1.0"\n  }\n}\n'
+            ohos_json5.write_text(ohos_orig, encoding="utf-8")
+
+            mac_plist = repo / "packaging/mac/Info.plist"
+            mac_orig = mac_plist.read_text(encoding="utf-8")
+
+            win_nsi = repo / "packaging/win/installer.nsi"
+            win_nsi.parent.mkdir(parents=True, exist_ok=True)
+            win_orig = '!ifndef APP_VERSION\n  !define APP_VERSION "3.1.0"\n!endif\n'
+            win_nsi.write_text(win_orig, encoding="utf-8")
+
+            _git_commit_all(repo, "seed mobile and platform version files at 3.1.0")
+
+            def check_bump(branch: str):
+                return _run(
+                    [sys.executable, str(vl_script), "--repo", str(repo), "--branch", branch, "--check-no-semver-bump"],
+                    cwd=repo,
+                )
+
+            # 2a. Integer build-number bumps are EXEMPT on proj & trunk
+            android_gradle.write_text(android_orig.replace("30100", "30101"), encoding="utf-8")
+            ios_pbx.write_text(ios_orig.replace("CURRENT_PROJECT_VERSION = 1;", "CURRENT_PROJECT_VERSION = 2;"), encoding="utf-8")
+            ohos_json5.write_text(ohos_orig.replace("30100", "30101"), encoding="utf-8")
+            mac_plist.write_text(
+                mac_orig.replace("<key>CFBundleVersion</key>\n  <string>1</string>", "<key>CFBundleVersion</key>\n  <string>2</string>"),
+                encoding="utf-8",
+            )
+            for br in ("proj/phase3", "trunk"):
+                cp_ex = check_bump(br)
+                self.assertEqual(cp_ex.returncode, 0, f"integer build numbers must be exempt on {br}: {cp_ex.stderr}")
+            _run(["git", "checkout", "-q", "--", "."], cwd=repo)
+
+            # 2b. Semver bumps in EACH of the 5 files MUST fail closed on proj & trunk, and PASS on main
+            bump_cases = (
+                ("android build.gradle.kts", android_gradle, android_orig.replace('versionName = "3.1.0"', 'versionName = "3.2.0"')),
+                ("ios project.pbxproj (2nd config)", ios_pbx, ios_orig.replace("MARKETING_VERSION = 3.1.0;\n", "MARKETING_VERSION = 3.1.0;\n", 1)[:-len("MARKETING_VERSION = 3.1.0;\n")] + "MARKETING_VERSION = 3.2.0;\n"),
+                ("harmonyos app.json5", ohos_json5, ohos_orig.replace('"versionName": "3.1.0"', '"versionName": "3.2.0"')),
+                ("mac Info.plist", mac_plist, mac_orig.replace("<key>CFBundleShortVersionString</key>\n  <string>3.1.0</string>", "<key>CFBundleShortVersionString</key>\n  <string>3.2.0</string>")),
+                ("win installer.nsi", win_nsi, win_orig.replace('!define APP_VERSION "3.1.0"', '!define APP_VERSION "3.2.0"')),
+            )
+            for label, fpath, mutated in bump_cases:
+                fpath.write_text(mutated, encoding="utf-8")
+                for br in ("proj/phase3", "trunk"):
+                    cp_fail = check_bump(br)
+                    self.assertEqual(cp_fail.returncode, 1, f"{label} semver bump must fail closed on {br}")
+                    self.assertIn("[DAO-148]", cp_fail.stderr)
+                cp_main = check_bump("main")
+                self.assertEqual(cp_main.returncode, 0, f"{label} semver bump must be allowed on main: {cp_main.stderr}")
+                _run(["git", "checkout", "-q", "--", str(fpath.relative_to(repo))], cwd=repo)
+
+        # 3. #43475 P2-3: build_win.ps1 & rc_local_build.ps1 BOTFLOW_RC_NUM env fallback parity
+        for rel in ("packaging/win/build_win.ps1", "tools/rc_local_build.ps1"):
+            txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn('$PSBoundParameters.ContainsKey("RcNum")', txt, f"{rel} missing RcNum bound check")
+            self.assertIn("$env:BOTFLOW_RC_NUM", txt, f"{rel} missing BOTFLOW_RC_NUM env fallback")
+            self.assertIn("[int]::TryParse", txt, f"{rel} missing fail-closed BOTFLOW_RC_NUM int parse")
+
+        # 4. Train-1 FE-P2-3: package.json fe:check has 0 hardcoded msys64 path and supports BOTFLOW_PYTHON
+        pkg_txt = (REPO_ROOT / "package.json").read_text(encoding="utf-8")
+        self.assertNotIn("C:/msys64", pkg_txt, "package.json must not hardcode C:/msys64")
+        self.assertIn("process.env.BOTFLOW_PYTHON", pkg_txt, "package.json fe:check must support BOTFLOW_PYTHON")
 
 
 if __name__ == "__main__":

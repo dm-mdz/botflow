@@ -536,8 +536,9 @@ static int test_bf594_shutdown_flush(void)
 
   /* 远端流缓存写入第 3 个 turn */
   {
-    const char *pcEv = "{\"delta\":\"REMOTE_STREAM_SAVED_ON_SHUTDOWN\"}";
-    bf_acp_on_remote_stream_ev(i64Turn3, i64Conv3, i64Bot3, "acp.chunk", pcEv, strlen(pcEv), NULL);
+    const char *pcEv = "{\"event\":\"turn_delta\",\"delta_kind\":\"text\",\"text\":\"REMOTE_STREAM_"
+                       "SAVED_ON_SHUTDOWN\"}";
+    bf_acp_on_remote_stream_ev(i64Turn3, i64Conv3, i64Bot3, "turn_delta", pcEv, strlen(pcEv), NULL);
   }
 
   /* 模拟核心优雅停机序列：bf_api_acp_fini -> bf_biz_chat_fini -> dm_db_close (同步排空 + WAL) */

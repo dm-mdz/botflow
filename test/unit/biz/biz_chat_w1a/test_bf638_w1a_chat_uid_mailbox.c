@@ -170,7 +170,8 @@ static int hook_on_push(dm_in uint16 u16TopicID, dm_in const char *pcKey, dm_in 
   (void)u16TopicID;
   (void)u32Len;
   (void)pvU;
-  if ((NULL != pcKey) && (0 == strcmp(pcKey, "turn.segment_reset")) && (NULL != pcJson))
+  if ((NULL != pcKey) && (0 == strcmp(pcKey, "turn_snapshot")) && (NULL != pcJson) &&
+      (NULL != strstr(pcJson, "\"reason\":\"segment_reset\"")))
   {
     bf_str_copy(g_stHook.acLastSegmentReset, sizeof(g_stHook.acLastSegmentReset), pcJson);
   }
@@ -297,6 +298,16 @@ typedef struct turn_st_probe
   char acSt602[32];
   char acSt603[32];
 } turn_st_probe_st;
+
+static int seed_turn_500_db(dm_in dm_db_st *pstDb, dm_io void *pvU)
+{
+  (void)pvU;
+  return dm_db_exec(
+      pstDb,
+      "INSERT OR REPLACE INTO chat_turn(id,turn_uid,proj_id,conv_id,bot_id,exec_device_id,"
+      "bind_epoch,status,trigger_by,fed_msg_ids_json,started_ms) "
+      "VALUES(500,'tu_abort_500',1,100,10,'dev_mac',1,'running','human','[]',1700000000500);");
+}
 
 static int seed_reject_turns_db(dm_in dm_db_st *pstDb, dm_io void *pvU)
 {
@@ -786,6 +797,12 @@ static void test_mailbox_mig11_sync_and_proxy(void)
   {
     bf_chat_turn_finish_in_st stFin;
     card_probe_st stCardQ;
+    turn_st_probe_st stSeed500;
+    memset(&stSeed500, 0, sizeof(stSeed500));
+    stSeed500.iPending = 1;
+    T_CHECK(DM_OK == dm_db_submit(seed_turn_500_db, probe_reject_turns_done, &stSeed500));
+    pump(&stSeed500.iPending);
+    T_CHECK(DM_OK == stSeed500.iRc);
     memset(&stFin, 0, sizeof(stFin));
     stFin.i64TurnID = 500;
     stFin.i64ConvID = 100;

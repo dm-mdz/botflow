@@ -13,6 +13,7 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/mem.h>
 
@@ -119,9 +120,8 @@ int main(void)
   dm_mem_tag_init();
   memset(&g_stMock, 0, sizeof(g_stMock));
 
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf639_w1c_t2_%llu", (unsigned long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf639_t2", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/t2.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
 
   ASSERT_EQ(dm_db_open(acDb), DM_OK);
   ASSERT_EQ(bf_svc_sched_init(DM_TRUE, 1u), DM_OK);

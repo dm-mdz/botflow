@@ -749,10 +749,11 @@ int bf_biz_tool_browser_cdp_check(dm_in int64 i64ProjID, dm_in const char *pcMet
                                   dm_in uint32 u32TimeoutMs)
 {
   static const char *const s_apcAllowedCdp[] = {
-      "Page.navigate",          "Page.reload",      "Page.captureScreenshot",
-      "Page.getLayoutMetrics",  "DOM.getDocument",  "DOM.querySelector",
-      "DOM.getOuterHTML",       "Runtime.evaluate", "Input.dispatchMouseEvent",
-      "Input.dispatchKeyEvent", "Input.insertText", "Emulation.setDeviceMetricsOverride"};
+      "Page.navigate",           "Page.reload",          "Page.captureScreenshot",
+      "Page.getLayoutMetrics",   "Page.startScreencast", "Page.stopScreencast",
+      "Page.screencastFrameAck", "DOM.getDocument",      "DOM.querySelector",
+      "DOM.getOuterHTML",        "Runtime.evaluate",     "Input.dispatchMouseEvent",
+      "Input.dispatchKeyEvent",  "Input.insertText",     "Emulation.setDeviceMetricsOverride"};
   uint32 u32I = 0u;
   bool_t bAllowed = DM_FALSE;
   int iRc = DM_OK;

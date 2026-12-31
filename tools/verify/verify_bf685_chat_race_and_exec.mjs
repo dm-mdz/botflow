@@ -14,8 +14,8 @@ import { loadPlaywright, resolveElectronExe } from '../../test/e2e_desktop/playw
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const library = path.join(root, 'test/e2e_desktop/playwright/lib');
 const shell = path.join(root, 'clients/desktop/shell/dist/common/electron-entry.js');
-const ui = path.join(root, 'clients/desktop/ui/dist/index.html');
-const shim = path.join(root, 'clients/tablet_shell/bridge/bf_tablet_host_shim.js');
+const ui = path.join(root, 'packages/ui/dist/index.html');
+const shim = path.join(root, 'clients/mobile_shells/bridge/bf_mobile_host_shim.js');
 const usage = 'node verify_bf685_chat_race_and_exec.mjs --run-isolated <botflow-core.exe> <dedicated-real-harness-bin-dir>';
 const [flag, coreBin, harness, ...extra] = process.argv.slice(2);
 const apps = [], ports = new Set([41688, 41689, 41690]), results = {};

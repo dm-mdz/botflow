@@ -109,7 +109,12 @@ void bf_acp__rstream_cache_flush_for_steer(dm_in int64 i64ConvID, dm_in int64 i6
   bHasR = ((NULL != pstC->pcReply) && (pstC->uReplyLen > 0u)) ? DM_TRUE : DM_FALSE;
   bHasT = ((NULL != pstC->pcThink) && (pstC->uThinkLen > 0u)) ? DM_TRUE : DM_FALSE;
   if ((DM_FALSE == bHasR) && (DM_FALSE == bHasT) && (0u == pstC->u32ToolSteps))
+  {
+    if (pstC->i64TurnID > 0)
+      (void)bf_chat_turn_discard_streaming_msg(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, 0,
+                                               DM_TRUE);
     return;
+  }
   pcKind = (DM_TRUE == bHasR) ? "text" : "turn_trace";
   iRc = bf_chat_turn_flush_segment_ex(pstC->i64TurnID, pstC->i64ConvID, pstC->i64BotID, pcKind,
                                       (DM_TRUE == bHasR) ? pstC->pcReply : "",
@@ -154,26 +159,50 @@ void bf_acp_on_remote_stream_ev(dm_in int64 i64TurnID, dm_in int64 i64ConvID, dm
   pstC = bf_acp__rstream_cache_find(i64TurnID, i64ConvID, i64BotID, DM_TRUE);
   if (NULL != pstC)
   {
-    if (0 == strcmp(pcTagOpt, "acp.chunk"))
+    if (0 == strcmp(pcTagOpt, "turn_delta"))
     {
-      const char *pcTxt = dm_json_str(pstR, "/text", dm_json_str(pstR, "/delta", ""));
-      if ('\0' != pcTxt[0])
-        (void)bf_acp__sb_append_cstr(&pstC->pcReply, &pstC->uReplyLen, &pstC->uReplyCap, pcTxt);
-    }
-    else if (0 == strcmp(pcTagOpt, "acp.thought"))
-    {
-      const char *pcTxt = dm_json_str(pstR, "/text", dm_json_str(pstR, "/thinking", ""));
-      if ('\0' != pcTxt[0])
+      const char *pcDk = dm_json_str(pstR, "/delta_kind", "");
+      if (0 == strcmp(pcDk, "text"))
       {
-        if (0 == pstC->i64ThinkStartMs)
-          pstC->i64ThinkStartMs = (int64)(uint64)bf_now_mono_ms();
-        (void)bf_acp__sb_append_cstr(&pstC->pcThink, &pstC->uThinkLen, &pstC->uThinkCap, pcTxt);
-        pstC->i64ThinkMs = (int64)(uint64)bf_now_mono_ms() - pstC->i64ThinkStartMs;
+        const char *pcTxt = dm_json_str(pstR, "/text", "");
+        if ('\0' != pcTxt[0])
+          (void)bf_acp__sb_append_cstr(&pstC->pcReply, &pstC->uReplyLen, &pstC->uReplyCap, pcTxt);
+      }
+      else if (0 == strcmp(pcDk, "thinking"))
+      {
+        const char *pcTxt = dm_json_str(pstR, "/text", "");
+        if ('\0' != pcTxt[0])
+        {
+          if (0 == pstC->i64ThinkStartMs)
+            pstC->i64ThinkStartMs = (int64)(uint64)bf_now_mono_ms();
+          (void)bf_acp__sb_append_cstr(&pstC->pcThink, &pstC->uThinkLen, &pstC->uThinkCap, pcTxt);
+          pstC->i64ThinkMs = (int64)(uint64)bf_now_mono_ms() - pstC->i64ThinkStartMs;
+        }
+      }
+      else if ((0 == strcmp(pcDk, "tool_start")) || (0 == strcmp(pcDk, "tool_update")) ||
+               (0 == strcmp(pcDk, "tool_end")))
+      {
+        pstC->u32ToolSteps++;
       }
     }
-    else if (0 == strcmp(pcTagOpt, "acp.tool"))
+    else if (0 == strcmp(pcTagOpt, "turn_snapshot"))
     {
-      pstC->u32ToolSteps++;
+      const char *pcRep = dm_json_str(pstR, "/reply_text", NULL);
+      const char *pcTh = dm_json_str(pstR, "/thinking_text", NULL);
+      if ((NULL != pcRep) && (strlen(pcRep) > pstC->uReplyLen))
+      {
+        pstC->uReplyLen = 0u;
+        if (NULL != pstC->pcReply)
+          pstC->pcReply[0] = '\0';
+        (void)bf_acp__sb_append_cstr(&pstC->pcReply, &pstC->uReplyLen, &pstC->uReplyCap, pcRep);
+      }
+      if ((NULL != pcTh) && (strlen(pcTh) > pstC->uThinkLen))
+      {
+        pstC->uThinkLen = 0u;
+        if (NULL != pstC->pcThink)
+          pstC->pcThink[0] = '\0';
+        (void)bf_acp__sb_append_cstr(&pstC->pcThink, &pstC->uThinkLen, &pstC->uThinkCap, pcTh);
+      }
     }
   }
   dm_json_doc_free(pstDoc);
@@ -658,7 +687,7 @@ static void bf_acp__on_precreate_done(dm_in int iRc,
   if ((NULL == pstR) || (pstR->u32StreamSegGen != stCtx.u32SegGen))
   {
     (void)bf_chat_turn_discard_streaming_msg(stCtx.i64TurnID, stCtx.i64ConvID, stCtx.i64BotID,
-                                             pstOut->i64MsgID, DM_FALSE);
+                                             pstOut->i64MsgID, (NULL != pstR) ? DM_TRUE : DM_FALSE);
     return;
   }
   pstR->i64StreamingMsgID = pstOut->i64MsgID;

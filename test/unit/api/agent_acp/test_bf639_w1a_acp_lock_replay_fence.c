@@ -331,13 +331,16 @@ static int on_push_send(dm_in dm_conn_id_t u64ConnID, dm_in uint16 u16TopicID,
   }
   memcpy(acBuf, pvJson, uCopy);
   acBuf[uCopy] = '\0';
-  if (NULL != strstr(acBuf, "\"stream_heartbeat\""))
+  if ((NULL != strstr(acBuf, "\"event\":\"turn_snapshot\"")) &&
+      (NULL != strstr(acBuf, "\"reason\":\"heartbeat\"")))
   {
     g_stRec.u32PushHeartbeatCnt++;
     bf_str_copy(g_stRec.acLastHeartbeatJson, sizeof(g_stRec.acLastHeartbeatJson), acBuf);
   }
-  else if ((NULL != strstr(acBuf, "\"kind\":\"cancelled\"")) ||
-           (NULL != strstr(acBuf, "\"kind\":\"error\"")))
+  else if ((NULL != strstr(acBuf, "\"event\":\"turn_snapshot\"")) &&
+           (NULL != strstr(acBuf, "\"reason\":\"terminal\"")) &&
+           ((NULL != strstr(acBuf, "\"phase\":\"cancelled\"")) ||
+            (NULL != strstr(acBuf, "\"phase\":\"error\""))))
   {
     g_stRec.u32PushTerminalCnt++;
     bf_str_copy(g_stRec.acLastTerminalJson, sizeof(g_stRec.acLastTerminalJson), acBuf);

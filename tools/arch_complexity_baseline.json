@@ -9,9 +9,6 @@
   "long_functions": {},
   "deep_functions": {},
   "clang_format_warnings": {
-    "src/api/agent_acp/bf_api_acp_rpc.c": { "max_warnings": 7 },
-    "src/biz/chat/bf_biz_chat_sync_org.c": { "max_warnings": 4 },
-    "src/biz/chat/bf_biz_chat_wake_dedup.h": { "max_warnings": 1 },
     "src/biz/workspace/bf_biz_workspace.h": { "max_warnings": 7 },
     "src/biz/workspace/bf_biz_workspace_snapshot.c": { "max_warnings": 4 },
     "src/biz/workspace/bf_biz_workspace_wiring.c": { "max_warnings": 7 }

@@ -136,7 +136,6 @@ int bf_utf8_sanitize_copy_if_needed(dm_in const char *pcData, dm_in size_t uLen,
 {
   const unsigned char *pu = NULL;
   size_t uPos = 0u;
-  size_t uFirstBad = 0u;
   size_t uOutLen = 0u;
   size_t uDst = 0u;
   char *pcOut = NULL;
@@ -151,23 +150,12 @@ int bf_utf8_sanitize_copy_if_needed(dm_in const char *pcData, dm_in size_t uLen,
   {
     return DM_OK;
   }
-  pu = (const unsigned char *)pcData;
-  while (uPos < uLen)
-  {
-    size_t uSeq = bf_utf8_valid_seq_len_n(pu + uPos, uLen - uPos);
-    if (0u == uSeq)
-    {
-      break;
-    }
-    uPos += uSeq;
-  }
-  if (uPos >= uLen)
+  if (DM_TRUE == dm_utf8_is_valid(pcData, uLen))
   {
     return DM_OK;
   }
 
-  uFirstBad = uPos;
-  uOutLen = uFirstBad;
+  pu = (const unsigned char *)pcData;
   while (uPos < uLen)
   {
     size_t uSeq = bf_utf8_valid_seq_len_n(pu + uPos, uLen - uPos);
@@ -184,12 +172,7 @@ int bf_utf8_sanitize_copy_if_needed(dm_in const char *pcData, dm_in size_t uLen,
   {
     return DM_ALLOC;
   }
-  if (uFirstBad > 0u)
-  {
-    memcpy(pcOut, pcData, uFirstBad);
-  }
-  uDst = uFirstBad;
-  uPos = uFirstBad;
+  uPos = 0u;
   while (uPos < uLen)
   {
     size_t uSeq = bf_utf8_valid_seq_len_n(pu + uPos, uLen - uPos);

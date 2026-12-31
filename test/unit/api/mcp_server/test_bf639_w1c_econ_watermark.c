@@ -12,6 +12,7 @@
 
 #include <dm.h>
 #include <dm/db.h>
+#include "../../common/bf_test_db_fixture.h"
 #include <dm/fs_util.h>
 #include <dm/mem.h>
 
@@ -172,9 +173,8 @@ int main(void)
   dm_set_loop_thread();
   dm_set_init_phase(DM_TRUE);
   dm_mem_tag_init();
-  (void)snprintf(acDir, sizeof(acDir), "/tmp/bf639_w1c_t3_%llu", (unsigned long long)dm_hrtime());
+  ASSERT_EQ(bf_test_db_fixture_make_dir("bf639_t3", acDir, sizeof(acDir)), DM_OK);
   (void)snprintf(acDb, sizeof(acDb), "%s/t3.db", acDir);
-  ASSERT_EQ(dm_fs_mkdir_p(acDir, 0700), DM_OK);
 
   /* 1. BF-665 dao 0.2.1 caps matrix: 1M / 200k / 128k / unknown(0) across Worker & Director */
   memset(&stSlot, 0, sizeof(stSlot));

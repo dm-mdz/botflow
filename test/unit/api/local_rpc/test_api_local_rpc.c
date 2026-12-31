@@ -12,7 +12,8 @@
  */
 
 #include "api/agent_acp/bf_api_acp.h"
-#include "../../common/bf_test_seams.h"
+#include "../../common/bf_test_rpc_sync.h"
+#include "../../common/bf_test_vault_helper.h"
 #include "api/local_rpc/bf_api_local_rpc.h"
 #include "api/local_rpc/bf_rpc_priv.h"
 #include "biz/chat/bf_biz_chat.h"
@@ -31,6 +32,16 @@
 #include "svc/sync/bf_wire_gen.h"
 #include "svc/usage/bf_svc_usage_ext.h"
 
+extern int bf_api_local_rpc_register_ext(dm_in uint32 u32ModID, dm_in bf_api_rpc_ext_fn pfHandler,
+                                         dm_io void *pvUser);
+extern int bf_api_local_rpc_dispatch_mutable(dm_in uint32 u32Role, dm_in uint8 u8Flags,
+                                             dm_in uint32 u32LinkID, dm_io uint8 *pu8ReqJson,
+                                             dm_in size_t uReqLen, dm_in bf_api_rpc_done_cb pfDone,
+                                             dm_io void *pvUser);
+extern int gate_vault_seal_envelope(dm_in const char *pcTicketID, dm_in const char *pcTargetPubHex,
+                                    dm_in const char *pcSecretJson, dm_in size_t uSecretLen,
+                                    dm_out char *pcEnvJsonOut, dm_in size_t uEnvCap);
+
 #include <dm.h>
 #include <dm/crypto.h>
 #include <dm/db.h>
@@ -39,7 +50,6 @@
 #include <dm/json.h>
 #include <dm/log.h>
 #include <dm/mem.h>
-#include <dm/screen.h>
 #include <dm/sha256.h>
 
 #include <stdio.h>
@@ -278,9 +288,12 @@ static void test_sensitive_10_and_roles(void)
   bf_api_rpc_resp_st stResp;
   uint32 u32I = 0u;
 
-  /* 1. 188 RPCs registered (BF-675 added 5937 chat.msg.promote) */
+  /* 1. 218 RPCs registered (BF-762 5656/5657; BF-761 5714/5715; BF-660/683/701 4620..4623+6435;
+   * BF-652 6436..6440; BF-836 4624+6441..6444; BF-868 5384; Wave-2 5724..5728+5938;
+   * Train-3 W0 5939..5941+6445) */
   CHECK_EQ(bf_api_local_rpc_count(), BF_RPC_COUNT);
-  CHECK_EQ(BF_RPC_COUNT, 188u);
+  CHECK_EQ(BF_RPC_COUNT, 222u);
+  CHECK(0u == (bf_api_local_rpc_find(BF_RPC_TOOL_CUA_UPGRADE)->u32RolesMask & DM_ROLE_MOBILE));
   CHECK(NULL != bf_api_local_rpc_find(BF_RPC_CHAT_MSG_PROMOTE));
   CHECK(NULL != bf_api_local_rpc_find(BF_RPC_AGENT_RULES_GET));
   CHECK(NULL != bf_api_local_rpc_find(BF_RPC_AGENT_RULES_SET));
@@ -561,6 +574,37 @@ static void test_b1_to_b5_and_ext_routes(const char *pcWorkDir)
   CHECK_EQ(bf_api_local_rpc_dispatch(DM_ROLE_CLI, 0u, BF_RPC_TOOL_BROWSER_ACL_SET, acReq,
                                      strlen(acReq), &stResp),
            DM_OK);
+  bf_api_local_rpc_resp_free(&stResp);
+
+  /* BF-1023(c): DM_ROLE_MOBILE allowed on read-only 5649 tool.browser.acl.list; writes stay DM_PERM
+   */
+  (void)snprintf(acReq, sizeof(acReq), "{\"proj_id\":%lld}", (long long)i64ProjID);
+  CHECK_EQ(bf_api_local_rpc_dispatch(DM_ROLE_MOBILE, 0u, BF_RPC_TOOL_BROWSER_ACL_LIST, acReq,
+                                     strlen(acReq), &stResp),
+           DM_OK);
+  pstDoc = dm_json_read(stResp.pcJson, stResp.uLen, 0u, &iErr);
+  CHECK(NULL != pstDoc);
+  CHECK(NULL != strstr(stResp.pcJson, "*evil.test*"));
+  dm_json_doc_free(pstDoc);
+  bf_api_local_rpc_resp_free(&stResp);
+
+  (void)snprintf(acReq, sizeof(acReq),
+                 "{\"proj_id\":%lld,\"mode\":\"blacklist\",\"pattern\":\"*mob.test*\"}",
+                 (long long)i64ProjID);
+  CHECK_EQ(bf_api_local_rpc_dispatch(DM_ROLE_MOBILE, 0u, BF_RPC_TOOL_BROWSER_ACL_SET, acReq,
+                                     strlen(acReq), &stResp),
+           DM_PERM);
+  bf_api_local_rpc_resp_free(&stResp);
+
+  CHECK_EQ(bf_api_local_rpc_dispatch(DM_ROLE_MOBILE, 0u, BF_RPC_TOOL_BROWSER_ACL_DELETE,
+                                     "{\"id\":1}", 8u, &stResp),
+           DM_PERM);
+  bf_api_local_rpc_resp_free(&stResp);
+
+  CHECK_EQ(bf_api_local_rpc_dispatch(DM_ROLE_MOBILE, 0u, BF_RPC_DEV_REMOTE_CONTROL_POLICY,
+                                     "{\"action\":\"set\",\"allow_desktop_takeover\":false}", 47u,
+                                     &stResp),
+           DM_PERM);
   bf_api_local_rpc_resp_free(&stResp);
 
   CHECK_EQ(bf_api_local_rpc_dispatch(DM_ROLE_CLI, 0u, BF_RPC_TOOL_ATTACHMENT_POLICY_SET,
@@ -857,17 +901,36 @@ static void test_audit_p0_p1_p2_regressions(const char *pcWorkDir)
                BF_TOOL_E_ACL_DENIED);
       bf_api_local_rpc_resp_free(&stResp);
 
-      /* matching origin (with case + default :443 normalization) -> DM_OK via authenticated Shell
-       * WS */
+      /* GAP-SEC-01: outbound_proxy vault item must be denied on web origin even when URLs match */
+      (void)snprintf(acBuf, sizeof(acBuf),
+                     "{\"proj_id\":%lld,\"ref_id\":\"vault_outbound_proxy\","
+                     "\"expected_origin\":\"https://login.example.com\","
+                     "\"target_url\":\"https://LOGIN.EXAMPLE.COM:443/signin\"}",
+                     (long long)i64Pid);
+      CHECK_EQ(dispatch_str(DM_ROLE_CLI, (uint8)DM_FRAME_F_SENSITIVE, BF_RPC_TOOL_BROWSER_AUTOFILL,
+                            acBuf, &stResp),
+               BF_TOOL_E_ACL_DENIED);
+      bf_api_local_rpc_resp_free(&stResp);
+
+      /* matching origin + matching vault scope (case + default :443 normalization) -> DM_OK via
+       * authenticated Shell WS */
       {
+        const char *pcLoginUpsert =
+            "{\"ref_id\":\"vault_login_example\",\"scope\":\"https://login.example.com\","
+            "\"kind\":\"password\",\"title\":\"Example Login\",\"username\":\"alice\","
+            "\"secret\":\"LoginPass#99\"}";
         dm_conn_id_t u64ShConn = 0x5500001ULL;
         uint8 au8Hello[160];
         int iHN = snprintf((char *)au8Hello, sizeof(au8Hello),
                            "{\"id\":1,\"method\":\"dm.hello\",\"params\":{\"role\":\"shell\"}}");
+        CHECK_EQ(dispatch_str(DM_ROLE_CLI, (uint8)DM_FRAME_F_SENSITIVE, BF_RPC_SEC_VAULT_UPSERT,
+                              pcLoginUpsert, &stResp),
+                 DM_OK);
+        bf_api_local_rpc_resp_free(&stResp);
         bf__rpc_handle_ws_msg(u64ShConn, DM_FALSE, au8Hello, (uint32)iHN, on_test_shell_autofill_ws,
                               NULL);
         (void)snprintf(acBuf, sizeof(acBuf),
-                       "{\"proj_id\":%lld,\"ref_id\":\"vault_outbound_proxy\","
+                       "{\"proj_id\":%lld,\"ref_id\":\"vault_login_example\","
                        "\"expected_origin\":\"https://login.example.com\","
                        "\"target_url\":\"https://LOGIN.EXAMPLE.COM:443/signin\"}",
                        (long long)i64Pid);
@@ -1467,34 +1530,46 @@ static void test_w3_p05_rpc_ws_snap_attach(dm_in const char *pcWork)
     CHECK(u16WsPort > 0u);
 
     /* Unauthenticated real WS client: receives NO M2 push and is rejected on non-hello frame */
-    ws_cli_open(&stCli, u16WsPort);
-    CHECK_EQ(push_emit(1u, "k0", "{\"ev\":\"nope\"}", 13u), DM_OK);
-    CHECK(DM_FALSE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 20u));
-    ws_cli_send_text(&stCli, "{\"id\":1,\"link_id\":4097,\"params\":{}}");
-    CHECK(DM_TRUE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 200u));
-    CHECK(NULL != strstr(acWsFrame, "DM_PERM"));
-    ws_cli_close(&stCli);
-    drain_loop();
+    {
+      uint64 u64SeqBase = push_get_global_seq();
+      char acExpSeq[48];
 
-    /* Authenticated real WS client: dm.hello -> ok:true -> receives real M2 push WS frame */
-    ws_cli_open(&stCli, u16WsPort);
-    ws_cli_send_text(&stCli, "{\"id\":3,\"link_id\":1,\"params\":{\"token\":\"tok_secret_123\"}}");
-    CHECK(DM_TRUE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 300u));
-    CHECK(NULL != strstr(acWsFrame, "\"ok\":true"));
+      ws_cli_open(&stCli, u16WsPort);
+      CHECK_EQ(push_emit(1u, "k0", "{\"ev\":\"nope\"}", 13u), DM_OK);
+      CHECK_EQ(push_get_global_seq(), u64SeqBase + 1u);
+      CHECK(DM_FALSE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 20u));
+      ws_cli_send_text(&stCli, "{\"id\":1,\"link_id\":4097,\"params\":{}}");
+      CHECK(DM_TRUE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 200u));
+      CHECK(NULL != strstr(acWsFrame, "DM_PERM"));
+      ws_cli_close(&stCli);
+      drain_loop();
 
-    /* M2 push_emit delivers real WS frame {"topic":1,"seq":1,"payload":{"ev":"hello_ws"}} */
-    CHECK_EQ(push_emit(1u, "k1", "{\"ev\":\"hello_ws\"}", 17u), DM_OK);
-    CHECK(DM_TRUE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 300u));
-    CHECK(NULL != strstr(acWsFrame, "\"topic\":1"));
-    CHECK(NULL != strstr(acWsFrame, "\"seq\":1"));
-    CHECK(NULL != strstr(acWsFrame, "\"payload\":{\"ev\":\"hello_ws\"}"));
+      /* Authenticated real WS client: dm.hello -> ok:true -> receives real M2 push WS frame */
+      ws_cli_open(&stCli, u16WsPort);
+      ws_cli_send_text(&stCli,
+                       "{\"id\":3,\"link_id\":1,\"params\":{\"token\":\"tok_secret_123\"}}");
+      CHECK(DM_TRUE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 300u));
+      CHECK(NULL != strstr(acWsFrame, "\"ok\":true"));
 
-    /* Disconnect unsubscribes immediately -> subsequent push does NOT deliver or increment push_seq
-     */
-    ws_cli_close(&stCli);
-    drain_loop();
-    CHECK_EQ(push_emit(1u, "k2", "{\"ev\":\"after_close\"}", 20u), DM_OK);
-    drain_loop();
+      /* BF-833: M2 push_emit allocates monotonic global_seq even w/ 0 subscribers ("k0"->+1), so
+       * "k1" delivers real WS frame {"topic":1,"seq":base+2,"payload":{"ev":"hello_ws"}} */
+      CHECK_EQ(push_emit(1u, "k1", "{\"ev\":\"hello_ws\"}", 17u), DM_OK);
+      CHECK(DM_TRUE == ws_cli_recv_text(&stCli, acWsFrame, sizeof(acWsFrame), 300u));
+      CHECK(NULL != strstr(acWsFrame, "\"topic\":1"));
+      (void)snprintf(acExpSeq, sizeof(acExpSeq), "\"seq\":%llu,",
+                     (unsigned long long)(u64SeqBase + 2u));
+      CHECK(NULL != strstr(acWsFrame, acExpSeq));
+      CHECK(NULL != strstr(acWsFrame, "\"payload\":{\"ev\":\"hello_ws\"}"));
+      CHECK_EQ(push_get_global_seq(), u64SeqBase + 2u);
+
+      /* Disconnect unsubscribes immediately -> subsequent push advances global_seq (for BF-833
+       * reconnect replay) but does NOT deliver to closed WS or increment WS-delivered push_seq */
+      ws_cli_close(&stCli);
+      drain_loop();
+      CHECK_EQ(push_emit(1u, "k2", "{\"ev\":\"after_close\"}", 20u), DM_OK);
+      CHECK_EQ(push_get_global_seq(), u64SeqBase + 3u);
+      drain_loop();
+    }
   }
 
   /* 2. 5914 chat.snapshot returns real projects / groups / bots + boot_id + push_seq */
@@ -1751,12 +1826,120 @@ static void test_p3_real_usability_rescue_rpc(const char *pcWork)
   }
 }
 
+static void test_bf850_mobile_webview_origin_cors(void)
+{
+  static const char *const s_apcGoodOrigins[4] = {
+      "http://appassets.androidplatform.net",
+      "https://appassets.androidplatform.net",
+      "http://appassets.botflow.local",
+      "https://appassets.botflow.local",
+  };
+  static const char *const s_apcBadOrigins[6] = {
+      "https://appassets.androidplatform.net.evil.com",
+      "https://evil.appassets.botflow.local",
+      "http://appassets.androidplatform.net:8080",
+      "https://appassets.botflow.local:443",
+      "https://example.com",
+      "https://appassets.androidplatform.net/",
+  };
+  uint32 u32I = 0u;
+
+  for (u32I = 0u; u32I < 4u; u32I++)
+  {
+    const char *pcOrig = s_apcGoodOrigins[u32I];
+    dm_http_hdr_kv_st astHdrs[BF_RPC_CORS_HDR_CAP];
+    uint32 u32HdrCnt = 0u;
+    uint32 u32H = 0u;
+    dm_http_req_st stHttp;
+    cap_http_reply_st stHR;
+    uint8 au8Post[128];
+    const char *pcBody = "{\"id\":850,\"method\":\"dm.ping\",\"params\":{}}";
+
+    CHECK(DM_TRUE == bf__rpc_http_origin_is_allowed(pcOrig));
+    u32HdrCnt = bf__rpc_http_append_cors_hdrs(pcOrig, astHdrs, BF_RPC_CORS_HDR_CAP);
+    CHECK_EQ(u32HdrCnt, BF_RPC_CORS_HDR_CAP);
+    CHECK(0 == strcmp(astHdrs[0].pcName, "Access-Control-Allow-Origin"));
+    CHECK(0 == strcmp(astHdrs[0].pcValue, pcOrig));
+    CHECK(0 != strcmp(astHdrs[0].pcValue, "*"));
+    CHECK(0 == strcmp(astHdrs[3].pcName, "Vary"));
+    CHECK(0 == strcmp(astHdrs[3].pcValue, "Origin"));
+    for (u32H = 0u; u32H < u32HdrCnt; u32H++)
+    {
+      CHECK(NULL == strchr(astHdrs[u32H].pcValue, '\r'));
+      CHECK(NULL == strchr(astHdrs[u32H].pcValue, '\n'));
+    }
+
+    /* OPTIONS preflight on /rpc and /file/<tok> returns 204 */
+    memset(&stHttp, 0, sizeof(stHttp));
+    stHttp.u64ConnID = 0x400000100ULL + (uint64)u32I;
+    stHttp.pcMethod = "OPTIONS";
+    stHttp.pcPath = "/rpc";
+    stHttp.pcOrigin = pcOrig;
+    memset(&stHR, 0, sizeof(stHR));
+    bf__rpc_handle_http_req(&stHttp, on_cap_http_reply, &stHR);
+    CHECK(DM_TRUE == stHR.bCalled);
+    CHECK_EQ(stHR.iStatus, 204);
+
+    stHttp.pcPath = "/file/tok_bf850_mob_cors";
+    memset(&stHR, 0, sizeof(stHR));
+    bf__rpc_handle_http_req(&stHttp, on_cap_http_reply, &stHR);
+    CHECK(DM_TRUE == stHR.bCalled);
+    CHECK_EQ(stHR.iStatus, 204);
+
+    /* Authenticated POST /rpc with exact Android/OHOS WebView Origin returns 200 */
+    memcpy(au8Post, pcBody, strlen(pcBody));
+    stHttp.pcMethod = "POST";
+    stHttp.pcPath = "/rpc";
+    stHttp.pcContentType = "application/json";
+    stHttp.pcAuthHeader = "Bearer tok_lan_secret_999";
+    stHttp.pu8Body = au8Post;
+    stHttp.u32BodyLen = (uint32)strlen(pcBody);
+    memset(&stHR, 0, sizeof(stHR));
+    bf__rpc_handle_http_req(&stHttp, on_cap_http_reply, &stHR);
+    drain_loop();
+    CHECK(DM_TRUE == stHR.bCalled);
+    CHECK_EQ(stHR.iStatus, 200);
+  }
+
+  for (u32I = 0u; u32I < 6u; u32I++)
+  {
+    const char *pcBad = s_apcBadOrigins[u32I];
+    dm_http_hdr_kv_st astHdrs[BF_RPC_CORS_HDR_CAP];
+    dm_http_req_st stHttp;
+    cap_http_reply_st stHR;
+
+    CHECK(DM_FALSE == bf__rpc_http_origin_is_allowed(pcBad));
+    CHECK_EQ(bf__rpc_http_append_cors_hdrs(pcBad, astHdrs, BF_RPC_CORS_HDR_CAP), 0u);
+
+    memset(&stHttp, 0, sizeof(stHttp));
+    stHttp.u64ConnID = 0x400000200ULL + (uint64)u32I;
+    stHttp.pcMethod = "OPTIONS";
+    stHttp.pcPath = "/rpc";
+    stHttp.pcOrigin = pcBad;
+    memset(&stHR, 0, sizeof(stHR));
+    bf__rpc_handle_http_req(&stHttp, on_cap_http_reply, &stHR);
+    CHECK(DM_TRUE == stHR.bCalled);
+    CHECK_EQ(stHR.iStatus, 403);
+
+    stHttp.pcPath = "/file/tok_bf850_mob_cors";
+    memset(&stHR, 0, sizeof(stHR));
+    bf__rpc_handle_http_req(&stHttp, on_cap_http_reply, &stHR);
+    CHECK(DM_TRUE == stHR.bCalled);
+    CHECK_EQ(stHR.iStatus, 403);
+
+    stHttp.pcMethod = "GET";
+    memset(&stHR, 0, sizeof(stHR));
+    bf__rpc_handle_http_req(&stHttp, on_cap_http_reply, &stHR);
+    CHECK(DM_TRUE == stHR.bCalled);
+    CHECK_EQ(stHR.iStatus, 403);
+  }
+}
+
 static void test_w5_lan_bind_and_cors_options(void)
 {
   dm_http_req_st stHttp;
   cap_http_reply_st stHR;
-  char acCt[512];
-  const char *pcCt = NULL;
+  dm_http_hdr_kv_st astHdrs[BF_RPC_CORS_HDR_CAP];
   bf_api_local_rpc_opt_st stOpt;
 
   /* 1. BF-P3-027: Loopback classifier & non-loopback bind requires auth token */
@@ -1803,34 +1986,40 @@ static void test_w5_lan_bind_and_cors_options(void)
   CHECK(DM_FALSE == bf__rpc_http_origin_is_allowed("http://127.0.0.1.evil.com"));
   CHECK(DM_FALSE == bf__rpc_http_origin_is_allowed("http://127.0.0.1:5173\r\nX-Inject: 1"));
 
-  /* CORS header builder echoes exact allowed Origin (never '*'), omits for disallowed */
-  pcCt =
-      bf__rpc_http_build_cors_ct("application/json", "http://127.0.0.1:5173", acCt, sizeof(acCt));
-  CHECK(NULL != strstr(pcCt, "Access-Control-Allow-Origin: http://127.0.0.1:5173"));
-  CHECK(NULL == strstr(pcCt, "Access-Control-Allow-Origin: *"));
-  CHECK(NULL != strstr(pcCt, "Access-Control-Allow-Methods: GET, POST, OPTIONS"));
-  CHECK(NULL != strstr(pcCt, "X-BotFlow-Token"));
-  CHECK(NULL != strstr(pcCt, "X-Sensitive-Frame"));
-  CHECK(NULL != strstr(pcCt, "X-BF-Frame-Flags"));
-  CHECK(NULL != strstr(pcCt, "Vary: Origin"));
+  /* CORS header builder echoes exact allowed Origin (never '*'), omits for disallowed, 0 CRLF */
+  CHECK_EQ(bf__rpc_http_append_cors_hdrs("http://127.0.0.1:5173", astHdrs, BF_RPC_CORS_HDR_CAP),
+           BF_RPC_CORS_HDR_CAP);
+  CHECK(0 == strcmp(astHdrs[0].pcName, "Access-Control-Allow-Origin"));
+  CHECK(0 == strcmp(astHdrs[0].pcValue, "http://127.0.0.1:5173"));
+  CHECK(0 == strcmp(astHdrs[1].pcValue, "GET, POST, OPTIONS"));
+  CHECK(NULL != strstr(astHdrs[2].pcValue, "X-BotFlow-Token"));
+  CHECK(NULL != strstr(astHdrs[2].pcValue, "X-Sensitive-Frame"));
+  CHECK(NULL != strstr(astHdrs[2].pcValue, "X-BF-Frame-Flags"));
+  CHECK(0 == strcmp(astHdrs[3].pcName, "Vary"));
+  CHECK(0 == strcmp(astHdrs[3].pcValue, "Origin"));
   /* iPad WKWebView custom scheme Origin: botflow://app + max-length origin never truncates Vary */
-  pcCt = bf__rpc_http_build_cors_ct("application/json", "botflow://app", acCt, sizeof(acCt));
-  CHECK(NULL != strstr(pcCt, "Access-Control-Allow-Origin: botflow://app"));
-  CHECK(NULL != strstr(pcCt, "X-BF-Frame-Flags"));
-  CHECK(NULL != strstr(pcCt, "Vary: Origin"));
+  CHECK_EQ(bf__rpc_http_append_cors_hdrs("botflow://app", astHdrs, BF_RPC_CORS_HDR_CAP),
+           BF_RPC_CORS_HDR_CAP);
+  CHECK(0 == strcmp(astHdrs[0].pcValue, "botflow://app"));
+  CHECK(NULL != strstr(astHdrs[2].pcValue, "X-BF-Frame-Flags"));
+  CHECK(0 == strcmp(astHdrs[3].pcValue, "Origin"));
   {
     char acLongOrigin[129];
     memset(acLongOrigin, 'a', 128u);
     memcpy(acLongOrigin, "file:///", 8u);
     acLongOrigin[128] = '\0';
     CHECK(DM_TRUE == bf__rpc_http_origin_is_allowed(acLongOrigin));
-    pcCt = bf__rpc_http_build_cors_ct("application/json", acLongOrigin, acCt, sizeof(acCt));
-    CHECK(NULL != strstr(pcCt, "X-BF-Frame-Flags"));
-    CHECK(NULL != strstr(pcCt, "Vary: Origin"));
+    CHECK_EQ(bf__rpc_http_append_cors_hdrs(acLongOrigin, astHdrs, BF_RPC_CORS_HDR_CAP),
+             BF_RPC_CORS_HDR_CAP);
+    CHECK(0 == strcmp(astHdrs[0].pcValue, acLongOrigin));
+    CHECK(NULL != strstr(astHdrs[2].pcValue, "X-BF-Frame-Flags"));
+    CHECK(0 == strcmp(astHdrs[3].pcValue, "Origin"));
   }
-  pcCt = bf__rpc_http_build_cors_ct("application/json", "https://evil.example.com", acCt,
-                                    sizeof(acCt));
-  CHECK(0 == strcmp(pcCt, "application/json"));
+  CHECK_EQ(bf__rpc_http_append_cors_hdrs("https://evil.example.com", astHdrs, BF_RPC_CORS_HDR_CAP),
+           0u);
+  CHECK_EQ(bf__rpc_http_append_cors_hdrs("http://127.0.0.1:5173\r\nX-Inject: 1", astHdrs,
+                                         BF_RPC_CORS_HDR_CAP),
+           0u);
 
   /* OPTIONS preflight on /rpc and /rpc/sensitive without Authorization returns 204 */
   memset(&stHttp, 0, sizeof(stHttp));
@@ -1879,6 +2068,8 @@ static void test_w5_lan_bind_and_cors_options(void)
     CHECK_EQ(stHR.iStatus, 403);
     CHECK(DM_TRUE == is_all_zero(au8Post, strlen(pcBody)));
   }
+
+  test_bf850_mobile_webview_origin_cors();
 }
 
 static void test_parity_bot_avatar_sort_and_conv_members(const char *pcWork)
@@ -2492,7 +2683,12 @@ static void test_bf389_cross_machine_preview_token_blob_fallback(const char *pcD
   stSeed.pcShaHex = acShaHex;
   stSeed.i64Size = (int64)sizeof(s_au8Png);
   CHECK_EQ(dm_db_submit(bf389_seed_db_job, bf389_seed_db_done, &stSeed), DM_OK);
-  drain_loop();
+  for (uint32 u32W = 0u; (DM_FALSE == stSeed.bDone) && (u32W < 200u); u32W++)
+  {
+    drain_loop();
+    if (DM_FALSE == stSeed.bDone)
+      dm_sleep(5u);
+  }
   CHECK(DM_TRUE == stSeed.bDone);
   CHECK_EQ(stSeed.iRc, DM_OK);
   CHECK(stSeed.i64AttachID > 0);
@@ -3340,8 +3536,8 @@ static int test__bf685_push_send(dm_in dm_conn_id_t u64ConnID, dm_in uint16 u16T
     return DM_OK;
   }
   {
-    size_t uCopy =
-        (u32Len < (sizeof(pstC->acPushJson) - 1u)) ? (size_t)u32Len : (sizeof(pstC->acPushJson) - 1u);
+    size_t uCopy = (u32Len < (sizeof(pstC->acPushJson) - 1u)) ? (size_t)u32Len
+                                                              : (sizeof(pstC->acPushJson) - 1u);
     char acTmp[4096];
     memcpy(acTmp, pvJson, uCopy);
     acTmp[uCopy] = '\0';
@@ -3535,6 +3731,347 @@ static void test_bf685_msg_uid_and_client_msg_id(dm_in const char *pcWork)
   (void)bf_svc_push_register_hooks(&stClearH);
 }
 
+/* ======================== BF-4948 DM-T2 HTTP CRLF/HEAD/Accept/SSE Suite ========================
+ */
+
+static size_t bf4948_http_exchange(uint16 u16Port, const char *pcRawReq, char *pcOut, size_t uCap)
+{
+  test_ws_cli_st stC;
+  struct sockaddr_in stAddr;
+  uint32 u32I = 0u;
+  size_t uCopy = 0u;
+
+  memset(&stC, 0, sizeof(stC));
+  CHECK_EQ(dm_ip4_addr("127.0.0.1", (int)u16Port, &stAddr), 0);
+  CHECK_EQ(dm_tcp_init(dm_default_loop(), &stC.stTcp), 0);
+  CHECK_EQ(
+      dm_tcp_connect(&stC.stConn, &stC.stTcp, (const struct sockaddr *)&stAddr, ws_cli_on_connect),
+      0);
+  for (u32I = 0u; (u32I < 400u) && (DM_FALSE == stC.bConnectDone); u32I++)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    dm_sleep(2u);
+  }
+  CHECK(DM_TRUE == stC.bConnected);
+  ws_cli_send_raw(&stC, pcRawReq, strlen(pcRawReq));
+  for (u32I = 0u; (u32I < 500u) && (DM_FALSE == stC.bEof); u32I++)
+  {
+    (void)dm_run(dm_default_loop(), DM_RUN_NOWAIT);
+    dm_sleep(2u);
+  }
+  uCopy = (stC.uRxLen < (uCap - 1u)) ? stC.uRxLen : (uCap - 1u);
+  if (uCopy > 0u)
+  {
+    memcpy(pcOut, stC.au8Rx, uCopy);
+  }
+  pcOut[uCopy] = '\0';
+  ws_cli_close(&stC);
+  return uCopy;
+}
+
+static void bf4948_on_crlf(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
+{
+  dm_http_hdr_kv_st stBad = {"X-Test", "ok\r\nX-Evil: 1"};
+  dm_http_resp_st stResp = {200, "text/plain", &stBad, 1u, "no", 2u, DM_TRUE};
+  (void)pvUser;
+  CHECK_EQ(dm_http_reply(pstReq->u64ConnID, 200, "text/plain\r\nX-Injected: 1", "ok", 2u),
+           DM_INVALID);
+  CHECK_EQ(dm_http_reply_ex(pstReq->u64ConnID, &stResp), DM_INVALID);
+  CHECK_EQ(dm_http_reply(pstReq->u64ConnID, 200, "text/plain", "clean", 5u), DM_OK);
+}
+
+static void bf4948_on_accept(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
+{
+  const char *pcAcc = dm_http_req_header_get(pstReq, "Accept");
+  char acBody[128];
+  int iN = snprintf(acBody, sizeof(acBody), "accept=%s", (NULL != pcAcc) ? pcAcc : "NULL");
+  (void)pvUser;
+  CHECK(iN > 0);
+  CHECK_EQ(dm_http_reply(pstReq->u64ConnID, 200, "text/plain", acBody, (uint32)iN), DM_OK);
+}
+
+static void bf4948_on_head64_and_302(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
+{
+  (void)pvUser;
+  if (0 == strcmp(pstReq->pcMethod, "HEAD"))
+  {
+    dm_http_hdr_kv_st astHdrs[2] = {{"X-Content-Type-Options", "nosniff"},
+                                    {"Cache-Control", "no-store"}};
+    dm_http_head_resp_st stH = {200,    "application/octet-stream", astHdrs, 2u, 5368709120ULL,
+                                DM_TRUE};
+    CHECK_EQ(dm_http_reply_head_ex(pstReq->u64ConnID, &stH), DM_OK);
+    return;
+  }
+  {
+    dm_http_hdr_kv_st astHdrs[2] = {{"Location", "/plugin/tik1/p1/"},
+                                    {"Cache-Control", "no-store"}};
+    dm_http_resp_st stR = {302, "text/plain", astHdrs, 2u, NULL, 0u, DM_TRUE};
+    CHECK_EQ(dm_http_reply_ex(pstReq->u64ConnID, &stR), DM_OK);
+  }
+}
+
+static void bf4948_on_sse_msg(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
+{
+  (void)pvUser;
+  CHECK_EQ(dm_http_sse_begin(pstReq->u64ConnID), DM_OK);
+  CHECK_EQ(dm_http_sse_comment(pstReq->u64ConnID, "keepalive\r\ninj"), DM_OK);
+  CHECK_EQ(dm_http_sse_end(pstReq->u64ConnID, "message", "{\"ok\":true}"), DM_OK);
+}
+
+static void bf4948_on_sse_pure(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
+{
+  (void)pvUser;
+  CHECK_EQ(dm_http_sse_begin(pstReq->u64ConnID), DM_OK);
+  CHECK_EQ(dm_http_sse_end(pstReq->u64ConnID, "bad", NULL), DM_INVALID);
+  CHECK_EQ(dm_http_sse_end(pstReq->u64ConnID, NULL, NULL), DM_OK);
+}
+
+static void bf4948_verify_file_and_plugin_wire(uint16 u16Port, const char *pcDir)
+{
+  char acAttachDir[512];
+  char acSample[640];
+  char acReq[1024];
+  char acResp[4096];
+  bf_tool_preview_token_st stTok;
+  const char *pcBody = "hello_bf4948_file_body_1234";
+  const char *pcSep = NULL;
+
+  (void)snprintf(acAttachDir, sizeof(acAttachDir), "%s/files/attachments/proj_0", pcDir);
+  CHECK_EQ(dm_fs_mkdir_p(acAttachDir, 0700), DM_OK);
+  (void)snprintf(acSample, sizeof(acSample), "%s/bf4948_sample.txt", acAttachDir);
+  CHECK_EQ(dm_fs_write_atomic(acSample, pcBody, strlen(pcBody), 0600), DM_OK);
+  memset(&stTok, 0, sizeof(stTok));
+  CHECK_EQ(bf_biz_tool_file_preview_token_issue_direct(0, acSample, bf_now_utc_ms(), &stTok),
+           DM_OK);
+
+  /* BF-DM-A012: HEAD /file/<tok> returns exact 27-byte Content-Length & 0 body bytes */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "HEAD /file/%s HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Origin: http://127.0.0.1:5173\r\nConnection: close\r\n\r\n",
+                 stTok.acToken, (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "200"));
+  CHECK(NULL != strstr(acResp, "Content-Length: 27"));
+  CHECK(NULL != strstr(acResp, "X-Content-Type-Options: nosniff"));
+  CHECK(NULL != strstr(acResp, "Access-Control-Allow-Origin: http://127.0.0.1:5173"));
+  pcSep = strstr(acResp, "\r\n\r\n");
+  CHECK((NULL != pcSep) && ('\0' == pcSep[4]));
+
+  /* BF-DM-A011: GET /file/<tok>?download=1 returns Content-Disposition + CSP + exact body */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "GET /file/%s?download=1 HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Connection: close\r\n\r\n",
+                 stTok.acToken, (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "200"));
+  CHECK(NULL != strstr(acResp, "Content-Disposition: attachment;"));
+  CHECK(NULL != strstr(acResp, "Content-Security-Policy: sandbox; default-src 'none'"));
+  CHECK(NULL != strstr(acResp, pcBody));
+
+  /* BF-DM-A013: /plugin/ OPTIONS 204 CORS + 302 Location + 64-bit >4GiB HEAD */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "OPTIONS /plugin/direct/p1/api HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Origin: http://127.0.0.1:5173\r\nConnection: close\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "204"));
+  CHECK(NULL != strstr(acResp, "Access-Control-Allow-Origin: http://127.0.0.1:5173"));
+  CHECK(NULL != strstr(acResp, "Vary: Origin"));
+
+  (void)snprintf(acReq, sizeof(acReq),
+                 "HEAD /test_bf4948_h302 HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Connection: close\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "Content-Length: 5368709120"));
+  pcSep = strstr(acResp, "\r\n\r\n");
+  CHECK((NULL != pcSep) && ('\0' == pcSep[4]));
+
+  (void)snprintf(acReq, sizeof(acReq),
+                 "GET /test_bf4948_h302 HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Connection: close\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "302"));
+  CHECK(NULL != strstr(acResp, "Location: /plugin/tik1/p1/"));
+  CHECK(NULL != strstr(acResp, "Cache-Control: no-store"));
+}
+
+static void test_bf4948_dm_t2_http_suite(const char *pcDir)
+{
+  bf_api_local_rpc_opt_st stOpt;
+  uint16 u16Base = (uint16)(43200u + (uint16)((uint32)dm_os_getpid() % 9000u));
+  uint16 u16Port = 0u;
+  uint16 u16Try = 0u;
+  char acReq[1536];
+  char acResp[4096];
+
+  bf_api_local_rpc_fini();
+  dm_link_fini();
+  CHECK_EQ(dm_link_init(), DM_OK);
+  for (u16Try = 0u; u16Try < 32u; u16Try++)
+  {
+    memset(&stOpt, 0, sizeof(stOpt));
+    stOpt.pcLocalHost = "127.0.0.1";
+    stOpt.u16HttpPort = (uint16)(u16Base + u16Try);
+    stOpt.pcLocalDeviceID = "dev_mac";
+    stOpt.pcAuthToken = "tok_bf4948";
+    if (DM_OK == bf_api_local_rpc_init(&stOpt))
+    {
+      u16Port = stOpt.u16HttpPort;
+      break;
+    }
+  }
+  CHECK(u16Port > 0u);
+  CHECK_EQ(dm_http_route("/test_bf4948_crlf", bf4948_on_crlf, NULL), DM_OK);
+  CHECK_EQ(dm_http_route("/test_bf4948_accept", bf4948_on_accept, NULL), DM_OK);
+  CHECK_EQ(dm_http_route("/test_bf4948_h302", bf4948_on_head64_and_302, NULL), DM_OK);
+  CHECK_EQ(dm_http_route("/test_bf4948_sse_msg", bf4948_on_sse_msg, NULL), DM_OK);
+  CHECK_EQ(dm_http_route("/test_bf4948_sse_pure", bf4948_on_sse_pure, NULL), DM_OK);
+
+  /* BF-DM-A008: CRLF rejected with DM_INVALID, 0 injected headers on wire */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "GET /test_bf4948_crlf HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Connection: close\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "clean"));
+  CHECK(NULL == strstr(acResp, "X-Injected"));
+  CHECK(NULL == strstr(acResp, "X-Evil"));
+
+  /* BF-DM-A010: /rpc OPTIONS 204 + POST 200 with structured CORS headers */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "OPTIONS /rpc HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "Origin: http://127.0.0.1:5173\r\nConnection: close\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "204"));
+  CHECK(NULL != strstr(acResp, "Access-Control-Allow-Origin: http://127.0.0.1:5173"));
+  CHECK(NULL != strstr(acResp, "Vary: Origin"));
+
+  {
+    const char *pcPing = "{\"id\":4948,\"method\":\"dm.ping\",\"params\":{}}";
+    (void)snprintf(acReq, sizeof(acReq),
+                   "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                   "Origin: http://127.0.0.1:5173\r\nAuthorization: Bearer tok_bf4948\r\n"
+                   "Content-Type: application/json\r\nContent-Length: %u\r\n"
+                   "Connection: close\r\n\r\n%s",
+                   (unsigned)u16Port, (unsigned)strlen(pcPing), pcPing);
+    CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+    CHECK(NULL != strstr(acResp, "200"));
+    CHECK(NULL != strstr(acResp, "Content-Type: application/json"));
+    CHECK(NULL != strstr(acResp, "Access-Control-Allow-Origin: http://127.0.0.1:5173"));
+    CHECK(NULL != strstr(acResp, "\"ok\":true"));
+  }
+
+  /* BF-DM-A011..A013 */
+  bf4948_verify_file_and_plugin_wire(u16Port, pcDir);
+
+  /* BF-DM-A014 (D4): Accept preserved even after 16 X-* custom headers */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "GET /test_bf4948_accept HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n"
+                 "X-Pad-01: 1\r\nX-Pad-02: 2\r\nX-Pad-03: 3\r\nX-Pad-04: 4\r\n"
+                 "X-Pad-05: 5\r\nX-Pad-06: 6\r\nX-Pad-07: 7\r\nX-Pad-08: 8\r\n"
+                 "X-Pad-09: 9\r\nX-Pad-10: 10\r\nX-Pad-11: 11\r\nX-Pad-12: 12\r\n"
+                 "X-Pad-13: 13\r\nX-Pad-14: 14\r\nX-Pad-15: 15\r\nX-Pad-16: 16\r\n"
+                 "Accept: text/event-stream\r\nConnection: close\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "accept=text/event-stream"));
+
+  /* BF-DM-A015 (D5a + D5b): SSE comment sanitization + final event drain + pure (NULL,NULL) */
+  (void)snprintf(acReq, sizeof(acReq),
+                 "GET /test_bf4948_sse_msg HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "text/event-stream"));
+  CHECK(NULL != strstr(acResp, ": keepalive  inj\n\n"));
+  CHECK(NULL != strstr(acResp, "event: message\ndata: {\"ok\":true}\n\n"));
+  drain_loop();
+  CHECK_EQ(dm_http_tx_inflight_bytes(DM_CONN_ID_INVALID), 0u);
+
+  (void)snprintf(acReq, sizeof(acReq),
+                 "GET /test_bf4948_sse_pure HTTP/1.1\r\nHost: 127.0.0.1:%u\r\n\r\n",
+                 (unsigned)u16Port);
+  CHECK(bf4948_http_exchange(u16Port, acReq, acResp, sizeof(acResp)) > 0u);
+  CHECK(NULL != strstr(acResp, "text/event-stream"));
+  CHECK(NULL == strstr(acResp, "data:"));
+  drain_loop();
+  CHECK_EQ(dm_http_tx_inflight_bytes(DM_CONN_ID_INVALID), 0u);
+}
+
+typedef struct bf866_quota_all_wait
+{
+  uint32 u32Calls;
+  int iRc;
+  char acJson[8192];
+} bf866_quota_all_wait_st;
+
+static void bf866_on_quota_all_rpc_done(dm_in int iRc, dm_in const char *pcJson, dm_in size_t uLen,
+                                        dm_io void *pvUser)
+{
+  bf866_quota_all_wait_st *pstW = (bf866_quota_all_wait_st *)pvUser;
+  size_t uCopy = 0u;
+  if (NULL == pstW)
+    return;
+  pstW->u32Calls++;
+  pstW->iRc = iRc;
+  if ((NULL != pcJson) && (uLen > 0u))
+  {
+    uCopy = (uLen < (sizeof(pstW->acJson) - 1u)) ? uLen : (sizeof(pstW->acJson) - 1u);
+    memcpy(pstW->acJson, pcJson, uCopy);
+    pstW->acJson[uCopy] = '\0';
+  }
+  else
+  {
+    pstW->acJson[0] = '\0';
+  }
+}
+
+static void bf866_dispatch_quota_all_and_assert(dm_in uint32 u32LinkID, dm_in const char *pcReq)
+{
+  bf866_quota_all_wait_st stW;
+  uint32 u32Guard = 0u;
+  int iErr = DM_OK;
+  dm_json_doc_t *pstDoc = NULL;
+
+  memset(&stW, 0, sizeof(stW));
+  CHECK_EQ(bf_api_local_rpc_dispatch_async(DM_ROLE_CLI, 0u, u32LinkID, pcReq, strlen(pcReq),
+                                           bf866_on_quota_all_rpc_done, &stW),
+           DM_OK);
+  while ((0u == stW.u32Calls) && (u32Guard < 4096u))
+  {
+    int iAlive = dm_run(dm_default_loop(), DM_RUN_ONCE);
+    u32Guard++;
+    if ((0 == iAlive) && (0u == stW.u32Calls))
+      break;
+  }
+  drain_loop();
+  CHECK_EQ(stW.u32Calls, 1u);
+  CHECK_EQ(stW.iRc, DM_OK);
+  CHECK(NULL != strstr(stW.acJson, "\"items\":["));
+  CHECK(NULL != strstr(stW.acJson, "\"agy\""));
+  CHECK(NULL != strstr(stW.acJson, "\"codex\""));
+  CHECK(NULL != strstr(stW.acJson, "\"claude\""));
+
+  pstDoc = dm_json_read(stW.acJson, strlen(stW.acJson), 65536u, &iErr);
+  CHECK(NULL != pstDoc);
+  CHECK(0 == strcmp(dm_json_str(dm_json_doc_root(pstDoc), "/items/0/vendor", ""), "agy"));
+  CHECK(0 == strcmp(dm_json_str(dm_json_doc_root(pstDoc), "/items/1/vendor", ""), "codex"));
+  CHECK(0 == strcmp(dm_json_str(dm_json_doc_root(pstDoc), "/items/2/vendor", ""), "claude"));
+  dm_json_doc_free(pstDoc);
+}
+
+static void test_bf866_acct_quota_all_sync_cb_no_uaf(void)
+{
+  /* BF-866 P0-1 regression: sync callback on unready/cooldown vendors must NOT UAF or hang */
+  bf866_dispatch_quota_all_and_assert(BF_RPC_ACCT_QUOTA_PROBE, "{\"vendor\":\"all\"}");
+  bf866_dispatch_quota_all_and_assert(BF_RPC_ACCT_QUOTA_PROBE, "{\"vendor\":\"all\"}");
+  bf866_dispatch_quota_all_and_assert(BF_RPC_ACCT_QUOTA_GET, "{\"vendor\":\"all\",\"force\":true}");
+  bf866_dispatch_quota_all_and_assert(BF_RPC_ACCT_QUOTA_GET,
+                                      "{\"vendor\":\"all\",\"force\":false}");
+}
+
 int main(void)
 {
   char acDir[512];
@@ -3580,6 +4117,7 @@ int main(void)
   stSecHooks.pcDataDir = acDir;
   stSecHooks.bIsolatedSecrets = DM_TRUE;
   CHECK_EQ(bf_svc_sec_init(&stSecHooks), DM_OK);
+  CHECK_EQ(bf_test_vault_unlock(acDir), DM_OK);
   CHECK_EQ(bf_svc_usage_init(NULL), DM_OK);
 
   memset(&stWsHooks, 0, sizeof(stWsHooks));
@@ -4263,12 +4801,20 @@ int main(void)
         (void)i64Turn2;
         (void)i64QMsg2;
 
-        /* BF-497: chat.msg.history 必须序列化 blocks_json 与 finished_at_ms */
+        /* BF-845: status=error 安全暂停不自动派发；显式发新消息唤醒队列启动新轮次 */
         {
           bf_chat_turn_finish_in_st stFinIn;
           int64 i64TurnBlocks = 0;
 
-          /* 从历史消息中取当前已自动派发的最新 fed_turn_id（即 i64QMsg2 所在轮次） */
+          (void)snprintf(acReq, sizeof(acReq),
+                         "{\"conv_id\":%lld,\"bot_id\":%lld,\"text\":\"bf497 blocks turn\","
+                         "\"delivery_mode\":\"auto\"}",
+                         (long long)i64ConvS, (long long)i64BotId);
+          CHECK_EQ(dispatch_str(DM_ROLE_UI, 0u, BF_RPC_CHAT_MSG_SEND, acReq, &stResp), DM_OK);
+          bf_api_local_rpc_resp_free(&stResp);
+          drain_loop();
+
+          /* BF-497: chat.msg.history 必须序列化 blocks_json 与 finished_at_ms */
           (void)snprintf(acReq, sizeof(acReq), "{\"conv_id\":%lld,\"limit\":20}",
                          (long long)i64ConvS);
           CHECK_EQ(dispatch_str(DM_ROLE_UI, 0u, BF_RPC_CHAT_MSG_HISTORY, acReq, &stResp), DM_OK);
@@ -4293,7 +4839,7 @@ int main(void)
             dm_json_doc_free(pstD);
           }
           bf_api_local_rpc_resp_free(&stResp);
-          CHECK(i64TurnBlocks > 0);
+          CHECK(i64TurnBlocks > i64Turn1);
 
           memset(&stFinIn, 0, sizeof(stFinIn));
           stFinIn.i64TurnID = i64TurnBlocks;
@@ -4394,6 +4940,12 @@ int main(void)
   /* P0 BF-685: TC-BF685-01..03 msg_created msg_uid + 5910/5911 client_msg_id 全链路透传 */
   test_bf685_msg_uid_and_client_msg_id(acWork);
 
+  /* BF-4948 DM-T2: BF-DM-A008..A015 real loopback CRLF/CORS/HEAD/Accept/SSE regression */
+  test_bf4948_dm_t2_http_suite(acDir);
+
+  /* BF-866 P0-1: vendor=="all" sync-cb sentinel refcount + pre-call init (0 UAF, 0 hang, 0 leak) */
+  test_bf866_acct_quota_all_sync_cb_no_uaf();
+
   /* W7.5 BF-577: IPC 0600 监听与 .ipc_endpoint/.ipc_token 原子落盘及 fini 覆零清理 */
   {
     char acIpcDir[576];
@@ -4454,6 +5006,7 @@ int main(void)
   bf_biz_workspace_fini();
   bf_svc_usage_fini();
   bf_svc_sec_fini();
+  bf_test_vault_fini();
   bf_svc_blob_fini();
   bf_svc_sync_fini();
   bf_svc_push_fini();

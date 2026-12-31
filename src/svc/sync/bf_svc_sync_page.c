@@ -21,7 +21,11 @@
 #define BF_SYNC_PAGE_MAX_PAGES 2000u
 #define BF_SYNC_RX_DELTA_INFLIGHT_MAX 2u
 #define BF_SYNC_RX_DIGEST_INFLIGHT_MAX 1u
-#define BF_SYNC_RX_QUEUE_MAX 512u
+#define BF_SYNC_RX_QUEUE_MAX 2048u
+#define BF_SYNC_RX_BP_HIGH_WM 256u
+#define BF_SYNC_RX_BP_LOW_WM 128u
+#define BF_SYNC_RX_OVERFLOW_RESYNC_WM 64u
+#define BF_SYNC_RX_OVERFLOW_RESYNC_COOLDOWN_MS 3000u
 #define BF_SYNC_DB_HOL_SLOW_MS 100LL
 
 typedef struct sync__page_slot
@@ -32,6 +36,7 @@ typedef struct sync__page_slot
   uint64 u64Gen;
   uint32 u32EntIdx;
   uint32 u32PageIdx;
+  int64 i64SinceMs;
   int64 i64AfterMs;
   char acAfterUid[BF_SYNC_UID_CAP];
 } sync__page_slot_st;
@@ -50,6 +55,7 @@ typedef struct sync__page_step_job
 typedef struct sync__pace_mgr
 {
   bool_t bTimerActive;
+  bool_t bRxBackpressured;
   uint64 u64PaceGen;
   uint32 u32DeltaInFlight;
   uint32 u32DigestInFlight;
@@ -68,6 +74,7 @@ static bf_dfx_rl_bucket_st g_stPageWarnRlBkt;
 static bf_dfx_rl_bucket_st g_stPaceSlowRlBkt;
 static bf_dfx_rl_bucket_st g_stPaceYieldRlBkt;
 static bf_dfx_rl_bucket_st g_stPaceDropRlBkt;
+static bf_dfx_rl_bucket_st g_stPaceResyncRlBkt;
 
 static void sync__page_submit_slot(dm_io sync__page_slot_st *pstSlot);
 static void sync__rx_pace_pump(dm_in bool_t bFromTimer);
@@ -230,6 +237,64 @@ static void sync__rx_pace_submit_digest(dm_io sync__digest_rx_job_st *pstJ)
   }
 }
 
+static void sync__rx_pace_maybe_resume_and_recover(void)
+{
+  uint32 u32I = 0u;
+  uint64 u64Now = 0u;
+
+  if (DM_TRUE != g_stSync.bInited)
+  {
+    return;
+  }
+  if ((DM_TRUE == g_stSyncPace.bRxBackpressured) &&
+      (g_stSyncPace.u32DeltaQ <= BF_SYNC_RX_BP_LOW_WM) &&
+      (g_stSyncPace.u32DigestQ <= BF_SYNC_RX_BP_LOW_WM))
+  {
+    g_stSyncPace.bRxBackpressured = DM_FALSE;
+    sync__tr_rx_backpressure_set(NULL, DM_FALSE);
+  }
+  if ((g_stSyncPace.u32DeltaQ > BF_SYNC_RX_OVERFLOW_RESYNC_WM) ||
+      (g_stSyncPace.u32DigestQ > BF_SYNC_RX_OVERFLOW_RESYNC_WM))
+  {
+    return;
+  }
+  u64Now = (uint64)bf_now_mono_ms();
+  for (u32I = 0u; u32I < BF_SYNC_PEER_MAX; u32I++)
+  {
+    bf__sync_peer_st *pstPeer = &g_stSync.astPeers[u32I];
+    if ((DM_FALSE == pstPeer->bUsed) || (DM_FALSE == pstPeer->bDeltaOverflowed) ||
+        (DM_FALSE == pstPeer->bAuthed) || (DM_FALSE == pstPeer->bConnected))
+    {
+      continue;
+    }
+    if ((pstPeer->u64LastOverflowResyncMonoMs > 0u) &&
+        (u64Now >= pstPeer->u64LastOverflowResyncMonoMs) &&
+        ((u64Now - pstPeer->u64LastOverflowResyncMonoMs) < BF_SYNC_RX_OVERFLOW_RESYNC_COOLDOWN_MS))
+    {
+      continue;
+    }
+    pstPeer->bDeltaOverflowed = DM_FALSE;
+    pstPeer->u64LastOverflowResyncMonoMs = u64Now;
+    {
+      bf_dfx_ctx_st stDfx = {.pcOp = "SYNC_RX_OVERFLOW_RESYNC", .i32Rc = DM_OK};
+      BF_DFX_INFO_RL(&g_stPaceResyncRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx,
+                     "peer=%s drops=%llu q_len=%u", pstPeer->acPeerID,
+                     (unsigned long long)pstPeer->u64OverflowDropCnt,
+                     (unsigned)g_stSyncPace.u32DeltaQ);
+    }
+    if ((DM_FALSE == g_stSync.bIsPrimary) &&
+        (('\0' == g_stSync.acPrimaryDevID[0]) ||
+         (0 == strcmp(pstPeer->acPeerID, g_stSync.acPrimaryDevID))))
+    {
+      sync__tr_send_oplog_req_from_cursor(pstPeer->acPeerID);
+    }
+    else if (DM_TRUE == g_stSync.bIsPrimary)
+    {
+      (void)sync_trigger_reconcile("rx_overflow_recovery");
+    }
+  }
+}
+
 static void sync__rx_pace_pump(dm_in bool_t bFromTimer)
 {
   uint32 u32QCur = 0u;
@@ -237,9 +302,13 @@ static void sync__rx_pace_pump(dm_in bool_t bFromTimer)
   uint32 u32DeltaBudget = BF_SYNC_RX_DELTA_INFLIGHT_MAX;
   uint32 u32DigestBudget = BF_SYNC_RX_DIGEST_INFLIGHT_MAX;
 
-  if ((DM_TRUE != g_stSync.bInited) ||
-      ((0u == g_stSyncPace.u32DeltaQ) && (0u == g_stSyncPace.u32DigestQ)))
+  if (DM_TRUE != g_stSync.bInited)
   {
+    return;
+  }
+  if ((0u == g_stSyncPace.u32DeltaQ) && (0u == g_stSyncPace.u32DigestQ))
+  {
+    sync__rx_pace_maybe_resume_and_recover();
     return;
   }
   u32Delay = sync__pace_delay_ms(&u32QCur);
@@ -290,6 +359,7 @@ static void sync__rx_pace_pump(dm_in bool_t bFromTimer)
       break;
     }
   }
+  sync__rx_pace_maybe_resume_and_recover();
   if ((g_stSyncPace.u32DeltaQ > 0u) || (g_stSyncPace.u32DigestQ > 0u))
   {
     uint32 u32NextDelay = sync__pace_delay_ms(&u32QCur);
@@ -325,7 +395,18 @@ void sync__rx_pace_enqueue_delta(dm_io sync__delta_rx_job_st *pstJ)
   }
   if (g_stSyncPace.u32DeltaQ >= BF_SYNC_RX_QUEUE_MAX)
   {
+    bf__sync_peer_st *pstPeer = sync__find_peer(pstJ->acPeerID);
     bf_dfx_ctx_st stDfx = {.pcOp = "SYNC_RX_QUEUE_DROP", .i32Rc = DM_BUSY};
+    if (NULL != pstPeer)
+    {
+      pstPeer->bDeltaOverflowed = DM_TRUE;
+      pstPeer->u64OverflowDropCnt++;
+    }
+    if (DM_FALSE == g_stSyncPace.bRxBackpressured)
+    {
+      g_stSyncPace.bRxBackpressured = DM_TRUE;
+      sync__tr_rx_backpressure_set(NULL, DM_TRUE);
+    }
     BF_DFX_WARN_RL(&g_stPaceDropRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx,
                    "kind=%s peer=%s q_len=%u", "delta", pstJ->acPeerID,
                    (unsigned)g_stSyncPace.u32DeltaQ);
@@ -344,6 +425,12 @@ void sync__rx_pace_enqueue_delta(dm_io sync__delta_rx_job_st *pstJ)
     g_stSyncPace.pstDeltaTail = pstJ;
   }
   g_stSyncPace.u32DeltaQ++;
+  if ((DM_FALSE == g_stSyncPace.bRxBackpressured) &&
+      (g_stSyncPace.u32DeltaQ >= BF_SYNC_RX_BP_HIGH_WM))
+  {
+    g_stSyncPace.bRxBackpressured = DM_TRUE;
+    sync__tr_rx_backpressure_set(NULL, DM_TRUE);
+  }
   if (u32Delay > 0u)
   {
     sync__pace_log_yield(u32Delay, u32QCur);
@@ -391,7 +478,18 @@ void sync__rx_pace_enqueue_digest(dm_io sync__digest_rx_job_st *pstJ)
   }
   if (g_stSyncPace.u32DigestQ >= BF_SYNC_RX_QUEUE_MAX)
   {
+    bf__sync_peer_st *pstPeer = sync__find_peer(pstJ->acPeerID);
     bf_dfx_ctx_st stDfx = {.pcOp = "SYNC_RX_QUEUE_DROP", .i32Rc = DM_BUSY};
+    if (NULL != pstPeer)
+    {
+      pstPeer->bDeltaOverflowed = DM_TRUE;
+      pstPeer->u64OverflowDropCnt++;
+    }
+    if (DM_FALSE == g_stSyncPace.bRxBackpressured)
+    {
+      g_stSyncPace.bRxBackpressured = DM_TRUE;
+      sync__tr_rx_backpressure_set(NULL, DM_TRUE);
+    }
     BF_DFX_WARN_RL(&g_stPaceDropRlBkt, BF_DFX_RL_DEFAULT_WIN_MS, 3u, &stDfx,
                    "kind=%s peer=%s q_len=%u", "digest", pstJ->acPeerID,
                    (unsigned)g_stSyncPace.u32DigestQ);
@@ -410,6 +508,12 @@ void sync__rx_pace_enqueue_digest(dm_io sync__digest_rx_job_st *pstJ)
     g_stSyncPace.pstDigestTail = pstJ;
   }
   g_stSyncPace.u32DigestQ++;
+  if ((DM_FALSE == g_stSyncPace.bRxBackpressured) &&
+      (g_stSyncPace.u32DigestQ >= BF_SYNC_RX_BP_HIGH_WM))
+  {
+    g_stSyncPace.bRxBackpressured = DM_TRUE;
+    sync__tr_rx_backpressure_set(NULL, DM_TRUE);
+  }
   if (u32Delay > 0u)
   {
     sync__pace_log_yield(u32Delay, u32QCur);
@@ -439,6 +543,11 @@ void sync__rx_pace_reset(void)
   sync__delta_rx_job_st *pstD = g_stSyncPace.pstDeltaHead;
   sync__digest_rx_job_st *pstG = g_stSyncPace.pstDigestHead;
 
+  if (DM_TRUE == g_stSyncPace.bRxBackpressured)
+  {
+    g_stSyncPace.bRxBackpressured = DM_FALSE;
+    sync__tr_rx_backpressure_set(NULL, DM_FALSE);
+  }
   g_stSyncPace.u64PaceGen++;
   g_stSyncPace.u32DeltaInFlight = 0u;
   g_stSyncPace.u32DigestInFlight = 0u;
@@ -599,7 +708,7 @@ static void sync__page_arm_ent(dm_io sync__page_slot_st *pstSlot, dm_in uint32 u
 {
   pstSlot->u32EntIdx = u32Ent;
   pstSlot->u32PageIdx = 0u;
-  pstSlot->i64AfterMs = 0;
+  pstSlot->i64AfterMs = (pstSlot->i64SinceMs > 0) ? pstSlot->i64SinceMs : 0;
   pstSlot->acAfterUid[0] = '\0';
   if (DM_TRUE == bAllowYield)
   {
@@ -681,7 +790,79 @@ static void sync__page_submit_slot(dm_io sync__page_slot_st *pstSlot)
   }
 }
 
-void sync__page_catchup_start(dm_in const char *pcPeerID)
+typedef struct sync__cursor_req_job
+{
+  char acPeerID[BF_SYNC_DEV_CAP];
+  int64 i64LastReconcileMs;
+} sync__cursor_req_job_st;
+
+static int sync__tr_cursor_req_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
+{
+  sync__cursor_req_job_st *pstJ = (sync__cursor_req_job_st *)pvUser;
+  if ((DM_TRUE != g_stSync.bInited) || (NULL == pstJ))
+  {
+    return DM_OK;
+  }
+  (void)sync__cursor_get_db(pstDb, pstJ->acPeerID, &pstJ->i64LastReconcileMs, NULL);
+  return DM_OK;
+}
+
+static void sync__tr_cursor_req_db_done(dm_in int iRc, dm_io void *pvUser)
+{
+  sync__cursor_req_job_st *pstJ = (sync__cursor_req_job_st *)pvUser;
+  (void)iRc;
+  if (NULL == pstJ)
+  {
+    return;
+  }
+  if ((DM_TRUE == g_stSync.bInited) && (DM_FALSE == g_stSync.bIsPrimary) &&
+      (DM_TRUE == sync_peer_is_connected(pstJ->acPeerID)) &&
+      (DM_TRUE == sync_peer_is_authed(pstJ->acPeerID)))
+  {
+    bf__sync_peer_st *pstPeer = sync__find_peer(pstJ->acPeerID);
+    int64 i64Cursor = pstJ->i64LastReconcileMs;
+    if (NULL != pstPeer)
+    {
+      if (i64Cursor > pstPeer->i64LastReconcileMs)
+      {
+        pstPeer->i64LastReconcileMs = i64Cursor;
+      }
+      else if (pstPeer->i64LastReconcileMs > i64Cursor)
+      {
+        i64Cursor = pstPeer->i64LastReconcileMs;
+      }
+    }
+    sync__tr_send_oplog_req(pstJ->acPeerID, sync__cursor_since_ms(i64Cursor, sync__now_ms()));
+  }
+  dm_free_tag(pstJ);
+}
+
+void sync__tr_send_oplog_req_from_cursor(dm_in const char *pcPeerID)
+{
+  sync__cursor_req_job_st *pstJ = NULL;
+  bf__sync_peer_st *pstPeer = NULL;
+
+  if ((DM_TRUE != g_stSync.bInited) || (NULL == pcPeerID) || ('\0' == pcPeerID[0]))
+  {
+    return;
+  }
+  pstJ = (sync__cursor_req_job_st *)dm_calloc_tag(1u, sizeof(*pstJ), DM_MEM_TAG_SCENARIO);
+  if (NULL != pstJ)
+  {
+    bf_str_copy(pstJ->acPeerID, sizeof(pstJ->acPeerID), pcPeerID);
+    if (DM_OK == dm_db_submit(sync__tr_cursor_req_db_job, sync__tr_cursor_req_db_done, pstJ))
+    {
+      return;
+    }
+    dm_free_tag(pstJ);
+  }
+  pstPeer = sync__find_peer(pcPeerID);
+  sync__tr_send_oplog_req(
+      pcPeerID,
+      sync__cursor_since_ms((NULL != pstPeer) ? pstPeer->i64LastReconcileMs : 0, sync__now_ms()));
+}
+
+void sync__page_catchup_start(dm_in const char *pcPeerID, dm_in int64 i64SinceMs)
 {
   uint32 u32Ent = 0u;
   sync__page_slot_st *pstSlot = NULL;
@@ -692,6 +873,7 @@ void sync__page_catchup_start(dm_in const char *pcPeerID)
   if (NULL == pstSlot)
     return;
   pstSlot->u64Gen = ++g_u64PageGenSeq;
+  pstSlot->i64SinceMs = (i64SinceMs > 0) ? i64SinceMs : 0;
   sync__page_arm_ent(pstSlot, u32Ent, DM_FALSE);
 }
 

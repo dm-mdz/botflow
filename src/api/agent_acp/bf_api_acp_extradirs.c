@@ -46,6 +46,13 @@ static bf_acp_edir_probe_st s_astEdirCache[BF_ACP_EDIR_CACHE_CAP];
 static uint32 s_u32EdirCacheEpoch = 0u;
 static uint32 s_u32EdirCacheNextEvict = 0u;
 
+void bf_acp_extradirs_reset_cache(void)
+{
+  memset(s_astEdirCache, 0, sizeof(s_astEdirCache));
+  s_u32EdirCacheEpoch = g_stAcpMgr.u32MgrEpoch;
+  s_u32EdirCacheNextEvict = 0u;
+}
+
 static bool_t bf_acp__is_drive_prefix(dm_in const char *pcP)
 {
   return ((NULL != pcP) &&

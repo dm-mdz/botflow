@@ -1,7 +1,7 @@
 /**
  ******************************************************************************
  * @file    bf_svc_sec_priv.h
- * @brief   M4 审批与安全服务内部桥接声明（仅供 src/svc/sec/ 与 src/svc/gate/ 同模块复用）。
+ * @brief   M4 审批与安全服务内部桥接声明（仅供 src/svc/sec/ 模块内部复用）。
  ******************************************************************************
  */
 #ifndef BF_SVC_SEC_PRIV_H
@@ -94,13 +94,24 @@ bool_t sec__delegate_check(dm_in int64 i64ProjID, dm_in int64 i64BotID,
                            dm_in bf_sec_todo_kind_et eKind, dm_in bool_t bIsAlways,
                            dm_out int *piErrOut);
 
-/* 保险箱子模块内部桥接（bf_svc_gate_vault.c） */
+/* 保险箱子模块内部桥接（bf_svc_gate_vault.c / grant / card） */
 int sec__vault_init(dm_in const char *pcDataDir, dm_in bool_t bIsolated);
 void sec__vault_fini(void);
 void sec__vault_sync_meta_upsert_mem(dm_in const char *pcRefID, dm_in const char *pcScope,
                                      dm_in const char *pcUsername, dm_in const char *pcNote,
-                                     dm_in int64 i64UpdatedMs);
+                                     dm_in const char *pcOwnerDev, dm_in const char *pcSecretKind,
+                                     dm_in const char *pcMetaJson, dm_in int64 i64UpdatedMs);
 void sec__vault_sync_meta_delete_mem(dm_in const char *pcRefID);
+const char *sec__vault_data_dir(void);
+int sec__vault_grant_init(dm_in dm_db_st *pstDb);
+void sec__vault_grant_fini(void);
+int sec__vault_scrub_add_secret(dm_io bf_vault_scrubber_st *pstS, dm_in const char *pcSecret,
+                                dm_in size_t uSecretLen);
+void sec__vault_card_init(void);
+void sec__vault_card_fini(void);
+void sec__vault_run_secure_wipe_file(dm_in const char *pcPath, dm_in size_t uLen);
+int sec__vault_run_authorize_all(dm_in const bf_vault_run_req_st *pstReq,
+                                 dm_in const char *pcExeBase);
 
 /* 过期待办 DB 批量扫描子模块内部桥接（bf_svc_sec_expire.c） */
 void sec__emit_todo_push(dm_in const char *pcEvent, dm_in const char *pcTodoID,
@@ -116,6 +127,7 @@ uint32 sec__mark_slot_expired_by_id(dm_in const char *pcTodoID);
 uint32 sec__mark_slot_cancelled_by_id(dm_in const char *pcTodoID);
 void sec__submit_expire_batch_db(dm_in int64 i64NowMs);
 void sec__expire_reset(void);
+int sec__todo_cancel_cas(dm_in const char *pcTodoID, dm_in const char *pcNote);
 
 typedef struct bf_sec_todo_sync_ev
 {

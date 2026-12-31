@@ -9,8 +9,10 @@
 #define DM_LOG_MOD "biz.chat.sess"
 
 #include "bf_biz_chat_priv.h"
+#include "bf_biz_chat_state_slot.h"
 
 #include "common/bf_dfx_log.h"
+#include <dm/utf8.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -26,51 +28,19 @@
 static size_t bf_chat__sess_utf8_safe_len(dm_in const char *pcStr, dm_in size_t uLen,
                                           dm_in size_t uMaxBytes)
 {
-  const uint8 *pu = (const uint8 *)pcStr;
   size_t uCut = (uLen < uMaxBytes) ? uLen : uMaxBytes;
-  size_t uI = 0u;
-  size_t uLastGood = 0u;
+  const char *pcNul = NULL;
 
   if ((NULL == pcStr) || (0u == uCut))
   {
     return 0u;
   }
-  while (uI < uCut)
+  pcNul = (const char *)memchr(pcStr, '\0', uCut);
+  if (NULL != pcNul)
   {
-    uint8 b0 = pu[uI];
-    size_t uNeed = 1u;
-    if (0x00u == b0)
-    {
-      break;
-    }
-    if (b0 <= 0x7Fu)
-    {
-      uNeed = 1u;
-    }
-    else if ((b0 >= 0xC2u) && (b0 <= 0xDFu))
-    {
-      uNeed = 2u;
-    }
-    else if ((b0 >= 0xE0u) && (b0 <= 0xEFu))
-    {
-      uNeed = 3u;
-    }
-    else if ((b0 >= 0xF0u) && (b0 <= 0xF4u))
-    {
-      uNeed = 4u;
-    }
-    else
-    {
-      break;
-    }
-    if ((uI + uNeed) > uCut)
-    {
-      break;
-    }
-    uI += uNeed;
-    uLastGood = uI;
+    uCut = (size_t)(pcNul - pcStr);
   }
-  return uLastGood;
+  return dm_utf8_safe_len(pcStr, uCut, uCut);
 }
 
 typedef struct rec_msg_item
@@ -279,7 +249,7 @@ static int bf_chat__sess_find_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   {
     iRc = dm_db_prep(pstDb,
                      "SELECT id, bot_id, device_id, vendor, native_sess_id, cwd_norm, "
-                     "       skip_perms, created_ms, updated_ms "
+                     "       skip_perms, created_ms, updated_ms, last_seen_conv_seq "
                      "FROM chat_session_ref "
                      "WHERE bot_id=?1 AND device_id=?2 AND vendor=?3 "
                      "  AND native_sess_id != '' LIMIT 1;",
@@ -295,7 +265,7 @@ static int bf_chat__sess_find_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   {
     iRc = dm_db_prep(pstDb,
                      "SELECT id, bot_id, device_id, vendor, native_sess_id, cwd_norm, "
-                     "       skip_perms, created_ms, updated_ms "
+                     "       skip_perms, created_ms, updated_ms, last_seen_conv_seq "
                      "FROM chat_session_ref "
                      "WHERE bot_id=?1 AND vendor=?2 AND native_sess_id != '' "
                      "ORDER BY updated_ms DESC, id DESC LIMIT 1;",
@@ -328,6 +298,7 @@ static int bf_chat__sess_find_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
     pstJ->stOut.bSkipPerms = (0 != dm_db_col_int(pstStmt, 6)) ? DM_TRUE : DM_FALSE;
     pstJ->stOut.i64CreatedMs = dm_db_col_int64(pstStmt, 7);
     pstJ->stOut.i64UpdatedMs = dm_db_col_int64(pstStmt, 8);
+    pstJ->stOut.i64LastSeenConvSeq = dm_db_col_int64(pstStmt, 9);
     iRc = DM_OK;
   }
   dm_db_finalize(pstStmt);
@@ -416,6 +387,36 @@ static int bf_chat__rec_ctx_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   static const char s_acHdr[] =
       "[SESSION_RECOVERY_CONTEXT]\n"
       "The previous native CLI session is unavailable. Recent conversation history:\n";
+  char acCapsule[BF_STATE_CAPSULE_MAX_BYTES + 1u];
+  size_t uCapLen = 0u;
+
+  acCapsule[0] = '\0';
+  if ((DM_OK == bf_chat_state_slot_load_capsule_db(pstDb, pstJ->i64ConvID, acCapsule,
+                                                   sizeof(acCapsule), &uCapLen)) &&
+      (uCapLen > 0u))
+  {
+    char acDelta[BF_STATE_DELTA_MAX_BYTES + 1u];
+    size_t uDeltaLen = 0u;
+    bf_chat_strbuf_st stSb;
+    int iRc = DM_OK;
+    bf_chat__sb_init(&stSb);
+    (void)bf_chat_state_slot_build_away_delta_db(pstDb, pstJ->i64ConvID, 0, pstJ->uMaxBytes,
+                                                 acDelta, sizeof(acDelta), &uDeltaLen);
+    iRc = bf_chat__sb_append_cstr(&stSb, s_acHdr);
+    if (DM_OK == iRc)
+      iRc = bf_chat__sb_append_cstr(&stSb, acCapsule);
+    if ((DM_OK == iRc) && (uDeltaLen > 0u))
+      iRc = bf_chat__sb_append_cstr(&stSb, acDelta);
+    if ((DM_OK == iRc) && (NULL != stSb.pcBuf))
+    {
+      size_t uSafe = bf_chat__sess_utf8_safe_len(stSb.pcBuf, stSb.uLen, pstJ->uMaxBytes);
+      stSb.pcBuf[uSafe] = '\0';
+      pstJ->pcContext = stSb.pcBuf;
+      pstJ->uLen = uSafe;
+      return DM_OK;
+    }
+    bf_chat__sb_free(&stSb);
+  }
   return bf_chat__db_build_history_summary(pstDb, pstJ->i64ConvID, pstJ->u32MaxMsgs,
                                            pstJ->uMaxBytes, s_acHdr, &pstJ->pcContext, &pstJ->uLen);
 }
@@ -580,6 +581,7 @@ static int bf_chat__handoff_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
   if ((DM_OK == iRc) && (DM_FALSE == pstJ->bDedupHit))
   {
     bf_chat_soft_reset_in_st stSr;
+    bf_chat_state_slot_st stSlot;
     memset(&stSr, 0, sizeof(stSr));
     stSr.i64BotID = pstJ->i64BotID;
     stSr.i64ConvID = pstJ->i64ConvID;
@@ -588,6 +590,18 @@ static int bf_chat__handoff_db_job(dm_in dm_db_st *pstDb, dm_io void *pvUser)
     stSr.pcMetaJsonOpt = "{}";
     stSr.i64NowMs = i64Now;
     iRc = bf_chat__session_soft_reset_db(pstDb, &stSr);
+    if (DM_OK == iRc)
+    {
+      memset(&stSlot, 0, sizeof(stSlot));
+      stSlot.i64ConvID = pstJ->i64ConvID;
+      bf_chat__copy_str(stSlot.acSlotKey, sizeof(stSlot.acSlotKey), "checkpoint");
+      stSlot.u8TrustRing = BF_STATE_RING_T;
+      bf_chat__copy_str(stSlot.acContent, sizeof(stSlot.acContent),
+                        (NULL != pstJ->pcPersistedSummary) ? pstJ->pcPersistedSummary : "");
+      stSlot.i64UpdatedSeq = pstJ->i64ConvSeq;
+      stSlot.i64UpdatedMs = i64Now;
+      (void)bf_chat_state_slot_upsert_db(pstDb, &stSlot);
+    }
   }
   if (DM_OK == iRc)
   {
@@ -1201,14 +1215,15 @@ int bf_chat__migrate_session_ref_v9_init(dm_in dm_db_st *pstDb)
   pstS = NULL;
   if (DM_FALSE == bTableExists)
   {
-    return DM_OK;
+    return bf_chat_state_slot_migrate_v14_init(pstDb);
   }
   if (DM_FALSE == bHasLegacyCol)
   {
     (void)dm_db_exec(pstDb,
                      "CREATE INDEX IF NOT EXISTS idx_chat_session_ref_bot ON chat_session_ref "
                      "(bot_id, updated_ms DESC);");
-    return bf_chat__session_ref_dedup_aliases_db(pstDb);
+    iRc = bf_chat__session_ref_dedup_aliases_db(pstDb);
+    return (DM_OK == iRc) ? bf_chat_state_slot_migrate_v14_init(pstDb) : iRc;
   }
 
   iRc = dm_db_begin(pstDb);
@@ -1287,6 +1302,10 @@ int bf_chat__migrate_session_ref_v9_init(dm_in dm_db_st *pstDb)
     if (DM_OK == iRc)
     {
       iRc = bf_chat__session_ref_dedup_aliases_db(pstDb);
+    }
+    if (DM_OK == iRc)
+    {
+      iRc = bf_chat_state_slot_migrate_v14_init(pstDb);
     }
     return iRc;
   }

@@ -8,6 +8,9 @@
 #define BF_BIZ_VOICE_PRIV_H
 
 #include "bf_biz_voice_asr.h"
+#include "svc/audio/bf_svc_audio_vad.h"
+
+#include <dm.h>
 
 #ifdef __cplusplus
 extern "C"
@@ -17,6 +20,23 @@ extern "C"
 #define BF_VOICE_HTTP_MAX_INFLIGHT 4u
 #define BF_VOICE_HTTP_RESP_MAX (256u * 1024u)
 #define BF_VOICE_TOPIC_TOOL_STATE 11u
+
+typedef struct bf_voice_pool_stats
+{
+  uint32 u32IdleCount;
+  uint64 u64Hits;
+  uint64 u64Misses;
+  uint64 u64StaleRetries;
+  uint64 u64Evictions;
+} bf_voice_pool_stats_st;
+
+dm_tcp_st *bf_voice_pool_take(dm_in const char *pcHost, dm_in uint16 u16Port);
+void bf_voice_pool_put(dm_in const char *pcHost, dm_in uint16 u16Port, dm_io dm_tcp_st *pstTcp);
+void bf_voice_pool_note_stale_retry(void);
+void bf_voice_pool_stats_get(dm_out bf_voice_pool_stats_st *pstOut);
+void bf_voice_pool_fini(void);
+bool_t bf_voice_http_rx_frame_ready(dm_in const char *pcBuf, dm_in size_t uLen,
+                                    dm_out bool_t *pbCanKeepAlive);
 
 typedef struct bf_voice_http_req
 {

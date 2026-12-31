@@ -19,6 +19,7 @@
 #include "biz/task/bf_biz_task.h"
 #include "biz/workspace/bf_biz_workspace.h"
 #include "biz/workspace/bf_biz_workspace_priv.h"
+#include "common/bf_sync_ref_resolver.h"
 #include "svc/push/bf_svc_push.h"
 #include "svc/sec/bf_svc_sec_ext.h"
 #include "svc/sync/bf_svc_sync.h"
@@ -299,20 +300,23 @@ static void test_bf617_tx_broadcast_rx_remap_and_anti_loop(void)
   /* 1b. 流式思考/工具/正文/心跳 + 指标 */
   {
     static const char s_acThink[] =
-        "{\"kind\":\"thinking\",\"conv_id\":201,\"bot_id\":101,\"turn_id\":77,\"msg_id\":900,"
-        "\"delta\":\"analyzing...\"}";
+        "{\"event\":\"turn_delta\",\"delta_kind\":\"thinking\",\"conv_id\":201,\"bot_id\":101,"
+        "\"turn_id\":77,\"msg_id\":900,\"text\":\"analyzing...\"}";
     static const char s_acTool[] =
-        "{\"kind\":\"tool_call\",\"conv_id\":201,\"bot_id\":101,\"turn_id\":77,"
-        "\"tool_call_id\":\"tc1\",\"tool_name\":\"bash\",\"args\":{\"cmd\":\"ls -la\"}}";
+        "{\"event\":\"turn_delta\",\"delta_kind\":\"tool_start\",\"conv_id\":201,\"bot_id\":101,"
+        "\"turn_id\":77,\"tool_id\":\"tc1\",\"tool_name\":\"bash\",\"status\":\"running\","
+        "\"args\":{\"cmd\":\"ls -la\"}}";
     static const char s_acHb[] =
-        "{\"kind\":\"stream_heartbeat\",\"conv_id\":201,\"bot_id\":101,\"turn_id\":77}";
+        "{\"event\":\"turn_snapshot\",\"reason\":\"heartbeat\",\"conv_id\":201,\"bot_id\":101,"
+        "\"turn_id\":77}";
     static const char s_acMetric[] =
         "{\"conv_id\":201,\"bot_id\":101,\"turn_id\":77,\"input_tokens\":120,\"output_tokens\":45}";
     T_CHECK(DM_OK ==
-            push_emit(BF_TOPIC_TURN_STREAM, "acp.think", s_acThink, (uint32)strlen(s_acThink)));
+            push_emit(BF_TOPIC_TURN_STREAM, "turn_delta", s_acThink, (uint32)strlen(s_acThink)));
     T_CHECK(DM_OK ==
-            push_emit(BF_TOPIC_TURN_STREAM, "acp.tool", s_acTool, (uint32)strlen(s_acTool)));
-    T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "acp.hb", s_acHb, (uint32)strlen(s_acHb)));
+            push_emit(BF_TOPIC_TURN_STREAM, "turn_delta", s_acTool, (uint32)strlen(s_acTool)));
+    T_CHECK(DM_OK ==
+            push_emit(BF_TOPIC_TURN_STREAM, "turn_snapshot", s_acHb, (uint32)strlen(s_acHb)));
     T_CHECK(DM_OK ==
             push_emit(BF_TOPIC_TURN_METRIC, "acp.usage", s_acMetric, (uint32)strlen(s_acMetric)));
   }
@@ -439,11 +443,12 @@ static void test_bf617_rturn_dedup_and_reconcile_no_echo(void)
   /* 发射流式帧与指标帧：应仅发给 dev_ipad，跳过 origin dev_mac！ */
   {
     static const char s_acDelta[] =
-        "{\"kind\":\"delta\",\"conv_id\":201,\"bot_id\":101,\"turn_id\":888,\"delta\":\"hello\"}";
+        "{\"event\":\"turn_delta\",\"delta_kind\":\"text\",\"conv_id\":201,\"bot_id\":101,"
+        "\"turn_id\":888,\"text\":\"hello\"}";
     static const char s_acMetric[] =
         "{\"conv_id\":201,\"bot_id\":101,\"turn_id\":888,\"output_tokens\":10}";
     T_CHECK(DM_OK ==
-            push_emit(BF_TOPIC_TURN_STREAM, "acp.chunk", s_acDelta, (uint32)strlen(s_acDelta)));
+            push_emit(BF_TOPIC_TURN_STREAM, "turn_delta", s_acDelta, (uint32)strlen(s_acDelta)));
     T_CHECK(DM_OK ==
             push_emit(BF_TOPIC_TURN_METRIC, "acp.usage", s_acMetric, (uint32)strlen(s_acMetric)));
   }
@@ -477,9 +482,10 @@ static void test_bf617_rturn_dedup_and_reconcile_no_echo(void)
   /* 先模拟发起端收到 dev.turn.reconcile(stream_event=true) */
   {
     static const char s_acRec[] =
-        "{\"stream_event\":true,\"event_tag\":\"acp.chunk\",\"bot_id\":505,\"conv_id\":606,"
-        "\"turn_id\":888,\"payload_json\":\"{\\\"kind\\\":\\\"delta\\\",\\\"conv_id\\\":606,"
-        "\\\"bot_id\\\":505,\\\"turn_id\\\":888,\\\"delta\\\":\\\"from_reconcile\\\"}\"}";
+        "{\"stream_event\":true,\"event_tag\":\"turn_delta\",\"bot_id\":505,\"conv_id\":606,"
+        "\"turn_id\":888,\"payload_json\":\"{\\\"event\\\":\\\"turn_delta\\\",\\\"delta_kind\\\":"
+        "\\\"text\\\",\\\"conv_id\\\":606,\\\"bot_id\\\":505,\\\"turn_id\\\":888,"
+        "\\\"text\\\":\\\"from_reconcile\\\"}\"}";
     int iErr = DM_OK;
     dm_json_doc_t *pstDoc = dm_json_read(s_acRec, strlen(s_acRec), 65536u, &iErr);
     T_CHECK(NULL != pstDoc);
@@ -1080,6 +1086,55 @@ static int bf618_usage_apply_and_probe_job(dm_in dm_db_st *pstDb, dm_io void *pv
   return iRc;
 }
 
+extern bool_t bf_ws_sync_ref_proj_db(dm_db_st *pstDb, int iOp, int64 i64LocalID, const char *pcUid,
+                                     char *pcUidOut, size_t uCap, int64 *pi64LocalIdOut);
+extern bool_t bf_chat_sync_ref_db(dm_db_st *pstDb, bf_sync_ref_kind_et eKind, int iOp,
+                                  int64 i64LocalID, const char *pcUid, char *pcUidOut, size_t uCap,
+                                  int64 *pi64LocalIdOut);
+extern bool_t bf_task_sync_ref_db(dm_db_st *pstDb, int iOp, int64 i64LocalID, const char *pcUid,
+                                  char *pcUidOut, size_t uCap, int64 *pi64LocalIdOut);
+
+static bool_t bf618__ref_op(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind, dm_in int iOp,
+                            dm_in int64 i64Id, dm_in const char *pcUid, dm_out char *pcUidOut,
+                            dm_in size_t uCap, dm_out int64 *pi64IdOut)
+{
+  if (BF_SYNC_REF_PROJ == eKind)
+  {
+    return bf_ws_sync_ref_proj_db(pstDb, iOp, i64Id, pcUid, pcUidOut, uCap, pi64IdOut);
+  }
+  if (BF_SYNC_REF_TASK == eKind)
+  {
+    return bf_task_sync_ref_db(pstDb, iOp, i64Id, pcUid, pcUidOut, uCap, pi64IdOut);
+  }
+  return bf_chat_sync_ref_db(pstDb, eKind, iOp, i64Id, pcUid, pcUidOut, uCap, pi64IdOut);
+}
+
+static bool_t bf618__ref_ready(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind)
+{
+  return bf618__ref_op(pstDb, eKind, 0, 0, NULL, NULL, 0u, NULL);
+}
+
+static bool_t bf618__ref_uid(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                             dm_in int64 i64Id, dm_out char *pcUidOut, dm_in size_t uCap)
+{
+  return bf618__ref_op(pstDb, eKind, 1, i64Id, NULL, pcUidOut, uCap, NULL);
+}
+
+static bool_t bf618__ref_id(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                            dm_in const char *pcUid, dm_out int64 *pi64IdOut)
+{
+  return bf618__ref_op(pstDb, eKind, 2, 0, pcUid, NULL, 0u, pi64IdOut);
+}
+
+static bool_t bf618__ref_exists(dm_in dm_db_st *pstDb, dm_in bf_sync_ref_kind_et eKind,
+                                dm_in int64 i64Id)
+{
+  return bf618__ref_op(pstDb, eKind, 3, i64Id, NULL, NULL, 0u, NULL);
+}
+
+static const bf_sync_ref_resolver_vtbl_st g_stBf618RefRes = {bf618__ref_ready, bf618__ref_uid,
+                                                             bf618__ref_id, bf618__ref_exists};
+
 static void test_bf618_primary_answer_wakes_remote_origin(void)
 {
   char acWinDir[320], acMacDir[320], acWinDb[384], acMacDb[384];
@@ -1103,6 +1158,8 @@ static void test_bf618_primary_answer_wakes_remote_origin(void)
   (void)snprintf(acMacDb, sizeof(acMacDb), "%s/botflow.db", acMacDir);
 
   /* === 1. Windows 发起 acp_perm + usage/budget 数据 (2, 11, 16, task=33) === */
+  bf_svc_sec_set_ref_resolver(&g_stBf618RefRes);
+  bf_svc_usage_set_ref_resolver(&g_stBf618RefRes);
   dm_set_init_phase(DM_TRUE);
   T_CHECK(DM_OK == dm_db_open(acWinDb));
   bf617_setup_node("dev_desktop_win");
@@ -1312,6 +1369,8 @@ static void test_bf618_primary_answer_wakes_remote_origin(void)
 
   bf_svc_sync_transport_stop();
   bf_svc_sec_fini();
+  bf_svc_sec_set_ref_resolver(NULL);
+  bf_svc_usage_set_ref_resolver(NULL);
   dm_db_close();
   bf617_teardown_node();
 
@@ -1345,9 +1404,9 @@ static void test_stream_phase_observer_desktop_and_mobile_ws_fanout(void)
   bf_chat__cache_upsert(101, "bot-uid-phase", 301, "dev_mac", 1, "agy");
   bf_chat__conv_cache_upsert(201, "conv-uid-phase");
 
-  T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "acp.phase", s_acPhaseConnecting,
+  T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "turn_snapshot", s_acPhaseConnecting,
                              (uint32)strlen(s_acPhaseConnecting)));
-  T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "acp.phase", s_acPhaseThinking,
+  T_CHECK(DM_OK == push_emit(BF_TOPIC_TURN_STREAM, "turn_snapshot", s_acPhaseThinking,
                              (uint32)strlen(s_acPhaseThinking)));
 
   for (u32I = 0u; u32I < g_stPeerTx.u32Count; u32I++)

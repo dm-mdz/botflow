@@ -83,6 +83,7 @@ describe('BF-349: Electron shell zero-plaintext autofill bridge hardening', () =
       },
     };
     const host = new BrowserViewHost(win, () => view);
+    host.setActiveAccount('acct_test');
     host.getOrCreateView(42);
 
     const secretA = new TextEncoder().encode('SuperSecret!99');
@@ -125,6 +126,7 @@ describe('BF-349: Electron shell zero-plaintext autofill bridge hardening', () =
       },
     };
     const host = new BrowserViewHost(win, () => view);
+    host.setActiveAccount('acct_test');
     host.getOrCreateView(7);
 
     // 1. Preflight origin mismatch
@@ -187,6 +189,7 @@ describe('BF-349: Electron shell zero-plaintext autofill bridge hardening', () =
       },
     };
     const browserViews = new BrowserViewHost(win, () => view);
+    browserViews.setActiveAccount('acct_test');
     browserViews.getOrCreateView(15);
 
     const wsSent: string[] = [];
