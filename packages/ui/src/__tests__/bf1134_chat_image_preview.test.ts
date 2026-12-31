@@ -23,9 +23,16 @@ import SafeMarkdown from '../components/common/SafeMarkdown.svelte';
 import { mockHostBridge, mockRpcTransport, resetTestHarness } from './test_harness';
 
 describe('P0 BF-1134: Chat Image Attachments & Markdown Inline Preview Recovery', () => {
+  let prevBfHost: unknown;
+
   beforeEach(() => {
     cleanup();
     resetTestHarness();
+    prevBfHost = (window as { bfHost?: unknown }).bfHost;
+    (window as { bfHost?: Record<string, unknown> }).bfHost = {
+      ...((prevBfHost as Record<string, unknown> | undefined) ?? {}),
+      windowChromeStyle: 'mac',
+    };
     mockHostBridge({ apiBaseUrl: 'http://127.0.0.1:41688', formFactor: 'desktop' });
     workspaceStore.projects = [{
       id: 1, projUid: 'p1', name: 'Demo', description: '', workspacePath: '/workspace/demo',
@@ -37,6 +44,8 @@ describe('P0 BF-1134: Chat Image Attachments & Markdown Inline Preview Recovery'
     cleanup();
     clearAttachmentPreviewUrlCache();
     mediaPreviewStore.closeLightbox();
+    if (prevBfHost === undefined) delete (window as { bfHost?: unknown }).bfHost;
+    else (window as { bfHost?: unknown }).bfHost = prevBfHost;
     mockHostBridge(null);
     mockRpcTransport(null);
     vi.restoreAllMocks();

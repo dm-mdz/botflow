@@ -595,7 +595,7 @@ static int bf__ma_stage_one(dm_io bf__mcp_attach_job_st *pstJ, dm_in uint32 u32I
       (void)snprintf(
           pstJ->acErrMsg, sizeof(pstJ->acErrMsg),
           "attachment path outside allowed roots (project/bot workspace, extra_dirs, active "
-          "session artifact dir, or managed attachments dir); stage local files into: %s",
+          "session artifact dir, or managed attachments dir); stage local files into: %.512s",
           pstJ->acManagedAttachDir);
     }
     else

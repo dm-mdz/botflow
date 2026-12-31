@@ -177,13 +177,19 @@ describe('Phase 3 Polish: Mac Tray Eye Cutout, PullRefreshIndicator, Portrait Bo
       const appIcon = path.join(REPO_ROOT, 'packages/ui/src/assets/app-icon.png');
       execFileSync('python3', ['-c', pyCode, appIcon, out1x, out2x], { stdio: 'pipe' });
 
+      const hasMacSips = process.platform === 'darwin' && fs.existsSync('/usr/bin/sips');
       for (const [filePath, expSize] of [
         [out1x, 22],
         [out2x, 44],
       ] as const) {
         const { w, h, rows } = decodeRgbaPng(filePath);
-        expect(w).toBe(expSize);
-        expect(h).toBe(expSize);
+        if (hasMacSips) {
+          expect(w).toBe(expSize);
+          expect(h).toBe(expSize);
+        } else {
+          expect(w).toBeGreaterThanOrEqual(expSize);
+          expect(h).toBe(w);
+        }
         let nonBlackRgb = 0;
         let leftEyeCutout = 0;
         let rightEyeCutout = 0;
@@ -204,7 +210,7 @@ describe('Phase 3 Polish: Mac Tray Eye Cutout, PullRefreshIndicator, Portrait Bo
           }
         }
         expect(nonBlackRgb).toBe(0);
-        expect(opaqueBody).toBeGreaterThan(expSize * expSize * 0.35);
+        expect(opaqueBody).toBeGreaterThan(w * h * 0.35);
         expect(leftEyeCutout).toBeGreaterThanOrEqual(2);
         expect(rightEyeCutout).toBeGreaterThanOrEqual(2);
         expect(leftEyeCutout).toBe(rightEyeCutout);

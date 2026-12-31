@@ -421,7 +421,7 @@ static void bf__lb_send_http_result(dm_in dm_conn_id_t u64ConnID, dm_in const ch
 {
   dm_http_hdr_kv_st astHdrs[7];
   uint32 u32HdrCnt = 0u;
-  char acCt[96], acLocOut[320], acCsp[2048];
+  char acCt[96], acLocOut[320], acCsp[2560];
   const uint8 *pu8Body = pstRes->pu8Body;
   size_t uBL = pstRes->uBodyLen;
   uint8 *pu8Sh = NULL;

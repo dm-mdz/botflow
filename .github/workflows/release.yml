@@ -161,7 +161,7 @@ jobs:
         run: |
           python --version
           cmake -S . -B build-win-release -DCMAKE_BUILD_TYPE=Release -DBF_BUILD_TESTS=OFF
-          cmake --build build-win-release --config Release --target botflow-core botflow-cli --parallel
+          cmake --build build-win-release --config Release --parallel
 
       - name: Assemble deterministic-metadata Windows archive & SHA-256 checksum
         env:
