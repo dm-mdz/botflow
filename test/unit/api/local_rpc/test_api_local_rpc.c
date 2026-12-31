@@ -4961,7 +4961,9 @@ int main(void)
     (void)snprintf(acIpcSock, sizeof(acIpcSock), "\\\\.\\pipe\\bf-test-ipc577-%d",
                    (int)dm_os_getpid());
 #else
-    (void)snprintf(acIpcSock, sizeof(acIpcSock), "%s/bf.sock", acIpcDir);
+    /* Keep AF_UNIX sun_path well under POSIX 104/108-byte limit on deep CI checkout paths. */
+    (void)snprintf(acIpcSock, sizeof(acIpcSock), "/tmp/bf577-%d-bf.sock", (int)dm_os_getpid());
+    (void)dm_fs_rm_rf(acIpcSock);
 #endif
     (void)snprintf(acEpFile, sizeof(acEpFile), "%s/.ipc_endpoint", acIpcDir);
     (void)snprintf(acTokFile, sizeof(acTokFile), "%s/.ipc_token", acIpcDir);
@@ -4993,6 +4995,9 @@ int main(void)
     pcContent = NULL;
 
     bf_api_local_rpc_fini();
+#ifndef _WIN32
+    (void)dm_fs_rm_rf(acIpcSock);
+#endif
     CHECK(DM_OK != dm_fs_read_file(acEpFile, 4096u, &pcContent, &uCLen));
     CHECK(DM_OK != dm_fs_read_file(acTokFile, 4096u, &pcContent, &uCLen));
   }
