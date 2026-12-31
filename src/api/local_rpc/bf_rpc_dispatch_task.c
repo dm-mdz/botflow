@@ -1163,6 +1163,11 @@ static void bf__rpc_parse_task_ref(dm_in const dm_json_val_t *pstRoot,
   pstOut->pcProjUIDOpt = dm_json_str(pstRoot, "/proj_uid", NULL);
 }
 
+extern int bf__rpc_dispatch_task_util_wl_set(dm_in const dm_json_val_t *pstRootArg,
+                                             dm_io bf__rpc_async_wrap_st *pstWrap);
+extern int bf__rpc_dispatch_task_cancel(dm_in const dm_json_val_t *pstRootArg,
+                                        dm_io bf__rpc_async_wrap_st *pstWrap);
+
 int bf__rpc_dispatch_task(dm_in uint32 u32LinkID, dm_in const char *pcReqJson, dm_in size_t uReqLen,
                           dm_in const dm_json_val_t *pstRoot, dm_in bf_api_rpc_done_cb pfDone,
                           dm_io void *pvUser)
@@ -1254,19 +1259,11 @@ int bf__rpc_dispatch_task(dm_in uint32 u32LinkID, dm_in const char *pcReqJson, d
     iRc = bf__task_handle_batch_create(pstRoot, pstW);
     break;
   case BF_RPC_TASK_UTILIZATION_WHITELIST_SET:
-  {
-    extern int bf__rpc_dispatch_task_util_wl_set(dm_in const dm_json_val_t *pstRootArg,
-                                                 dm_io bf__rpc_async_wrap_st *pstWrap);
     iRc = bf__rpc_dispatch_task_util_wl_set(pstRoot, pstW);
     break;
-  }
   case BF_RPC_TASK_CANCEL:
-  {
-    extern int bf__rpc_dispatch_task_cancel(dm_in const dm_json_val_t *pstRootArg,
-                                            dm_io bf__rpc_async_wrap_st *pstWrap);
     iRc = bf__rpc_dispatch_task_cancel(pstRoot, pstW);
     break;
-  }
   default:
     iRc = DM_LINK_ERR_NOT_FOUND;
     break;

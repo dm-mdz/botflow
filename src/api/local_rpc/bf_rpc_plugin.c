@@ -99,7 +99,7 @@ bool_t bf__rpc_plugin_resolve_exe(dm_in const char *pcCmd, dm_out char *pcOut, d
 }
 int bf__rpc_plugin_build_env(dm_in uint16 u16P, dm_out bf__rpc_plugin_env_st *pstO)
 {
-  bf_tool_plugin_env_st stT;
+  bf_tool_plugin_env_st stT = {0};
   int iRc = pstO ? bf_biz_tool_plugin_build_env(u16P, &stT) : DM_INVALID;
   if (DM_OK == iRc)
     memcpy(pstO->apcEntries, stT.apcEntries, sizeof(pstO->apcEntries)),

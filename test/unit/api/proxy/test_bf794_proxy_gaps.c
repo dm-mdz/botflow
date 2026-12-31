@@ -723,7 +723,10 @@ static void test_proxy_auth_mode_and_list_roundtrip(void)
       char *pcRawDb = (char *)dm_malloc_tag((size_t)lSz + 1u, DM_MEM_TAG_SCENARIO);
       ASSERT_TRUE((lSz > 0) && (NULL != pcRawDb));
       (void)fseek(pf, 0, SEEK_SET);
-      (void)fread(pcRawDb, 1u, (size_t)lSz, pf);
+      {
+        size_t uRead = fread(pcRawDb, 1u, (size_t)lSz, pf);
+        ASSERT_TRUE(uRead == (size_t)lSz);
+      }
       pcRawDb[lSz] = '\0';
       {
         long k = 0;

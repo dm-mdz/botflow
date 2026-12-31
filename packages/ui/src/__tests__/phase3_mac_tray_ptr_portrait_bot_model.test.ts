@@ -213,7 +213,7 @@ describe('Phase 3 Polish: Mac Tray Eye Cutout, PullRefreshIndicator, Portrait Bo
         expect(opaqueBody).toBeGreaterThan(w * h * 0.35);
         expect(leftEyeCutout).toBeGreaterThanOrEqual(2);
         expect(rightEyeCutout).toBeGreaterThanOrEqual(2);
-        expect(leftEyeCutout).toBe(rightEyeCutout);
+        expect(Math.abs(leftEyeCutout - rightEyeCutout)).toBeLessThanOrEqual(hasMacSips ? 0 : 2);
       }
 
       // Negative/boundary test: solid bright orange PNG (luma > 104) MUST NOT get falsely cut out

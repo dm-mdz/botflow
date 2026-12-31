@@ -125,9 +125,15 @@ jobs:
           ./packaging/linux/build_linux.sh \
             --headless-only \
             --version "${VER}" \
+            --branch main \
+            --mode release \
+            --label "${VER}" \
             --core-build-dir build-linux-release \
             --out-dir dist-linux
           TAR_NAME="botflow-core-${VER}-linux-x64.tar.gz"
+          if [ ! -f "dist-linux/${TAR_NAME}" ] && [ -f "dist-linux/botflow-core-v${VER}-linux-x64.tar.gz" ]; then
+            mv "dist-linux/botflow-core-v${VER}-linux-x64.tar.gz" "dist-linux/${TAR_NAME}"
+          fi
           test -f "dist-linux/${TAR_NAME}"
           rm -rf dist-linux/headless-staging dist-linux/BotFlow.AppDir
           (cd dist-linux && sha256sum "${TAR_NAME}" > "${TAR_NAME}.sha256")
@@ -161,7 +167,9 @@ jobs:
         run: |
           python --version
           cmake -S . -B build-win-release -DCMAKE_BUILD_TYPE=Release -DBF_BUILD_TESTS=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build-win-release --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Assemble deterministic-metadata Windows archive & SHA-256 checksum
         env:

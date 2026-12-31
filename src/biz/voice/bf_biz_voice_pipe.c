@@ -201,13 +201,17 @@ static void vp__on_asr_done(dm_in uint64 u64Sid, dm_in int iRc, dm_in const char
       return;
     pstP->eState = BF_VST_IDLE;
     if (DM_TRUE == bHasTxt)
-      return vp__emit_text(pstP, u64Sid, BF_VST_IDLE, pcText, DM_TRUE, DM_TRUE, bHasMeta, bFailover,
-                           pcExecDev);
+    {
+      vp__emit_text(pstP, u64Sid, BF_VST_IDLE, pcText, DM_TRUE, DM_TRUE, bHasMeta, bFailover,
+                    pcExecDev);
+      return;
+    }
     int32 i32Err = (DM_TRUE == pstP->bCommittedAny)
                        ? 0
                        : ((DM_OK != iRc) ? (int32)iRc : (int32)BF_VOICE_PIPE_E_EMPTY);
-    return vp__emit_state(pstP, u64Sid, (0 != i32Err) ? BF_VST_ERROR : BF_VST_IDLE, 0, i32Err,
-                          (0 != i32Err) ? "voice asr empty or failed" : NULL);
+    vp__emit_state(pstP, u64Sid, (0 != i32Err) ? BF_VST_ERROR : BF_VST_IDLE, 0, i32Err,
+                   (0 != i32Err) ? "voice asr empty or failed" : NULL);
+    return;
   }
 
   pstP->bPartialBusy = DM_FALSE;
@@ -314,7 +318,8 @@ static void vp__tick_segment(dm_io bf_voice_pipe_t *pstP, dm_in bool_t bSpeech)
   {
     bool_t bDoMax = ((DM_TRUE == bMax) || (DM_TRUE == pstP->bPendMaxCut)) ? DM_TRUE : DM_FALSE;
     pstP->bPendPauseCut = pstP->bPendMaxCut = DM_FALSE;
-    return vp__commit_seg(pstP, bDoMax);
+    vp__commit_seg(pstP, bDoMax);
+    return;
   }
   if ((0u == pstP->u32QuietTicks) && (++pstP->u32PreviewTicks >= pstP->u32PreviewLim))
   {
@@ -351,7 +356,10 @@ static void vp__on_tick(dm_io dm_timer_st *pstT)
        ((u64Now - pstP->u64LastRemoteRxMs) >= (uint64)pstP->u32RemoteStallMs)) ||
       ((pstP->u32SilenceStopMs > 0u) &&
        ((u64Now - pstP->u64LastSpeechMs) >= pstP->u32SilenceStopMs)))
-    return (void)bf_voice_pipe_stop(pstP, pstP->u64CurSid);
+  {
+    (void)bf_voice_pipe_stop(pstP, pstP->u64CurSid);
+    return;
+  }
   vp__tick_segment(pstP, stVad.bSpeechActive);
 }
 
@@ -360,7 +368,10 @@ static void vp__on_cap_done(dm_in int iErr, dm_io bf_pcm_buf_st *pstBuf, dm_io v
   bf_voice_pipe_t *pstP = (bf_voice_pipe_t *)pvUser;
   if ((NULL == pstP) || ((NULL != pstBuf) && (pstBuf->u64SessionID != pstP->u64CurSid)) ||
       ((BF_VST_REC != pstP->eState) && (BF_VST_ASR != pstP->eState)))
-    return bf_pcm_buf_free(pstBuf);
+  {
+    bf_pcm_buf_free(pstBuf);
+    return;
+  }
   vp__stop_tick(pstP);
   if ((DM_OK != iErr) || (NULL == pstBuf) ||
       ((DM_FALSE == pstP->bCommittedAny) &&
@@ -369,15 +380,17 @@ static void vp__on_cap_done(dm_in int iErr, dm_io bf_pcm_buf_st *pstBuf, dm_io v
     int32 i32Code = (DM_OK != iErr) ? iErr : ((NULL == pstBuf) ? DM_IO : BF_VOICE_PIPE_E_EMPTY);
     bf_pcm_buf_free(pstBuf);
     pstP->eState = BF_VST_IDLE;
-    return vp__emit_state(pstP, pstP->u64CurSid, BF_VST_ERROR, 0, i32Code,
-                          (BF_VOICE_PIPE_E_EMPTY == i32Code) ? "empty audio (<300ms)"
-                                                             : "audio capture failed");
+    vp__emit_state(pstP, pstP->u64CurSid, BF_VST_ERROR, 0, i32Code,
+                   (BF_VOICE_PIPE_E_EMPTY == i32Code) ? "empty audio (<300ms)"
+                                                      : "audio capture failed");
+    return;
   }
   if ((0u == pstBuf->uSampleCount) && (DM_TRUE == pstP->bCommittedAny))
   {
     bf_pcm_buf_free(pstBuf);
     pstP->eState = BF_VST_IDLE;
-    return vp__emit_state(pstP, pstP->u64CurSid, BF_VST_IDLE, 0, 0, NULL);
+    vp__emit_state(pstP, pstP->u64CurSid, BF_VST_IDLE, 0, 0, NULL);
+    return;
   }
   pstP->eState = BF_VST_ASR;
   vp__emit_state(pstP, pstP->u64CurSid, BF_VST_ASR, 0, 0, NULL);

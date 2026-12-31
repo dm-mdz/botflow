@@ -677,7 +677,10 @@ static void bf__plug_emit_launch(dm_in bf__plug_slot_st *pstS, dm_in bool_t bReu
   bf_jbuf_st stB;
   int iPid = (NULL != pstS->pstProc) ? dm_proc_pid(pstS->pstProc) : 0;
   if (DM_OK != bf__plug_issue_ticket(pstS->acID, acTik))
-    return (void)bf__plug_emit_err(pfDone, pvUser, DM_IO, "ticket generation failed");
+  {
+    bf__plug_emit_err(pfDone, pvUser, DM_IO, "ticket generation failed");
+    return;
+  }
   bf__plug_fmt_urls(pstS, pstS->u16Port, acOrig, acEntryU);
   (void)snprintf(acProxy, sizeof(acProxy), "/plugin/%s/%s/", acTik, pstS->acID);
   if (0 == strcmp(pstS->acMode, "loopback"))

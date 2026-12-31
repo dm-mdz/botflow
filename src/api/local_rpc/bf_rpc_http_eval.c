@@ -146,29 +146,43 @@ void bf__on_http_ai_eval(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
   if (NULL == pstReq)
     return;
   if ((NULL == pstReq->pcMethod) || (0 != strcmp(pstReq->pcMethod, "POST")))
-    return (void)bf__eval_reply_err(pstReq->u64ConnID, 405, "method_not_allowed", "POST required");
+  {
+    bf__eval_reply_err(pstReq->u64ConnID, 405, "method_not_allowed", "POST required");
+    return;
+  }
   bLan =
       (DM_FALSE == bf__rpc_host_is_loopback(g_stLocalRpc.stOpt.pcLocalHost)) ? DM_TRUE : DM_FALSE;
   if ((DM_FALSE == bf__eval_host_is_loopback(dm_http_req_header_get(pstReq, "Host"))) &&
       (DM_FALSE == bLan))
-    return (void)bf__eval_reply_err(pstReq->u64ConnID, 403, "forbidden", "loopback host required");
+  {
+    bf__eval_reply_err(pstReq->u64ConnID, 403, "forbidden", "loopback host required");
+    return;
+  }
   if (DM_FALSE == bf__eval_check_bearer(pstReq))
-    return (void)bf__eval_reply_err(pstReq->u64ConnID, 401, "unauthorized",
-                                    "valid Bearer token required");
+  {
+    bf__eval_reply_err(pstReq->u64ConnID, 401, "unauthorized", "valid Bearer token required");
+    return;
+  }
   if ((pstReq->u32BodyLen > BF_HTTP_EVAL_MAX_BODY) ||
       ((DM_TRUE == pstReq->bHasContentLength) &&
        (pstReq->u64ContentLength > (uint64)BF_HTTP_EVAL_MAX_BODY)))
-    return (void)bf__eval_reply_err(pstReq->u64ConnID, 413, "payload_too_large",
-                                    "body exceeds 131072 bytes");
+  {
+    bf__eval_reply_err(pstReq->u64ConnID, 413, "payload_too_large", "body exceeds 131072 bytes");
+    return;
+  }
   if ((NULL == pstReq->pu8Body) || (0u == pstReq->u32BodyLen))
-    return (void)bf__eval_reply_err(pstReq->u64ConnID, 400, "bad_request", "empty request body");
+  {
+    bf__eval_reply_err(pstReq->u64ConnID, 400, "bad_request", "empty request body");
+    return;
+  }
   pstDoc = dm_json_read((const char *)pstReq->pu8Body, (size_t)pstReq->u32BodyLen,
                         BF_HTTP_EVAL_MAX_BODY, &iErr);
   if ((NULL == pstDoc) || (DM_FALSE == bf__eval_validate_json(dm_json_doc_root(pstDoc), &pcErr)))
   {
     dm_json_doc_free(pstDoc);
-    return (void)bf__eval_reply_err(pstReq->u64ConnID, 400, "bad_request",
-                                    (NULL != pcErr) ? pcErr : "invalid JSON body");
+    bf__eval_reply_err(pstReq->u64ConnID, 400, "bad_request",
+                       (NULL != pcErr) ? pcErr : "invalid JSON body");
+    return;
   }
   pcBody = (const char *)pstReq->pu8Body;
   uBodyLen = (size_t)pstReq->u32BodyLen;
@@ -196,8 +210,11 @@ void bf__on_http_ai_eval(dm_in const dm_http_req_st *pstReq, dm_io void *pvUser)
   dm_json_doc_free(pstDoc);
   pstCtx = (bf__http_eval_ctx_st *)dm_calloc_tag(1u, sizeof(*pstCtx), BF_RPC_MEM_TAG);
   if (NULL == pstCtx)
-    return (dm_free_tag(pcNorm),
-            (void)bf__eval_reply_err(pstReq->u64ConnID, 500, "internal_error", "out of memory"));
+  {
+    dm_free_tag(pcNorm);
+    bf__eval_reply_err(pstReq->u64ConnID, 500, "internal_error", "out of memory");
+    return;
+  }
   pstCtx->u64ConnID = pstReq->u64ConnID;
   iRc = bf_api_local_rpc_dispatch_async(DM_ROLE_UI, 0u, BF_RPC_AGENT_SEMANTIC_JUDGE, pcBody,
                                         uBodyLen, bf__eval_on_rpc_done, pstCtx);

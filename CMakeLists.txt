@@ -180,6 +180,9 @@ if(BF_BUILD_TESTS)
       C_STANDARD_REQUIRED ON
       RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
     bf_enable_strict_warnings(${target})
+    if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+      target_compile_options(${target} PRIVATE -Wno-format-truncation)
+    endif()
     add_test(NAME "${target}" COMMAND "${target}")
     set(_bf_test_tmp "${CMAKE_BINARY_DIR}/ctest_tmp/${target}")
     set_property(TEST "${target}" APPEND PROPERTY ENVIRONMENT

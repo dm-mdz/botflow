@@ -464,7 +464,10 @@ static void test_quota_exhausted_drops_stale_inflight_and_refreshes(void)
     memset(acCntBuf, 0, sizeof(acCntBuf));
     if (NULL != pf)
     {
-      (void)fgets(acCntBuf, (int)sizeof(acCntBuf), pf);
+      if (NULL == fgets(acCntBuf, (int)sizeof(acCntBuf), pf))
+      {
+        acCntBuf[0] = '\0';
+      }
       (void)fclose(pf);
       iRunCnt = atoi(acCntBuf);
     }

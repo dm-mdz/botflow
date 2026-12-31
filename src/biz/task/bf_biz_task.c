@@ -1153,6 +1153,8 @@ static void task__on_sched_sync_wake_closed(dm_io dm_handle_st *pstH)
   g_bSchedSyncWakeClosed = DM_TRUE;
 }
 
+extern void task__sched_disarm_by_uid(dm_in const char *pcSchedUID);
+
 static void task__sched_sync_apply_one(dm_in const task_sched_sync_op_st *pstOp)
 {
   uint32 u32I = 0u;
@@ -1166,7 +1168,6 @@ static void task__sched_sync_apply_one(dm_in const task_sched_sync_op_st *pstOp)
     }
     if ('\0' != pstOp->acSchedUID[0])
     {
-      extern void task__sched_disarm_by_uid(dm_in const char *pcSchedUID);
       task__sched_disarm_by_uid(pstOp->acSchedUID);
     }
     return;
